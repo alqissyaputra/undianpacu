@@ -1,0 +1,512 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Akun pengguna terdaftar beserta peran dan status persetujuan (ACC) admin.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID pengguna.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Nama lengkap pengguna.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Alamat email pengguna.",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "URL foto profil pengguna.",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "department": {
+          "type": "string",
+          "description": "Asal kecamatan, desa, atau instansi pengguna.",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "phone": {
+          "type": "string",
+          "description": "Nomor telepon kontak.",
+          "minLength": 0,
+          "maxLength": 24
+        },
+        "role": {
+          "type": "string",
+          "description": "Peran akses pengguna pada portal.",
+          "enum": ["admin", "user"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Status keaktifan akun pengguna.",
+          "enum": ["active", "suspended"]
+        },
+        "approvalStatus": {
+          "type": "string",
+          "description": "Status persetujuan (ACC) login oleh admin.",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembuatan akun (server timestamp)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembaruan terakhir (server timestamp)."
+        }
+      },
+      "required": ["uid", "displayName", "email", "photoURL", "department", "phone", "role", "status", "approvalStatus", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Registri terpercaya untuk akun dengan hak akses administrator.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "UID administrator.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Email administrator.",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+        },
+        "grantedBy": {
+          "type": "string",
+          "description": "UID admin pemberi hak akses.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pemberian hak akses admin."
+        }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "Jalur": {
+      "title": "Jalur",
+      "description": "Profil jalur peserta pacu beserta desa asal, kecamatan asal, dan akumulasi poin ranking.",
+      "type": "object",
+      "properties": {
+        "namaJalur": {
+          "type": "string",
+          "description": "Nama jalur.",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "desaAsal": {
+          "type": "string",
+          "description": "Desa asal jalur.",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "kecamatanAsal": {
+          "type": "string",
+          "description": "Kecamatan asal jalur.",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "fotoUrl": {
+          "type": "string",
+          "description": "URL atau gambar terkompresi foto profil jalur.",
+          "minLength": 0,
+          "maxLength": 180000
+        },
+        "totalPoints": {
+          "type": "number",
+          "description": "Akumulasi poin kemenangan jalur di keseluruhan iven."
+        },
+        "totalWins": {
+          "type": "number",
+          "description": "Total kemenangan pertandingan di keseluruhan iven."
+        },
+        "totalEvents": {
+          "type": "number",
+          "description": "Jumlah iven yang diikuti."
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "UID admin pembuat data.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["namaJalur", "desaAsal", "kecamatanAsal", "totalPoints", "totalWins", "totalEvents", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PacuEvent": {
+      "title": "PacuEvent",
+      "description": "Iven perlombaan pacu jalur dengan pengaturan poin kemenangan dan daftar jalur peserta.",
+      "type": "object",
+      "properties": {
+        "namaIven": {
+          "type": "string",
+          "description": "Nama iven perlombaan.",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "lokasi": {
+          "type": "string",
+          "description": "Tepian / lokasi pelaksanaan iven.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "tanggalMulai": {
+          "type": "string",
+          "description": "Tanggal pelaksanaan iven.",
+          "minLength": 4,
+          "maxLength": 30
+        },
+        "fotoUrl": {
+          "type": "string",
+          "description": "URL atau gambar terkompresi foto sampul iven.",
+          "minLength": 0,
+          "maxLength": 180000
+        },
+        "winPoints": {
+          "type": "number",
+          "description": "Poin yang diperoleh jalur setiap kali menang pada iven ini."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Akan Datang", "Berlangsung", "Selesai"]
+        },
+        "currentRound": {
+          "type": "number",
+          "description": "Nomor putaran aktif saat ini."
+        },
+        "participantIds": {
+          "type": "array",
+          "description": "Daftar ID jalur peserta yang mengikuti iven."
+        },
+        "championJalurId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "championJalurName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["namaIven", "lokasi", "tanggalMulai", "winPoints", "status", "currentRound", "participantIds", "championJalurId", "championJalurName", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PacuRound": {
+      "title": "PacuRound",
+      "description": "Putaran dalam sebuah iven pacu yang namanya dapat diubah oleh admin.",
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roundNumber": {
+          "type": "number"
+        },
+        "roundName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["eventId", "roundNumber", "roundName", "createdAt", "updatedAt"]
+    },
+    "PacuMatch": {
+      "title": "PacuMatch",
+      "description": "Pasangan hilir undian pacu (Jalan Kiri vs Jalur Kanan, atau Bay).",
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roundId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roundNumber": {
+          "type": "number"
+        },
+        "matchOrder": {
+          "type": "number"
+        },
+        "jalurKiriId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "jalurKiriName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "jalurKiriAsal": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "jalurKananId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "jalurKananName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "jalurKananAsal": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "isBay": {
+          "type": "boolean"
+        },
+        "winnerSide": {
+          "type": "string",
+          "enum": ["kiri", "kanan", "bay", "none"]
+        },
+        "winnerJalurId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "winnerJalurName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["eventId", "roundId", "roundNumber", "matchOrder", "jalurKiriId", "jalurKiriName", "jalurKiriAsal", "jalurKananId", "jalurKananName", "jalurKananAsal", "isBay", "winnerSide", "winnerJalurId", "winnerJalurName", "createdAt", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Pengumuman resmi panitia atau administrator.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "content": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 2000
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Umum", "Keamanan", "Pemeliharaan", "Kebijakan"]
+        },
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["title", "content", "category", "authorId", "authorName", "published", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Catatan audit tidak dapat diubah untuk tindakan administratif.",
+      "type": "object",
+      "properties": {
+        "actorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "action": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "targetLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "details": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["actorId", "actorName", "action", "targetId", "targetLabel", "details", "createdAt"]
+    },
+    "JalurPhoto": {
+      "title": "JalurPhoto",
+      "description": "Item foto pada galeri foto profil jalur.",
+      "type": "object",
+      "properties": {
+        "jalurId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 180000
+        },
+        "caption": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "uploadedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["jalurId", "imageUrl", "caption", "uploadedBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profil pengguna beserta status ACC admin (PII terlindungi)."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Daftar administrator terpercaya."
+    },
+    "/jalur/{jalurId}": {
+      "schema": { "$ref": "#/entities/Jalur" },
+      "description": "Master profil jalur peserta dan poin ranking."
+    },
+    "/jalur_photos/{photoId}": {
+      "schema": { "$ref": "#/entities/JalurPhoto" },
+      "description": "Galeri foto dokumentasi untuk setiap jalur."
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/PacuEvent" },
+      "description": "Daftar iven undian pacu jalur."
+    },
+    "/rounds/{roundId}": {
+      "schema": { "$ref": "#/entities/PacuRound" },
+      "description": "Putaran dalam setiap iven pacu."
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/PacuMatch" },
+      "description": "Pasangan hilir (Jalan Kiri vs Jalur Kanan / Bay) dalam putaran."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Pengumuman resmi yang diterbitkan administrator."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Log aktivitas administratif append-only."
+    }
+  }
+}

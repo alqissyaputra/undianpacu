@@ -1,0 +1,92 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-jalur: "Bricolage Grotesque", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    background-color: #faf7f4;
+    color: #1c1917;
+  }
+
+  html.dark {
+    color-scheme: dark;
+    background-color: #0b0909;
+    color: #f5efe6;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #faf7f4;
+    color: #1c1917;
+  }
+
+  html.dark body {
+    background-color: #0b0909;
+    color: #f5efe6;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-jalur {
+    font-family: var(--font-jalur);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes racingSlowPulse {
+  0%,
+  100% {
+    box-shadow:
+      0 10px 24px -6px rgba(185, 28, 28, 0.2),
+      0 4px 12px -2px rgba(245, 158, 11, 0.16),
+      0 0 0 1px rgba(220, 38, 38, 0.32);
+    transform: translateY(-2px) scale(1.003);
+  }
+  50% {
+    box-shadow:
+      0 22px 48px -6px rgba(220, 38, 38, 0.48),
+      0 10px 26px -2px rgba(245, 158, 11, 0.42),
+      0 0 0 2px rgba(245, 158, 11, 0.85);
+    transform: translateY(-4px) scale(1.012);
+  }
+}
+
+@keyframes racingSlowLamp {
+  0%,
+  100% {
+    opacity: 0.28;
+    transform: scale(0.88);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.16);
+  }
+}
+
+.animate-racing-glow {
+  animation: racingSlowPulse 2.8s ease-in-out infinite;
+}
+
+.animate-racing-lamp {
+  animation: racingSlowLamp 2.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

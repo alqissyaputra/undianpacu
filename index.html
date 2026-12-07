@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Undian Pacu — Sistem Undian &amp; Klasemen Jalur</title>
+    <meta
+      name="description"
+      content="Sistem undian pacu jalur, manajemen iven sistem gugur, profil jalur dan ranking poin, serta portal login admin dan pengguna."
+    />
+    <meta property="og:title" content="Undian Pacu — Sistem Undian &amp; Klasemen Jalur" />
+    <meta
+      property="og:description"
+      content="Sistem undian pacu jalur, manajemen iven sistem gugur, profil jalur dan ranking poin, serta portal login admin dan pengguna."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=DM+Sans:ital,opsz,wght@0,9..40,400..600;1,9..40,400..600&family=JetBrains+Mono:wght@400;500;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('undian_pacu_theme');
+          var theme = saved === 'light' || saved === 'dark' ? saved : 'dark';
+          document.documentElement.classList.toggle('dark', theme === 'dark');
+          document.documentElement.dataset.theme = theme;
+          document.documentElement.style.colorScheme = theme;
+        } catch (e) {
+          document.documentElement.classList.add('dark');
+        }
+      })();
+    </script>
+  </head>
+  <body class="bg-[#FAF7F4] text-stone-900 dark:bg-[#0B0909] dark:text-stone-100 antialiased selection:bg-red-700/20 selection:text-red-900 dark:selection:bg-red-800/70 dark:selection:text-amber-200">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,418 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() && request.auth.token.email == 'alkissaputra@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isApprovedAccount() {
+      return isSignedIn() && (
+        isAdmin() || (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active' &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.approvalStatus == 'approved'
+        )
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidEmail(val) {
+      return val is string && val.size() >= 3 && val.size() <= 120 && val.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    function isValidImageUrl(val) {
+      return val is string &&
+        (
+          val.size() == 0 ||
+          (val.size() <= 1500 && val.matches('^https?://[^\\s]+$')) ||
+          (val.size() <= 500 && val.matches('^/src/assets/[a-zA-Z0-9_./\\-]+$')) ||
+          (val.size() <= 180000 && val.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'))
+        );
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'photoURL', 'department', 'phone', 'role', 'status', 'approvalStatus', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'department', 'phone', 'role', 'status', 'approvalStatus', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        isValidEmail(data.email) &&
+        data.photoURL is string && data.photoURL.size() <= 500 &&
+        data.department is string && data.department.size() <= 60 &&
+        data.phone is string && data.phone.size() <= 24 &&
+        data.role in ['admin', 'user'] &&
+        data.status in ['active', 'suspended'] &&
+        data.approvalStatus in ['pending', 'approved', 'rejected'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        isValidId(data.uid) &&
+        isValidEmail(data.email) &&
+        isValidId(data.grantedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidJalur(data) {
+      return data.keys().hasAll(['namaJalur', 'desaAsal', 'kecamatanAsal', 'totalPoints', 'totalWins', 'totalEvents', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['namaJalur', 'desaAsal', 'kecamatanAsal', 'fotoUrl', 'totalPoints', 'totalWins', 'totalEvents', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.namaJalur is string && data.namaJalur.size() >= 2 && data.namaJalur.size() <= 80 &&
+        data.desaAsal is string && data.desaAsal.size() >= 2 && data.desaAsal.size() <= 80 &&
+        data.kecamatanAsal is string && data.kecamatanAsal.size() >= 2 && data.kecamatanAsal.size() <= 80 &&
+        (!('fotoUrl' in data) || isValidImageUrl(data.fotoUrl)) &&
+        data.totalPoints is number && data.totalPoints >= 0 && data.totalPoints <= 1000000 &&
+        data.totalWins is number && data.totalWins >= 0 && data.totalWins <= 100000 &&
+        data.totalEvents is number && data.totalEvents >= 0 && data.totalEvents <= 10000 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidJalurPhoto(data) {
+      return data.keys().hasAll(['jalurId', 'imageUrl', 'caption', 'uploadedBy', 'createdAt']) &&
+        data.keys().hasOnly(['jalurId', 'imageUrl', 'caption', 'uploadedBy', 'createdAt']) &&
+        isValidId(data.jalurId) &&
+        isValidImageUrl(data.imageUrl) &&
+        data.imageUrl.size() >= 5 &&
+        data.caption is string && data.caption.size() <= 160 &&
+        isValidId(data.uploadedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPacuEvent(data) {
+      return data.keys().hasAll(['namaIven', 'lokasi', 'tanggalMulai', 'winPoints', 'status', 'currentRound', 'participantIds', 'championJalurId', 'championJalurName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['namaIven', 'lokasi', 'tanggalMulai', 'fotoUrl', 'winPoints', 'status', 'currentRound', 'participantIds', 'championJalurId', 'championJalurName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.namaIven is string && data.namaIven.size() >= 3 && data.namaIven.size() <= 120 &&
+        data.lokasi is string && data.lokasi.size() >= 2 && data.lokasi.size() <= 120 &&
+        data.tanggalMulai is string && data.tanggalMulai.size() >= 4 && data.tanggalMulai.size() <= 30 &&
+        (!('fotoUrl' in data) || isValidImageUrl(data.fotoUrl)) &&
+        data.winPoints is number && data.winPoints >= 1 && data.winPoints <= 10000 &&
+        data.status in ['Akan Datang', 'Berlangsung', 'Selesai'] &&
+        data.currentRound is number && data.currentRound >= 1 && data.currentRound <= 20 &&
+        data.participantIds is list && data.participantIds.size() <= 128 &&
+        (data.participantIds.size() == 0 || data.participantIds[0] is string) &&
+        data.championJalurId is string && data.championJalurId.size() <= 128 &&
+        data.championJalurName is string && data.championJalurName.size() <= 80 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPacuRound(data) {
+      return data.keys().hasAll(['eventId', 'roundNumber', 'roundName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['eventId', 'roundNumber', 'roundName', 'createdAt', 'updatedAt']) &&
+        isValidId(data.eventId) &&
+        data.roundNumber is number && data.roundNumber >= 1 && data.roundNumber <= 20 &&
+        data.roundName is string && data.roundName.size() >= 2 && data.roundName.size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPacuMatch(data) {
+      return data.keys().hasAll(['eventId', 'roundId', 'roundNumber', 'matchOrder', 'jalurKiriId', 'jalurKiriName', 'jalurKiriAsal', 'jalurKananId', 'jalurKananName', 'jalurKananAsal', 'isBay', 'winnerSide', 'winnerJalurId', 'winnerJalurName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['eventId', 'roundId', 'roundNumber', 'matchOrder', 'jalurKiriId', 'jalurKiriName', 'jalurKiriAsal', 'jalurKananId', 'jalurKananName', 'jalurKananAsal', 'isBay', 'winnerSide', 'winnerJalurId', 'winnerJalurName', 'createdAt', 'updatedAt']) &&
+        isValidId(data.eventId) &&
+        isValidId(data.roundId) &&
+        data.roundNumber is number && data.roundNumber >= 1 && data.roundNumber <= 20 &&
+        data.matchOrder is number && data.matchOrder >= 1 && data.matchOrder <= 128 &&
+        isValidId(data.jalurKiriId) &&
+        data.jalurKiriName is string && data.jalurKiriName.size() >= 1 && data.jalurKiriName.size() <= 80 &&
+        data.jalurKiriAsal is string && data.jalurKiriAsal.size() <= 120 &&
+        data.jalurKananId is string && data.jalurKananId.size() <= 128 &&
+        data.jalurKananName is string && data.jalurKananName.size() <= 80 &&
+        data.jalurKananAsal is string && data.jalurKananAsal.size() <= 120 &&
+        data.isBay is bool &&
+        data.winnerSide in ['kiri', 'kanan', 'bay', 'none'] &&
+        data.winnerJalurId is string && data.winnerJalurId.size() <= 128 &&
+        data.winnerJalurName is string && data.winnerJalurName.size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['title', 'content', 'category', 'authorId', 'authorName', 'published', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'content', 'category', 'authorId', 'authorName', 'published', 'createdAt', 'updatedAt']) &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 120 &&
+        data.content is string && data.content.size() >= 5 && data.content.size() <= 2000 &&
+        data.category in ['Umum', 'Keamanan', 'Pemeliharaan', 'Kebijakan'] &&
+        isValidId(data.authorId) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        data.published is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorId', 'actorName', 'action', 'targetId', 'targetLabel', 'details', 'createdAt']) &&
+        data.keys().hasOnly(['actorId', 'actorName', 'action', 'targetId', 'targetLabel', 'details', 'createdAt']) &&
+        isValidId(data.actorId) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80 &&
+        data.action is string && data.action.size() >= 2 && data.action.size() <= 80 &&
+        data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+        data.targetLabel is string && data.targetLabel.size() >= 1 && data.targetLabel.size() <= 120 &&
+        data.details is string && data.details.size() >= 1 && data.details.size() <= 500 &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Users (PII isolated; login requires Admin ACC)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        userId == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (incoming().role == 'user' && incoming().approvalStatus == 'pending') ||
+          (incoming().role == 'admin' && incoming().approvalStatus == 'approved' && isAdmin())
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: Admin managing ACC, role, status, or profile (self-demotion prevented)
+          (
+            isAdmin() &&
+            (
+              userId != request.auth.uid ||
+              (isBootstrappedAdmin() && incoming().role == 'admin' && incoming().approvalStatus == 'approved' && incoming().status == 'active') ||
+              (
+                incoming().role == existing().role &&
+                incoming().status == existing().status &&
+                (
+                  (!('approvalStatus' in existing()) && incoming().approvalStatus == 'approved') ||
+                  ('approvalStatus' in existing() && incoming().approvalStatus == existing().approvalStatus)
+                )
+              )
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'department', 'phone', 'role', 'status', 'approvalStatus', 'updatedAt'])
+          ) ||
+          // Tier 2: Approved active owner updating personal name/department/phone only
+          (
+            isOwner(userId) &&
+            existing().status == 'active' &&
+            existing().approvalStatus == 'approved' &&
+            incoming().role == existing().role &&
+            incoming().status == existing().status &&
+            incoming().approvalStatus == existing().approvalStatus &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'department', 'phone', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
+    }
+
+    // 2. Trusted Admins Registry
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidId(adminId) &&
+        isValidAdminRecord(incoming()) &&
+        incoming().uid == adminId &&
+        incoming().grantedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminId) && adminId != request.auth.uid;
+    }
+
+    // 3. Jalur Profiles & Ranking Points
+    match /jalur/{jalurId} {
+      allow get: if isApprovedAccount() && isValidId(jalurId);
+      allow list: if isApprovedAccount();
+
+      allow create: if isAdmin() &&
+        isValidId(jalurId) &&
+        isValidJalur(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(jalurId) &&
+        isValidJalur(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['namaJalur', 'desaAsal', 'kecamatanAsal', 'fotoUrl', 'totalPoints', 'totalWins', 'totalEvents', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(jalurId);
+    }
+
+    // 3b. Jalur Photo Gallery
+    match /jalur_photos/{photoId} {
+      allow get: if isApprovedAccount() && isValidId(photoId);
+      allow list: if isApprovedAccount();
+
+      allow create: if isAdmin() &&
+        isValidId(photoId) &&
+        isValidJalurPhoto(incoming()) &&
+        existsAfter(/databases/$(database)/documents/jalur/$(incoming().jalurId)) &&
+        incoming().uploadedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(photoId);
+    }
+
+    // 4. Pacu Events (Iven)
+    match /events/{eventId} {
+      allow get: if isApprovedAccount() && isValidId(eventId);
+      allow list: if isApprovedAccount();
+
+      allow create: if isAdmin() &&
+        isValidId(eventId) &&
+        isValidPacuEvent(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(eventId) &&
+        isValidPacuEvent(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['namaIven', 'lokasi', 'tanggalMulai', 'fotoUrl', 'winPoints', 'status', 'currentRound', 'participantIds', 'championJalurId', 'championJalurName', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(eventId);
+    }
+
+    // 5. Pacu Rounds (Putaran)
+    match /rounds/{roundId} {
+      allow get: if isApprovedAccount() && isValidId(roundId);
+      allow list: if isApprovedAccount();
+
+      allow create: if isAdmin() &&
+        isValidId(roundId) &&
+        isValidPacuRound(incoming()) &&
+        existsAfter(/databases/$(database)/documents/events/$(incoming().eventId)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(roundId) &&
+        isValidPacuRound(incoming()) &&
+        incoming().eventId == existing().eventId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['roundNumber', 'roundName', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(roundId);
+    }
+
+    // 6. Pacu Matches (Hilir Undian)
+    match /matches/{matchId} {
+      allow get: if isApprovedAccount() && isValidId(matchId);
+      allow list: if isApprovedAccount();
+
+      allow create: if isAdmin() &&
+        isValidId(matchId) &&
+        isValidPacuMatch(incoming()) &&
+        existsAfter(/databases/$(database)/documents/events/$(incoming().eventId)) &&
+        existsAfter(/databases/$(database)/documents/rounds/$(incoming().roundId)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(matchId) &&
+        isValidPacuMatch(incoming()) &&
+        incoming().eventId == existing().eventId &&
+        incoming().roundId == existing().roundId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['matchOrder', 'jalurKiriId', 'jalurKiriName', 'jalurKiriAsal', 'jalurKananId', 'jalurKananName', 'jalurKananAsal', 'isBay', 'winnerSide', 'winnerJalurId', 'winnerJalurName', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(matchId);
+    }
+
+    // 7. Announcements
+    match /announcements/{announcementId} {
+      allow get: if isApprovedAccount() && isValidId(announcementId) && (existing().published == true || isAdmin());
+      allow list: if isApprovedAccount() && (resource.data.published == true || isAdmin());
+
+      allow create: if isAdmin() &&
+        isValidId(announcementId) &&
+        isValidAnnouncement(incoming()) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(announcementId) &&
+        isValidAnnouncement(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().authorName == existing().authorName &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'published', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(announcementId);
+    }
+
+    // 8. Audit Logs (Append-only by Admins)
+    match /audit_logs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming()) &&
+        incoming().actorId == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Undian Pacu",
+  "description": "Sistem undian pacu jalur, manajemen iven sistem gugur, profil jalur dan ranking poin, serta portal login admin dan pengguna dengan persetujuan admin.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
