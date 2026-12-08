@@ -37,6 +37,44 @@
   </head>
   <body class="bg-[#FAF7F4] text-stone-900 dark:bg-[#0B0909] dark:text-stone-100 antialiased selection:bg-red-700/20 selection:text-red-900 dark:selection:bg-red-800/70 dark:selection:text-amber-200">
     <div id="root"></div>
+    <noscript>
+      <div style="padding:24px;font-family:system-ui,sans-serif;color:#f5efe6;background:#141010;border:1px solid #3a2323;border-radius:12px;max-width:520px;margin:40px auto;">
+        <h2 style="margin:0 0 8px;font-size:18px;">JavaScript Diperlukan</h2>
+        <p style="margin:0;font-size:14px;line-height:1.5;color:#d6d3d1;">Aktifkan JavaScript di browser Anda untuk membuka aplikasi Undian Pacu.</p>
+      </div>
+    </noscript>
+    <script>
+      (function () {
+        var timer = window.setTimeout(function () {
+          if (window.__UNDIAN_PACU_MOUNTED__) return;
+          var root = document.getElementById('root');
+          if (!root || root.childElementCount > 0) return;
+
+          var rawModule = document.querySelector('script[src="/src/main.tsx"]');
+          var wrap = document.createElement('div');
+          wrap.style.cssText = 'min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:system-ui,-apple-system,sans-serif;';
+
+          var card = document.createElement('div');
+          card.style.cssText = 'max-width:540px;width:100%;background:#141010;color:#f5efe6;border:1px solid #3a2323;border-radius:12px;padding:24px;box-sizing:border-box;';
+
+          var title = document.createElement('h1');
+          title.style.cssText = 'margin:0 0 10px;font-size:18px;font-weight:700;color:#fbbf24;';
+          title.textContent = 'Aplikasi Undian Pacu Belum Terpasang dari Hasil Build';
+
+          var body = document.createElement('p');
+          body.style.cssText = 'margin:0;font-size:14px;line-height:1.6;color:#d6d3d1;';
+          body.textContent = rawModule
+            ? 'Halaman ini masih memuat file sumber mentah (/src/main.tsx). Untuk GitHub Pages, aktifkan Settings > Pages > Source: GitHub Actions agar workflow membangun folder dist secara otomatis.'
+            : 'Skrip aplikasi gagal dimuat atau diblokir. Periksa Console browser atau pastikan hasil build folder dist sudah terunggah lengkap.';
+
+          card.appendChild(title);
+          card.appendChild(body);
+          wrap.appendChild(card);
+          root.appendChild(wrap);
+        }, 4000);
+        window.__UNDIAN_PACU_BOOT_TIMER__ = timer;
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

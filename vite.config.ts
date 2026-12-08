@@ -7,11 +7,19 @@ import { defineConfig } from 'vite';
 
 const ROOT_DIR = import.meta.dirname ?? path.dirname(fileURLToPath(import.meta.url));
 
+function normalizeViteBase(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || trimmed === './') return './';
+  if (trimmed === '/') return '/';
+  const stripped = trimmed.replace(/^\/+|\/+$/g, '');
+  return stripped ? `/${stripped}/` : '/';
+}
+
 export default defineConfig(({ command }) => {
   const base =
     command === 'serve'
       ? '/'
-      : process.env.VITE_BASE_PATH || './';
+      : normalizeViteBase(process.env.VITE_BASE_PATH);
 
   return {
     base,

@@ -3,7 +3,7 @@ name: Deploy Vite app to GitHub Pages
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "master"]
   workflow_dispatch:
 
 permissions:
@@ -24,17 +24,24 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
-          cache: "npm"
+          node-version: "22"
       - name: Install dependencies
-        run: npm ci || npm install
+        run: npm install --no-audit --no-fund
       - name: Setup Pages
         id: pages
         uses: actions/configure-pages@v5
       - name: Build application
-        env:
-          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path != '' && format('{0}/', steps.pages.outputs.base_path) || './' }}
-        run: npm run build && cp dist/index.html dist/404.html
+        run: |
+          RAW_BASE="${{ steps.pages.outputs.base_path }}"
+          if [ -z "$RAW_BASE" ]; then
+            export VITE_BASE_PATH="./"
+          elif [ "$RAW_BASE" = "/" ]; then
+            export VITE_BASE_PATH="/"
+          else
+            export VITE_BASE_PATH="${RAW_BASE%/}/"
+          fi
+          npm run build
+          cp dist/index.html dist/404.html
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
