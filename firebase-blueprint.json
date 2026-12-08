@@ -59,6 +59,10 @@
           "description": "Status persetujuan (ACC) login oleh admin.",
           "enum": ["pending", "approved", "rejected"]
         },
+        "passwordResetRequestedAt": {
+          "type": "number",
+          "description": "Timestamp permintaan reset kata sandi."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -109,7 +113,7 @@
     },
     "Jalur": {
       "title": "Jalur",
-      "description": "Profil jalur peserta pacu beserta desa asal, kecamatan asal, dan akumulasi poin ranking.",
+      "description": "Profil jalur peserta pacu beserta desa, kecamatan, kabupaten asal, dan akumulasi poin ranking.",
       "type": "object",
       "properties": {
         "namaJalur": {
@@ -129,6 +133,18 @@
           "description": "Kecamatan asal jalur.",
           "minLength": 2,
           "maxLength": 80
+        },
+        "kabupatenAsal": {
+          "type": "string",
+          "description": "Kabupaten asal jalur.",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "alamatSingkat": {
+          "type": "string",
+          "description": "Alamat singkatan untuk tampilan PDF.",
+          "minLength": 0,
+          "maxLength": 60
         },
         "fotoUrl": {
           "type": "string",
@@ -164,7 +180,7 @@
           "format": "date-time"
         }
       },
-      "required": ["namaJalur", "desaAsal", "kecamatanAsal", "totalPoints", "totalWins", "totalEvents", "createdBy", "createdAt", "updatedAt"]
+      "required": ["namaJalur", "desaAsal", "kecamatanAsal", "kabupatenAsal", "totalPoints", "totalWins", "totalEvents", "createdBy", "createdAt", "updatedAt"]
     },
     "PacuEvent": {
       "title": "PacuEvent",
@@ -185,8 +201,14 @@
         },
         "tanggalMulai": {
           "type": "string",
-          "description": "Tanggal pelaksanaan iven.",
+          "description": "Tanggal mulai pelaksanaan iven.",
           "minLength": 4,
+          "maxLength": 30
+        },
+        "tanggalSelesai": {
+          "type": "string",
+          "description": "Tanggal selesai pelaksanaan iven.",
+          "minLength": 0,
           "maxLength": 30
         },
         "fotoUrl": {
@@ -240,7 +262,7 @@
     },
     "PacuRound": {
       "title": "PacuRound",
-      "description": "Putaran dalam sebuah iven pacu yang namanya dapat diubah oleh admin.",
+      "description": "Putaran dan hari ke-N dalam sebuah iven pacu yang namanya dapat diubah oleh admin.",
       "type": "object",
       "properties": {
         "eventId": {
@@ -249,6 +271,9 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "dayNumber": {
+          "type": "number"
+        },
         "roundNumber": {
           "type": "number"
         },
@@ -256,6 +281,9 @@
           "type": "string",
           "minLength": 2,
           "maxLength": 80
+        },
+        "targetJalurCount": {
+          "type": "number"
         },
         "createdAt": {
           "type": "string",
@@ -266,7 +294,7 @@
           "format": "date-time"
         }
       },
-      "required": ["eventId", "roundNumber", "roundName", "createdAt", "updatedAt"]
+      "required": ["eventId", "dayNumber", "roundNumber", "roundName", "createdAt", "updatedAt"]
     },
     "PacuMatch": {
       "title": "PacuMatch",
@@ -293,12 +321,12 @@
         },
         "jalurKiriId": {
           "type": "string",
-          "minLength": 1,
+          "minLength": 0,
           "maxLength": 128
         },
         "jalurKiriName": {
           "type": "string",
-          "minLength": 1,
+          "minLength": 0,
           "maxLength": 80
         },
         "jalurKiriAsal": {
@@ -324,6 +352,9 @@
         "isBay": {
           "type": "boolean"
         },
+        "isRacing": {
+          "type": "boolean"
+        },
         "winnerSide": {
           "type": "string",
           "enum": ["kiri", "kanan", "bay", "none"]
@@ -338,6 +369,11 @@
           "minLength": 0,
           "maxLength": 80
         },
+        "keterangan": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -347,7 +383,7 @@
           "format": "date-time"
         }
       },
-      "required": ["eventId", "roundId", "roundNumber", "matchOrder", "jalurKiriId", "jalurKiriName", "jalurKiriAsal", "jalurKananId", "jalurKananName", "jalurKananAsal", "isBay", "winnerSide", "winnerJalurId", "winnerJalurName", "createdAt", "updatedAt"]
+      "required": ["eventId", "roundId", "roundNumber", "matchOrder", "jalurKiriId", "jalurKiriName", "jalurKiriAsal", "jalurKananId", "jalurKananName", "jalurKananAsal", "isBay", "winnerSide", "winnerJalurId", "winnerJalurName", "keterangan", "createdAt", "updatedAt"]
     },
     "Announcement": {
       "title": "Announcement",
@@ -469,6 +505,26 @@
         }
       },
       "required": ["jalurId", "imageUrl", "caption", "uploadedBy", "createdAt"]
+    },
+    "AppSetting": {
+      "title": "AppSetting",
+      "description": "Konfigurasi tampilan portal depan (landing) dan kop/watermark export PDF (watermark).",
+      "type": "object",
+      "properties": {
+        "settingKey": {
+          "type": "string",
+          "enum": ["landing", "watermark"]
+        },
+        "payload": {
+          "type": "object",
+          "description": "Objek konfigurasi terstruktur."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["settingKey", "payload", "updatedAt"]
     }
   },
   "firestore": {
@@ -507,6 +563,10 @@
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Log aktivitas administratif append-only."
+    },
+    "/app_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSetting" },
+      "description": "Pengaturan portal depan dan watermark/kop PDF."
     }
   }
 }

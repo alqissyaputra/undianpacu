@@ -5,7 +5,6 @@ import {
   Bell,
   Check,
   CheckCircle2,
-  Copy,
   Eye,
   EyeOff,
   History,
@@ -94,15 +93,6 @@ interface AdminPortalProps {
 const ANNOUNCEMENT_CATEGORIES: AnnouncementCategory[] = ['Umum', 'Keamanan', 'Pemeliharaan', 'Kebijakan'];
 const EVENT_STATUS_OPTIONS: EventStatus[] = ['Akan Datang', 'Berlangsung', 'Selesai'];
 
-function generateRandomPassword(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
-  let result = '';
-  for (let i = 0; i < 8; i += 1) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return result;
-}
-
 export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
   const { user, authReady, isAdmin, syncVersion } = useAuth();
   const uid = user?.uid;
@@ -174,10 +164,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
   const [deptEditTarget, setDeptEditTarget] = useState<UserProfile | null>(null);
   const [deptValue, setDeptValue] = useState('');
   const [resetPassTarget, setResetPassTarget] = useState<UserProfile | null>(null);
-  const [resetPassDraft, setResetPassDraft] = useState('');
-  const [resetPassShow, setResetPassShow] = useState(true);
   const [resetPassError, setResetPassError] = useState<string | null>(null);
-  const [resetPassCopied, setResetPassCopied] = useState(false);
   const [userNotice, setUserNotice] = useState<string | null>(null);
   const [userActionBusy, setUserActionBusy] = useState(false);
 
@@ -537,42 +524,25 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
 
   const openResetPassModal = (u: UserProfile) => {
     setResetPassTarget(u);
-    setResetPassDraft(generateRandomPassword());
-    setResetPassShow(true);
     setResetPassError(null);
-    setResetPassCopied(false);
-  };
-
-  const handleCopyResetPass = async () => {
-    if (!resetPassDraft) return;
-    try {
-      await navigator.clipboard.writeText(resetPassDraft);
-      setResetPassCopied(true);
-      setTimeout(() => setResetPassCopied(false), 2000);
-    } catch {
-      // Clipboard fallback ignored if blocked by browser context
-    }
   };
 
   const handleConfirmResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetPassTarget) return;
-    if (resetPassDraft.length < 6) {
-      setResetPassError('Kata sandi baru minimal 6 karakter.');
-      return;
-    }
 
     setUserActionBusy(true);
     setResetPassError(null);
     try {
-      await adminResetUserPassword(resetPassTarget.uid, resetPassDraft);
+      await adminResetUserPassword(resetPassTarget.uid, '');
       setUserNotice(
-        `Kata sandi akun "${resetPassTarget.displayName}" berhasil direset. Sesi login lama pengguna tersebut telah dicabut.`
+        `Tautan reset kata sandi telah dikirim ke email "${resetPassTarget.email}".`
       );
       setResetPassTarget(null);
-      setResetPassDraft('');
     } catch (err) {
-      setResetPassError(err instanceof Error ? err.message : 'Gagal mereset kata sandi pengguna.');
+      setResetPassError(
+        err instanceof Error ? err.message : 'Gagal mengirim tautan reset kata sandi.'
+      );
     } finally {
       setUserActionBusy(false);
     }
@@ -1948,59 +1918,9 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                 <p className="text-xs text-stone-600 dark:text-stone-400">{resetPassTarget.email}</p>
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label htmlFor="adminResetPass" className="text-xs font-medium text-stone-700 dark:text-stone-300">
-                    Kata Sandi Baru (Minimal 6 Karakter)
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setResetPassDraft(generateRandomPassword());
-                      setResetPassCopied(false);
-                    }}
-                    className="text-xs font-medium text-red-700 hover:text-red-800 dark:text-amber-300 dark:hover:text-amber-200 cursor-pointer"
-                  >
-                    Buat Sandi Acak
-                  </button>
-                </div>
-                <div className="flex items-center gap-2">
-                  <div className="relative flex-1">
-                    <input
-                      id="adminResetPass"
-                      type={resetPassShow ? 'text' : 'password'}
-                      required
-                      minLength={6}
-                      value={resetPassDraft}
-                      onChange={(e) => {
-                        setResetPassDraft(e.target.value);
-                        setResetPassCopied(false);
-                      }}
-                      className="w-full pr-9 pl-3.5 py-2 text-sm font-mono bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setResetPassShow((p) => !p)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200 cursor-pointer"
-                      title={resetPassShow ? 'Sembunyikan sandi' : 'Tampilkan sandi'}
-                    >
-                      {resetPassShow ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyResetPass()}
-                    title="Salin kata sandi"
-                    className="px-3 py-2 text-xs font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-200 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                  >
-                    <Copy className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                    <span>{resetPassCopied ? 'Tersalin' : 'Salin'}</span>
-                  </button>
-                </div>
-                <p className="mt-1.5 text-xs text-stone-600 dark:text-stone-400 leading-relaxed">
-                  Catat atau salin kata sandi baru ini untuk diberikan kepada pengguna. Semua sesi login lama milik akun ini akan otomatis dihentikan.
-                </p>
-              </div>
+              <p className="text-xs text-stone-600 dark:text-stone-400 leading-relaxed">
+                Sistem akan mengirimkan tautan pengaturan ulang kata sandi langsung ke alamat email pengguna di atas. Pengguna dapat membuka email tersebut untuk membuat kata sandi baru.
+              </p>
 
               {resetPassError && (
                 <p className="text-xs text-red-800 bg-red-50 border border-red-200 dark:text-red-200 dark:bg-red-950/60 dark:border-red-800/70 rounded-lg p-3">
@@ -2021,7 +1941,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                   disabled={userActionBusy}
                   className="px-4 py-2 text-sm font-semibold text-neutral-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 rounded-lg cursor-pointer"
                 >
-                  {userActionBusy ? 'Menyimpan...' : 'Simpan Sandi Baru'}
+                  {userActionBusy ? 'Mengirim...' : 'Kirim Tautan Reset Sandi'}
                 </button>
               </div>
             </form>

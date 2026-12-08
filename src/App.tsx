@@ -31,8 +31,57 @@ function getHomePathFromAdminRoute(): string {
   return '/';
 }
 
+function ProfileLoadingCard({
+  title,
+  subtitle,
+  authError,
+  onLogout,
+}: {
+  title: string;
+  subtitle: string;
+  authError: string | null;
+  onLogout: () => void;
+}) {
+  return (
+    <div className="min-h-screen bg-[#FAF7F4] dark:bg-[#0B0909] flex items-center justify-center p-6">
+      <div className="w-full max-w-sm bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-8 text-center">
+        {!authError ? (
+          <div className="w-8 h-8 border-2 border-red-700 dark:border-amber-400 border-t-transparent rounded-full animate-spin mx-auto" />
+        ) : (
+          <ShieldAlert className="w-8 h-8 text-red-600 dark:text-red-400 mx-auto" />
+        )}
+        <p className="mt-4 text-sm font-medium text-stone-900 dark:text-stone-100">
+          {authError ? 'Gagal Memuat Profil' : title}
+        </p>
+        <p className="mt-1 text-xs text-stone-600 dark:text-stone-400 leading-relaxed">
+          {authError || subtitle}
+        </p>
+        {authError && (
+          <button
+            type="button"
+            onClick={onLogout}
+            className="mt-5 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-600 rounded-lg transition-colors cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Keluar Akun</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function PortalRouter() {
-  const { user, profile, authReady, isAdmin, isApproved, logout } = useAuth();
+  const {
+    firebaseUser,
+    emailVerified,
+    profile,
+    authReady,
+    isAdmin,
+    isApproved,
+    authError,
+    logout,
+  } = useAuth();
   const [userTab, setUserTab] = useState<UserTab>('events');
   const [adminTab, setAdminTab] = useState<AdminTab>('overview');
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(checkIsAdminRoute);
@@ -54,8 +103,12 @@ function PortalRouter() {
       <div className="min-h-screen bg-[#FAF7F4] dark:bg-[#0B0909] flex items-center justify-center p-6">
         <div className="w-full max-w-sm bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-8 text-center">
           <div className="w-8 h-8 border-2 border-red-700 dark:border-amber-400 border-t-transparent rounded-full animate-spin mx-auto" />
-          <p className="mt-4 text-sm font-medium text-stone-900 dark:text-stone-100">Memuat sesi autentikasi...</p>
-          <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">Menghubungkan ke Undian Pacu</p>
+          <p className="mt-4 text-sm font-medium text-stone-900 dark:text-stone-100">
+            Memuat sesi autentikasi...
+          </p>
+          <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
+            Menghubungkan ke Undian Pacu
+          </p>
         </div>
       </div>
     );
@@ -63,19 +116,22 @@ function PortalRouter() {
 
   // Dedicated /admin1 route (no links from public pages)
   if (isAdminRoute) {
-    if (!user) {
+    if (!firebaseUser) {
       return <AdminLoginPortal />;
+    }
+
+    if (!emailVerified) {
+      return <PendingApprovalScreen />;
     }
 
     if (!profile) {
       return (
-        <div className="min-h-screen bg-[#FAF7F4] dark:bg-[#0B0909] flex items-center justify-center p-6">
-          <div className="w-full max-w-sm bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-8 text-center">
-            <div className="w-8 h-8 border-2 border-red-700 dark:border-amber-400 border-t-transparent rounded-full animate-spin mx-auto" />
-            <p className="mt-4 text-sm font-medium text-stone-900 dark:text-stone-100">Memverifikasi akses admin...</p>
-            <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">Menghubungkan ke Undian Pacu</p>
-          </div>
-        </div>
+        <ProfileLoadingCard
+          title="Memverifikasi akses admin..."
+          subtitle="Menghubungkan ke Undian Pacu"
+          authError={authError}
+          onLogout={() => void logout()}
+        />
       );
     }
 
@@ -90,10 +146,16 @@ function PortalRouter() {
                   <ShieldAlert className="w-5 h-5" />
                 </div>
                 <div>
-                  <h1 className="font-display text-lg font-bold text-stone-900 dark:text-stone-100">Akses Ditolak</h1>
+                  <h1 className="font-display text-lg font-bold text-stone-900 dark:text-stone-100">
+                    Akses Ditolak
+                  </h1>
                   <p className="mt-1 text-sm text-stone-700 dark:text-stone-300 leading-relaxed">
-                    Akun <span className="font-medium text-amber-700 dark:text-amber-300">{profile.email}</span> tidak memiliki
-                    hak akses Administrator. Silakan keluar akun untuk masuk menggunakan akun Admin.
+                    Akun{' '}
+                    <span className="font-medium text-amber-700 dark:text-amber-300">
+                      {profile.email}
+                    </span>{' '}
+                    tidak memiliki hak akses Administrator. Silakan keluar akun untuk masuk
+                    menggunakan akun Admin.
                   </p>
                 </div>
               </div>
@@ -137,19 +199,22 @@ function PortalRouter() {
   }
 
   // Standard User Portal (/)
-  if (!user) {
+  if (!firebaseUser) {
     return <LoginPortal />;
+  }
+
+  if (!emailVerified) {
+    return <PendingApprovalScreen />;
   }
 
   if (!profile) {
     return (
-      <div className="min-h-screen bg-[#FAF7F4] dark:bg-[#0B0909] flex items-center justify-center p-6">
-        <div className="w-full max-w-sm bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-8 text-center">
-          <div className="w-8 h-8 border-2 border-red-700 dark:border-amber-400 border-t-transparent rounded-full animate-spin mx-auto" />
-          <p className="mt-4 text-sm font-medium text-stone-900 dark:text-stone-100">Menyiapkan profil akun...</p>
-          <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">Memeriksa status ACC Administrator</p>
-        </div>
-      </div>
+      <ProfileLoadingCard
+        title="Menyiapkan profil akun..."
+        subtitle="Memeriksa status ACC Administrator"
+        authError={authError}
+        onLogout={() => void logout()}
+      />
     );
   }
 

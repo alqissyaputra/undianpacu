@@ -18,6 +18,7 @@ import { ThemeToggleButton } from './ThemeToggleButton';
 
 export function LoginPortal() {
   const {
+    signInWithGoogle,
     signInWithEmail,
     registerWithEmail,
     signingIn,
@@ -236,8 +237,49 @@ export function LoginPortal() {
                   </div>
                 )}
 
-                {/* Login / Register Switcher */}
+                {/* Google Quick Sign-In */}
                 <div className="mt-6">
+                  <button
+                    type="button"
+                    disabled={signingIn || resetBusy}
+                    onClick={() => {
+                      clearNotice();
+                      setResetMessage(null);
+                      setResetError(null);
+                      void signInWithGoogle();
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-sm font-semibold text-stone-800 bg-white hover:bg-stone-50 border border-stone-300 dark:text-stone-100 dark:bg-[#1B1515] dark:hover:bg-[#241B1B] dark:border-[#3A2B2B] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#EA4335"
+                        d="M12 10.2v3.9h5.5c-.24 1.25-.96 2.31-2.05 3.02l3.31 2.57c1.93-1.78 3.04-4.4 3.04-7.5 0-.72-.06-1.42-.18-2.09H12z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 22c2.7 0 4.96-.9 6.61-2.43l-3.31-2.57c-.92.62-2.09.99-3.3.99-2.54 0-4.69-1.71-5.46-4.01H3.12v2.65C4.76 19.89 8.12 22 12 22z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M6.54 13.98A5.98 5.98 0 0 1 6.23 12c0-.69.12-1.36.31-1.98V7.37H3.12A9.98 9.98 0 0 0 2 12c0 1.61.39 3.13 1.12 4.63l3.42-2.65z"
+                      />
+                      <path
+                        fill="#4285F4"
+                        d="M12 6.01c1.47 0 2.79.51 3.83 1.5l2.87-2.87C16.95 3.01 14.7 2 12 2 8.12 2 4.76 4.11 3.12 7.37l3.42 2.65C7.31 7.72 9.46 6.01 12 6.01z"
+                      />
+                    </svg>
+                    <span>{signingIn ? 'Menghubungkan...' : 'Masuk dengan Google'}</span>
+                  </button>
+
+                  <div className="relative my-4 flex items-center">
+                    <div className="flex-grow border-t border-stone-200 dark:border-[#2A1D1D]" />
+                    <span className="mx-3 shrink-0 text-[11px] font-medium uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                      atau gunakan email
+                    </span>
+                    <div className="flex-grow border-t border-stone-200 dark:border-[#2A1D1D]" />
+                  </div>
+
+                  {/* Login / Register Switcher */}
                   <div className="grid grid-cols-2 gap-1.5 p-1 bg-stone-100 dark:bg-[#0B0909] rounded-lg border border-stone-200 dark:border-[#2A1D1D]">
                     <button
                       type="button"
@@ -342,7 +384,7 @@ export function LoginPortal() {
 
                     {emailMode === 'forgot' && (
                       <div className="p-3.5 bg-amber-50 border border-amber-200 text-amber-900 dark:bg-[#0B0909] dark:border-amber-500/25 rounded-lg text-xs dark:text-stone-300 leading-relaxed">
-                        Masukkan alamat email akun Anda. Administrator akan menerima notifikasi untuk mereset kata sandi akun Anda.
+                        Masukkan alamat email akun Anda. Tautan untuk mengatur ulang kata sandi akan dikirim langsung ke kotak masuk email Anda.
                       </div>
                     )}
 
@@ -358,7 +400,7 @@ export function LoginPortal() {
                         {signingIn || resetBusy
                           ? 'Memproses...'
                           : emailMode === 'forgot'
-                          ? 'Kirim Permintaan Reset Sandi'
+                          ? 'Kirim Tautan Reset Sandi'
                           : emailMode === 'register'
                           ? 'Daftar & Ajukan Persetujuan'
                           : 'Masuk Portal Pengguna'}

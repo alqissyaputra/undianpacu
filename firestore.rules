@@ -24,23 +24,27 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
     function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+      return isVerifiedUser() && request.auth.uid == userId;
     }
 
     function isBootstrappedAdmin() {
-      return isSignedIn() && request.auth.token.email == 'alkissaputra@gmail.com';
+      return isVerifiedUser() && request.auth.token.email == 'alkissaputra@gmail.com';
     }
 
     function isAdmin() {
       return isBootstrappedAdmin() || (
-        isSignedIn() &&
+        isVerifiedUser() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
     function isApprovedAccount() {
-      return isSignedIn() && (
+      return isVerifiedUser() && (
         isAdmin() || (
           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active' &&
@@ -66,7 +70,7 @@ service cloud.firestore {
 
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'photoURL', 'department', 'phone', 'role', 'status', 'approvalStatus', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'department', 'phone', 'role', 'status', 'approvalStatus', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'department', 'phone', 'role', 'status', 'approvalStatus', 'passwordResetRequestedAt', 'createdAt', 'updatedAt']) &&
         isValidId(data.uid) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
         isValidEmail(data.email) &&
@@ -76,6 +80,7 @@ service cloud.firestore {
         data.role in ['admin', 'user'] &&
         data.status in ['active', 'suspended'] &&
         data.approvalStatus in ['pending', 'approved', 'rejected'] &&
+        (!('passwordResetRequestedAt' in data) || data.passwordResetRequestedAt == null || (data.passwordResetRequestedAt is number && data.passwordResetRequestedAt >= 0)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -90,11 +95,13 @@ service cloud.firestore {
     }
 
     function isValidJalur(data) {
-      return data.keys().hasAll(['namaJalur', 'desaAsal', 'kecamatanAsal', 'totalPoints', 'totalWins', 'totalEvents', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['namaJalur', 'desaAsal', 'kecamatanAsal', 'fotoUrl', 'totalPoints', 'totalWins', 'totalEvents', 'createdBy', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasAll(['namaJalur', 'desaAsal', 'kecamatanAsal', 'kabupatenAsal', 'totalPoints', 'totalWins', 'totalEvents', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['namaJalur', 'desaAsal', 'kecamatanAsal', 'kabupatenAsal', 'alamatSingkat', 'fotoUrl', 'totalPoints', 'totalWins', 'totalEvents', 'createdBy', 'createdAt', 'updatedAt']) &&
         data.namaJalur is string && data.namaJalur.size() >= 2 && data.namaJalur.size() <= 80 &&
         data.desaAsal is string && data.desaAsal.size() >= 2 && data.desaAsal.size() <= 80 &&
         data.kecamatanAsal is string && data.kecamatanAsal.size() >= 2 && data.kecamatanAsal.size() <= 80 &&
+        data.kabupatenAsal is string && data.kabupatenAsal.size() >= 2 && data.kabupatenAsal.size() <= 80 &&
+        (!('alamatSingkat' in data) || (data.alamatSingkat is string && data.alamatSingkat.size() <= 60)) &&
         (!('fotoUrl' in data) || isValidImageUrl(data.fotoUrl)) &&
         data.totalPoints is number && data.totalPoints >= 0 && data.totalPoints <= 1000000 &&
         data.totalWins is number && data.totalWins >= 0 && data.totalWins <= 100000 &&
@@ -117,15 +124,16 @@ service cloud.firestore {
 
     function isValidPacuEvent(data) {
       return data.keys().hasAll(['namaIven', 'lokasi', 'tanggalMulai', 'winPoints', 'status', 'currentRound', 'participantIds', 'championJalurId', 'championJalurName', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['namaIven', 'lokasi', 'tanggalMulai', 'fotoUrl', 'winPoints', 'status', 'currentRound', 'participantIds', 'championJalurId', 'championJalurName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['namaIven', 'lokasi', 'tanggalMulai', 'tanggalSelesai', 'fotoUrl', 'winPoints', 'status', 'currentRound', 'participantIds', 'championJalurId', 'championJalurName', 'createdBy', 'createdAt', 'updatedAt']) &&
         data.namaIven is string && data.namaIven.size() >= 3 && data.namaIven.size() <= 120 &&
         data.lokasi is string && data.lokasi.size() >= 2 && data.lokasi.size() <= 120 &&
         data.tanggalMulai is string && data.tanggalMulai.size() >= 4 && data.tanggalMulai.size() <= 30 &&
+        (!('tanggalSelesai' in data) || (data.tanggalSelesai is string && data.tanggalSelesai.size() <= 30)) &&
         (!('fotoUrl' in data) || isValidImageUrl(data.fotoUrl)) &&
         data.winPoints is number && data.winPoints >= 1 && data.winPoints <= 10000 &&
         data.status in ['Akan Datang', 'Berlangsung', 'Selesai'] &&
-        data.currentRound is number && data.currentRound >= 1 && data.currentRound <= 20 &&
-        data.participantIds is list && data.participantIds.size() <= 128 &&
+        data.currentRound is number && data.currentRound >= 1 && data.currentRound <= 30 &&
+        data.participantIds is list && data.participantIds.size() <= 256 &&
         (data.participantIds.size() == 0 || data.participantIds[0] is string) &&
         data.championJalurId is string && data.championJalurId.size() <= 128 &&
         data.championJalurName is string && data.championJalurName.size() <= 80 &&
@@ -135,32 +143,36 @@ service cloud.firestore {
     }
 
     function isValidPacuRound(data) {
-      return data.keys().hasAll(['eventId', 'roundNumber', 'roundName', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['eventId', 'roundNumber', 'roundName', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasAll(['eventId', 'dayNumber', 'roundNumber', 'roundName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['eventId', 'dayNumber', 'roundNumber', 'roundName', 'targetJalurCount', 'createdAt', 'updatedAt']) &&
         isValidId(data.eventId) &&
-        data.roundNumber is number && data.roundNumber >= 1 && data.roundNumber <= 20 &&
+        data.dayNumber is number && data.dayNumber >= 1 && data.dayNumber <= 30 &&
+        data.roundNumber is number && data.roundNumber >= 1 && data.roundNumber <= 30 &&
         data.roundName is string && data.roundName.size() >= 2 && data.roundName.size() <= 80 &&
+        (!('targetJalurCount' in data) || (data.targetJalurCount is number && data.targetJalurCount >= 0 && data.targetJalurCount <= 256)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidPacuMatch(data) {
-      return data.keys().hasAll(['eventId', 'roundId', 'roundNumber', 'matchOrder', 'jalurKiriId', 'jalurKiriName', 'jalurKiriAsal', 'jalurKananId', 'jalurKananName', 'jalurKananAsal', 'isBay', 'winnerSide', 'winnerJalurId', 'winnerJalurName', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['eventId', 'roundId', 'roundNumber', 'matchOrder', 'jalurKiriId', 'jalurKiriName', 'jalurKiriAsal', 'jalurKananId', 'jalurKananName', 'jalurKananAsal', 'isBay', 'winnerSide', 'winnerJalurId', 'winnerJalurName', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasAll(['eventId', 'roundId', 'roundNumber', 'matchOrder', 'jalurKiriId', 'jalurKiriName', 'jalurKiriAsal', 'jalurKananId', 'jalurKananName', 'jalurKananAsal', 'isBay', 'winnerSide', 'winnerJalurId', 'winnerJalurName', 'keterangan', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['eventId', 'roundId', 'roundNumber', 'matchOrder', 'jalurKiriId', 'jalurKiriName', 'jalurKiriAsal', 'jalurKananId', 'jalurKananName', 'jalurKananAsal', 'isBay', 'isRacing', 'winnerSide', 'winnerJalurId', 'winnerJalurName', 'keterangan', 'createdAt', 'updatedAt']) &&
         isValidId(data.eventId) &&
         isValidId(data.roundId) &&
-        data.roundNumber is number && data.roundNumber >= 1 && data.roundNumber <= 20 &&
-        data.matchOrder is number && data.matchOrder >= 1 && data.matchOrder <= 128 &&
-        isValidId(data.jalurKiriId) &&
-        data.jalurKiriName is string && data.jalurKiriName.size() >= 1 && data.jalurKiriName.size() <= 80 &&
+        data.roundNumber is number && data.roundNumber >= 1 && data.roundNumber <= 30 &&
+        data.matchOrder is number && data.matchOrder >= 1 && data.matchOrder <= 256 &&
+        data.jalurKiriId is string && data.jalurKiriId.size() <= 128 &&
+        data.jalurKiriName is string && data.jalurKiriName.size() <= 80 &&
         data.jalurKiriAsal is string && data.jalurKiriAsal.size() <= 120 &&
         data.jalurKananId is string && data.jalurKananId.size() <= 128 &&
         data.jalurKananName is string && data.jalurKananName.size() <= 80 &&
         data.jalurKananAsal is string && data.jalurKananAsal.size() <= 120 &&
         data.isBay is bool &&
+        (!('isRacing' in data) || data.isRacing is bool) &&
         data.winnerSide in ['kiri', 'kanan', 'bay', 'none'] &&
         data.winnerJalurId is string && data.winnerJalurId.size() <= 128 &&
         data.winnerJalurName is string && data.winnerJalurName.size() <= 80 &&
+        data.keterangan is string && data.keterangan.size() <= 300 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -190,14 +202,22 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidAppSetting(data) {
+      return data.keys().hasAll(['settingKey', 'payload', 'updatedAt']) &&
+        data.keys().hasOnly(['settingKey', 'payload', 'updatedAt']) &&
+        data.settingKey in ['landing', 'watermark'] &&
+        data.payload is map &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
-    // 1. Users (PII isolated; login requires Admin ACC)
+    // 1. Users (PII isolated; login requires Verified Email + Admin ACC)
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
 
-      allow create: if isSignedIn() &&
+      allow create: if isVerifiedUser() &&
         isValidId(userId) &&
         isValidUserProfile(incoming()) &&
         incoming().uid == request.auth.uid &&
@@ -211,7 +231,7 @@ service cloud.firestore {
           (incoming().role == 'admin' && incoming().approvalStatus == 'approved' && isAdmin())
         );
 
-      allow update: if isSignedIn() &&
+      allow update: if isVerifiedUser() &&
         isValidId(userId) &&
         isValidUserProfile(incoming()) &&
         incoming().uid == existing().uid &&
@@ -234,7 +254,7 @@ service cloud.firestore {
                 )
               )
             ) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'department', 'phone', 'role', 'status', 'approvalStatus', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'department', 'phone', 'role', 'status', 'approvalStatus', 'passwordResetRequestedAt', 'updatedAt'])
           ) ||
           // Tier 2: Approved active owner updating personal name/department/phone only
           (
@@ -253,7 +273,7 @@ service cloud.firestore {
 
     // 2. Trusted Admins Registry
     match /admins/{adminId} {
-      allow get: if isSignedIn() && isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow get: if isVerifiedUser() && isValidId(adminId) && (isOwner(adminId) || isAdmin());
       allow list: if isAdmin();
 
       allow create: if isAdmin() &&
@@ -285,7 +305,7 @@ service cloud.firestore {
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['namaJalur', 'desaAsal', 'kecamatanAsal', 'fotoUrl', 'totalPoints', 'totalWins', 'totalEvents', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['namaJalur', 'desaAsal', 'kecamatanAsal', 'kabupatenAsal', 'alamatSingkat', 'fotoUrl', 'totalPoints', 'totalWins', 'totalEvents', 'updatedAt']);
 
       allow delete: if isAdmin() && isValidId(jalurId);
     }
@@ -324,7 +344,7 @@ service cloud.firestore {
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['namaIven', 'lokasi', 'tanggalMulai', 'fotoUrl', 'winPoints', 'status', 'currentRound', 'participantIds', 'championJalurId', 'championJalurName', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['namaIven', 'lokasi', 'tanggalMulai', 'tanggalSelesai', 'fotoUrl', 'winPoints', 'status', 'currentRound', 'participantIds', 'championJalurId', 'championJalurName', 'updatedAt']);
 
       allow delete: if isAdmin() && isValidId(eventId);
     }
@@ -347,7 +367,7 @@ service cloud.firestore {
         incoming().eventId == existing().eventId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['roundNumber', 'roundName', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['dayNumber', 'roundNumber', 'roundName', 'targetJalurCount', 'updatedAt']);
 
       allow delete: if isAdmin() && isValidId(roundId);
     }
@@ -372,7 +392,7 @@ service cloud.firestore {
         incoming().roundId == existing().roundId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['matchOrder', 'jalurKiriId', 'jalurKiriName', 'jalurKiriAsal', 'jalurKananId', 'jalurKananName', 'jalurKananAsal', 'isBay', 'winnerSide', 'winnerJalurId', 'winnerJalurName', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['matchOrder', 'jalurKiriId', 'jalurKiriName', 'jalurKiriAsal', 'jalurKananId', 'jalurKananName', 'jalurKananAsal', 'isBay', 'isRacing', 'winnerSide', 'winnerJalurId', 'winnerJalurName', 'keterangan', 'updatedAt']);
 
       allow delete: if isAdmin() && isValidId(matchId);
     }
@@ -413,6 +433,27 @@ service cloud.firestore {
         incoming().createdAt == request.time;
 
       allow update, delete: if false;
+    }
+
+    // 9. App Settings (Public non-PII landing appearance + Watermark/Kop PDF config)
+    match /app_settings/{settingId} {
+      allow get: if isValidId(settingId) && (settingId == 'landing' || isApprovedAccount());
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        settingId in ['landing', 'watermark'] &&
+        isValidAppSetting(incoming()) &&
+        incoming().settingKey == settingId &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        settingId in ['landing', 'watermark'] &&
+        isValidAppSetting(incoming()) &&
+        incoming().settingKey == existing().settingKey &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(settingId);
     }
   }
 }
