@@ -13,6 +13,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { fetchPublicLandingConfig, requestUserPasswordReset } from '../lib/apiService';
 import { DEFAULT_HERO_IMAGE_PATH, DEFAULT_LANDING_CONFIG, LandingConfig } from '../types/models';
+import { resolveMediaSrc } from './SafeMediaImage';
 import { ThemeToggleButton } from './ThemeToggleButton';
 
 export function LoginPortal() {
@@ -56,7 +57,8 @@ export function LoginPortal() {
     setImgFailed(false);
   }, [landingConfig.heroImageUrl]);
 
-  const displayedPhotoUrl = landingConfig.heroImageUrl.trim() || DEFAULT_HERO_IMAGE_PATH;
+  const displayedPhotoUrl =
+    resolveMediaSrc(landingConfig.heroImageUrl) || DEFAULT_HERO_IMAGE_PATH;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

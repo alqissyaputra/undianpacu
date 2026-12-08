@@ -32,6 +32,16 @@ export function registerApiMutateHook(hook: ((version?: number) => void) | null)
   onMutateHook = hook;
 }
 
+function resolveApiUrl(url: string): string {
+  if (!url.startsWith('/api/')) return url;
+  const base = import.meta.env.BASE_URL || './';
+  if (base === '/' || base === './') {
+    return url;
+  }
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  return `${normalizedBase}${url.slice(1)}`;
+}
+
 async function apiRequest<T>(
   url: string,
   options: {
@@ -50,14 +60,24 @@ async function apiRequest<T>(
     headers['Authorization'] = `Bearer ${inMemoryToken}`;
   }
 
-  const res = await fetch(url, {
+  const res = await fetch(resolveApiUrl(url), {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string; version?: number };
+  const contentType = res.headers.get('content-type') || '';
+  const data = (
+    contentType.includes('application/json')
+      ? await res.json().catch(() => ({}))
+      : {}
+  ) as T & { error?: string; version?: number };
   if (!res.ok) {
+    if (res.status === 404 && !contentType.includes('application/json')) {
+      throw new Error(
+        'Layanan backend API tidak ditemukan pada hosting statis ini. Jalankan server Node.js untuk login dan penyimpanan data.'
+      );
+    }
     throw new Error(data.error || `Permintaan gagal (${res.status}).`);
   }
 

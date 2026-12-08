@@ -1,8 +1,30 @@
 import React, { useEffect, useState } from 'react';
 import { Award, Trophy } from 'lucide-react';
+import defaultEventImg from '../assets/images/event_banner_crimson_gold_1796619011390.jpg';
+import defaultJalurImg from '../assets/images/jalur_boat_crimson_gold_1796619012461.jpg';
+import defaultHeroImg from '../assets/images/pacu_hero_crimson_gold_1796619009897.jpg';
 
-export const DEFAULT_EVENT_IMAGE = '/src/assets/images/event_banner_crimson_gold_1796619011390.jpg';
-export const DEFAULT_JALUR_IMAGE = '/src/assets/images/jalur_boat_crimson_gold_1796619012461.jpg';
+export const DEFAULT_EVENT_IMAGE = defaultEventImg;
+export const DEFAULT_JALUR_IMAGE = defaultJalurImg;
+
+const BUNDLED_ASSETS: Record<string, string> = {
+  '/src/assets/images/event_banner_crimson_gold_1796619011390.jpg': defaultEventImg,
+  '/src/assets/images/jalur_boat_crimson_gold_1796619012461.jpg': defaultJalurImg,
+  '/src/assets/images/pacu_hero_crimson_gold_1796619009897.jpg': defaultHeroImg,
+};
+
+export function resolveMediaSrc(url?: string): string | undefined {
+  if (!url) return url;
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+  if (BUNDLED_ASSETS[trimmed]) return BUNDLED_ASSETS[trimmed];
+  if (trimmed.startsWith('/src/assets/')) {
+    const base = import.meta.env.BASE_URL || './';
+    const prefix = base.endsWith('/') ? base : `${base}/`;
+    return `${prefix}${trimmed.slice(1)}`;
+  }
+  return trimmed;
+}
 
 interface SafeMediaImageProps {
   src?: string;
@@ -22,12 +44,15 @@ export function SafeMediaImage({
   const [failedPrimary, setFailedPrimary] = useState(false);
   const [failedFallback, setFailedFallback] = useState(false);
 
+  const resolvedSrc = resolveMediaSrc(src);
+  const resolvedFallback = resolveMediaSrc(fallbackSrc) || fallbackSrc;
+
   useEffect(() => {
     setFailedPrimary(false);
     setFailedFallback(false);
-  }, [src, fallbackSrc]);
+  }, [resolvedSrc, resolvedFallback]);
 
-  const activeSrc = !failedPrimary && src ? src : fallbackSrc;
+  const activeSrc = !failedPrimary && resolvedSrc ? resolvedSrc : resolvedFallback;
 
   if (failedFallback) {
     return (

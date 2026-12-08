@@ -1220,7 +1220,7 @@ export function EventDrawWorkspace({
                   </h3>
                   {showPrevRoundWinners && (
                     <p className="mt-0.5 text-xs text-stone-600 dark:text-stone-400">
-                      Daftar jalur pemenang yang lolos dari Putaran ke-{selectedRoundNum - 1} untuk disusun ke hilir secara manual atau cabut undi.
+                      Pemenang putaran sebelumnya
                     </p>
                   )}
                 </div>

@@ -11,8 +11,24 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 
 function checkIsAdminRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  const hash = window.location.hash.replace(/\/+$/, '');
+  if (hash === '#/admin1') return true;
   const normalized = window.location.pathname.replace(/\/+$/, '') || '/';
-  return normalized === '/admin1';
+  return normalized === '/admin1' || normalized.endsWith('/admin1');
+}
+
+function getHomePathFromAdminRoute(): string {
+  if (typeof window === 'undefined') return '/';
+  if (window.location.hash.replace(/\/+$/, '') === '#/admin1') {
+    return window.location.pathname || '/';
+  }
+  const normalized = window.location.pathname.replace(/\/+$/, '');
+  if (normalized === '/admin1') return '/';
+  if (normalized.endsWith('/admin1')) {
+    return normalized.slice(0, -'/admin1'.length) + '/';
+  }
+  return '/';
 }
 
 function PortalRouter() {
@@ -22,11 +38,15 @@ function PortalRouter() {
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(checkIsAdminRoute);
 
   useEffect(() => {
-    const handlePopState = () => {
+    const handleRouteChange = () => {
       setIsAdminRoute(checkIsAdminRoute());
     };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    window.addEventListener('popstate', handleRouteChange);
+    window.addEventListener('hashchange', handleRouteChange);
+    return () => {
+      window.removeEventListener('popstate', handleRouteChange);
+      window.removeEventListener('hashchange', handleRouteChange);
+    };
   }, []);
 
   if (!authReady) {
@@ -81,7 +101,7 @@ function PortalRouter() {
                 <button
                   type="button"
                   onClick={() => {
-                    window.history.pushState({}, '', '/');
+                    window.history.pushState({}, '', getHomePathFromAdminRoute());
                     setIsAdminRoute(false);
                   }}
                   className="px-4 py-2 text-xs font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-200 dark:bg-[#1F1717] dark:hover:bg-[#2A1F1F] dark:border-[#362727] rounded-lg transition-colors cursor-pointer"

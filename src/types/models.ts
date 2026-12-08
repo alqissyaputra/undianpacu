@@ -1,3 +1,5 @@
+import defaultHeroImg from '../assets/images/pacu_hero_crimson_gold_1796619009897.jpg';
+
 export type UserRole = 'admin' | 'user';
 export type AccountStatus = 'active' | 'suspended';
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
@@ -147,7 +149,7 @@ export interface LandingConfig {
   updatedAt: number | null;
 }
 
-export const DEFAULT_HERO_IMAGE_PATH = '/src/assets/images/pacu_hero_crimson_gold_1796619009897.jpg';
+export const DEFAULT_HERO_IMAGE_PATH = defaultHeroImg;
 
 export const DEFAULT_LANDING_CONFIG: LandingConfig = {
   brandTitle: 'Undian Pacu',
