@@ -7,7 +7,7 @@ export const SCHEMA_LIMITS = {
   DISPLAY_NAME_MAX: 80,
   EMAIL_MIN: 3,
   EMAIL_MAX: 120,
-  PHOTO_URL_MAX: 500,
+  PHOTO_URL_MAX: 180000,
   IMAGE_URL_MAX: 180000,
   CAPTION_MAX: 160,
   DEPARTMENT_MAX: 60,
@@ -23,6 +23,7 @@ export const SCHEMA_LIMITS = {
   ALAMAT_SINGKAT_MAX: 60,
   EVENT_NAME_MIN: 3,
   EVENT_NAME_MAX: 120,
+  EVENT_DESC_MAX: 2000,
   LOKASI_MIN: 2,
   LOKASI_MAX: 120,
   DATE_MIN: 4,
@@ -37,6 +38,15 @@ export const SCHEMA_LIMITS = {
   ANNOUNCEMENT_TITLE_MAX: 120,
   ANNOUNCEMENT_CONTENT_MIN: 5,
   ANNOUNCEMENT_CONTENT_MAX: 2000,
+  SUGGESTION_SUBJECT_MIN: 3,
+  SUGGESTION_SUBJECT_MAX: 120,
+  SUGGESTION_MESSAGE_MIN: 5,
+  SUGGESTION_MESSAGE_MAX: 2000,
+  ARTICLE_TITLE_MIN: 3,
+  ARTICLE_TITLE_MAX: 140,
+  ARTICLE_SUMMARY_MAX: 400,
+  ARTICLE_CONTENT_MIN: 10,
+  ARTICLE_CONTENT_MAX: 8000,
   AUDIT_ACTION_MAX: 80,
   AUDIT_TARGET_LABEL_MAX: 120,
   AUDIT_DETAILS_MAX: 500,
@@ -75,6 +85,13 @@ export function isSafeImageUrl(url: string): boolean {
   if (/^\/src\/assets\/[a-zA-Z0-9_./-]+$/.test(trimmed)) return trimmed.length <= 500;
   if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) return true;
   return false;
+}
+
+export function isSafeStreamOrExternalUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return true;
+  if (trimmed.length > 1500) return false;
+  return /^https?:\/\/\S+$/i.test(trimmed);
 }
 
 export function validateProfileInput(input: {
@@ -131,6 +148,7 @@ export function validateEventInput(input: {
   tanggalSelesai?: string;
   winPoints: number;
   fotoUrl?: string;
+  streamUrl?: string;
 }): string | null {
   if (input.namaIven.trim().length < SCHEMA_LIMITS.EVENT_NAME_MIN) {
     return `Nama iven minimal ${SCHEMA_LIMITS.EVENT_NAME_MIN} karakter.`;
@@ -161,6 +179,9 @@ export function validateEventInput(input: {
   if (input.fotoUrl && !isSafeImageUrl(input.fotoUrl)) {
     return 'Foto iven harus berupa unggahan gambar (JPG/PNG/WebP) atau tautan URL https:// yang valid.';
   }
+  if (input.streamUrl && !isSafeStreamOrExternalUrl(input.streamUrl)) {
+    return 'URL Live Streaming harus diawali http:// atau https://.';
+  }
   return null;
 }
 
@@ -175,6 +196,40 @@ export function validateAnnouncementInput(input: {
   }
   if (content.length < SCHEMA_LIMITS.ANNOUNCEMENT_CONTENT_MIN || content.length > SCHEMA_LIMITS.ANNOUNCEMENT_CONTENT_MAX) {
     return `Isi pengumuman harus antara ${SCHEMA_LIMITS.ANNOUNCEMENT_CONTENT_MIN} hingga ${SCHEMA_LIMITS.ANNOUNCEMENT_CONTENT_MAX} karakter.`;
+  }
+  return null;
+}
+
+export function validateSuggestionInput(input: {
+  subject: string;
+  message: string;
+}): string | null {
+  const subject = input.subject.trim();
+  const message = input.message.trim();
+  if (subject.length < SCHEMA_LIMITS.SUGGESTION_SUBJECT_MIN || subject.length > SCHEMA_LIMITS.SUGGESTION_SUBJECT_MAX) {
+    return `Subjek saran harus antara ${SCHEMA_LIMITS.SUGGESTION_SUBJECT_MIN} hingga ${SCHEMA_LIMITS.SUGGESTION_SUBJECT_MAX} karakter.`;
+  }
+  if (message.length < SCHEMA_LIMITS.SUGGESTION_MESSAGE_MIN || message.length > SCHEMA_LIMITS.SUGGESTION_MESSAGE_MAX) {
+    return `Isi saran harus antara ${SCHEMA_LIMITS.SUGGESTION_MESSAGE_MIN} hingga ${SCHEMA_LIMITS.SUGGESTION_MESSAGE_MAX} karakter.`;
+  }
+  return null;
+}
+
+export function validateArticleInput(input: {
+  title: string;
+  content: string;
+  imageUrl?: string;
+}): string | null {
+  const title = input.title.trim();
+  const content = input.content.trim();
+  if (title.length < SCHEMA_LIMITS.ARTICLE_TITLE_MIN || title.length > SCHEMA_LIMITS.ARTICLE_TITLE_MAX) {
+    return `Judul artikel harus antara ${SCHEMA_LIMITS.ARTICLE_TITLE_MIN} hingga ${SCHEMA_LIMITS.ARTICLE_TITLE_MAX} karakter.`;
+  }
+  if (content.length < SCHEMA_LIMITS.ARTICLE_CONTENT_MIN || content.length > SCHEMA_LIMITS.ARTICLE_CONTENT_MAX) {
+    return `Isi artikel harus antara ${SCHEMA_LIMITS.ARTICLE_CONTENT_MIN} hingga ${SCHEMA_LIMITS.ARTICLE_CONTENT_MAX} karakter.`;
+  }
+  if (input.imageUrl && !isSafeImageUrl(input.imageUrl)) {
+    return 'Gambar artikel harus berupa unggahan valid atau URL https://.';
   }
   return null;
 }
@@ -266,4 +321,3 @@ export function validatePdfWatermarkInput(input: {
   }
   return null;
 }
-

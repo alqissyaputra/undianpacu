@@ -1,9 +1,13 @@
 import React, { useRef, useState } from 'react';
-import { ImagePlus, Link2, Trash2, Upload, X } from 'lucide-react';
-import { addJalurPhoto, deleteJalurPhoto } from '../lib/apiService';
+import { Check, ImagePlus, Link2, Trash2, Upload, X, XCircle } from 'lucide-react';
+import {
+  addJalurPhoto,
+  adminSetJalurPhotoApproval,
+  deleteJalurPhoto,
+} from '../lib/apiService';
 import { compressImageFile } from '../lib/imageUtils';
 import { isSafeImageUrl, SCHEMA_LIMITS } from '../lib/validation';
-import { Jalur, JalurPhoto } from '../types/models';
+import { ApprovalStatus, Jalur, JalurPhoto } from '../types/models';
 
 interface JalurGalleryManagerModalProps {
   jalur: Jalur;
@@ -36,7 +40,8 @@ export function JalurGalleryManagerModal({
         await addJalurPhoto({
           jalurId: jalur.id,
           imageUrl: compressed,
-          caption: caption.trim() || file.name.replace(/\.[^/.]+$/, '').slice(0, SCHEMA_LIMITS.CAPTION_MAX),
+          caption:
+            caption.trim() || file.name.replace(/\.[^/.]+$/, '').slice(0, SCHEMA_LIMITS.CAPTION_MAX),
         });
       }
       setCaption('');
@@ -73,6 +78,18 @@ export function JalurGalleryManagerModal({
     }
   };
 
+  const handleApprovalChange = async (photoId: string, nextStatus: ApprovalStatus) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await adminSetJalurPhotoApproval(photoId, nextStatus);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memperbarui status ACC foto.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleDeletePhoto = async (photoId: string) => {
     setBusy(true);
     setError(null);
@@ -85,31 +102,38 @@ export function JalurGalleryManagerModal({
     }
   };
 
+  const pendingCount = photos.filter((p) => p.approvalStatus === 'pending').length;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-xs">
-      <div className="w-full max-w-3xl bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden max-h-[90vh] flex flex-col">
-        <div className="h-0.5 bg-gradient-to-r from-red-700 via-amber-400 to-red-700 shrink-0" />
-        <div className="px-6 py-4 border-b border-stone-200 dark:border-[#2A1D1D] flex items-center justify-between gap-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs">
+      <div className="w-full max-w-3xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden max-h-[90vh] flex flex-col shadow-2xl">
+        <div className="h-1 bg-theme-stripe shrink-0" />
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
           <div>
-            <p className="text-xs font-medium text-amber-700 dark:text-amber-300/80">Galeri Foto Jalur</p>
-            <h2 className="font-display text-lg font-bold text-stone-900 dark:text-stone-100">
+            <p className="text-xs font-medium text-theme-accent">
+              Galeri Foto Jalur {pendingCount > 0 ? `· ${pendingCount} menunggu ACC` : ''}
+            </p>
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
               {jalur.namaJalur} ({photos.length} foto)
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 rounded-md cursor-pointer"
+            className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white rounded-md cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <div className="p-6 overflow-y-auto space-y-6">
-          {/* Upload Toolbar */}
-          <div className="p-5 bg-[#FAF7F4] dark:bg-[#0E0B0B] border border-stone-200 dark:border-[#2A1D1D] rounded-xl space-y-3.5">
+          {/* Admin Upload Toolbar (automatically ACC) */}
+          <div className="p-5 bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl space-y-3.5">
             <div>
-              <label htmlFor="galleryCaption" className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1">
+              <label
+                htmlFor="galleryCaption"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+              >
                 Keterangan Foto (Opsional)
               </label>
               <input
@@ -119,7 +143,7 @@ export function JalurGalleryManagerModal({
                 value={caption}
                 onChange={(e) => setCaption(e.target.value)}
                 placeholder="Contoh: Aksi di Tepian Narosa / Foto tim jalur"
-                className="w-full px-3.5 py-2 text-sm bg-white text-stone-900 border border-stone-300 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none focus:border-red-700 dark:focus:border-amber-400 placeholder:text-stone-500"
+                className="w-full px-3.5 py-2 text-sm bg-white text-slate-900 border border-slate-300 dark:bg-slate-950 dark:text-slate-100 dark:border-slate-700 rounded-lg focus:outline-none"
               />
             </div>
 
@@ -137,10 +161,10 @@ export function JalurGalleryManagerModal({
                 type="button"
                 disabled={busy}
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-600 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg bg-theme-primary disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>{busy ? 'Mengunggah...' : 'Unggah Foto (Bisa Pilih Banyak)'}</span>
+                <span>{busy ? 'Mengunggah...' : 'Unggah Foto (Langsung ACC)'}</span>
               </button>
 
               <button
@@ -150,9 +174,9 @@ export function JalurGalleryManagerModal({
                   setShowUrlForm((prev) => !prev);
                   setError(null);
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-stone-800 bg-white border border-stone-300 hover:bg-stone-100 dark:text-stone-200 dark:bg-[#1B1414] dark:border-[#332424] dark:hover:bg-[#261C1C] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
               >
-                <Link2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <Link2 className="w-3.5 h-3.5 text-theme-accent" />
                 <span>Tambah via Tautan URL</span>
               </button>
             </div>
@@ -165,12 +189,12 @@ export function JalurGalleryManagerModal({
                   value={urlInput}
                   onChange={(e) => setUrlInput(e.target.value)}
                   placeholder="https://contoh.com/foto-jalur.jpg"
-                  className="flex-1 px-3 py-2 text-xs bg-white text-stone-900 border border-stone-300 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none focus:border-red-700 dark:focus:border-amber-400 placeholder:text-stone-500"
+                  className="flex-1 px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
                 <button
                   type="submit"
                   disabled={busy}
-                  className="px-4 py-2 text-xs font-semibold text-neutral-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 rounded-lg whitespace-nowrap cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 rounded-lg whitespace-nowrap cursor-pointer"
                 >
                   Simpan URL
                 </button>
@@ -180,46 +204,99 @@ export function JalurGalleryManagerModal({
             {error && <p className="text-xs text-red-700 dark:text-red-400">{error}</p>}
           </div>
 
-          {/* Photo Grid */}
+          {/* Photo Grid with ACC Controls (#2) */}
           {photos.length === 0 ? (
-            <div className="py-12 text-center border border-dashed border-stone-300 dark:border-[#332424] rounded-xl bg-[#FAF7F4] dark:bg-[#0E0B0B]">
-              <ImagePlus className="w-9 h-9 text-stone-400 dark:text-stone-500 mx-auto mb-2.5" />
-              <p className="text-sm font-medium text-stone-800 dark:text-stone-200">Galeri foto masih kosong</p>
-              <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
-                Unggah foto dokumentasi jalur agar tampil di profil jalur pengguna.
+            <div className="py-12 text-center border border-dashed border-slate-300 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-900/50">
+              <ImagePlus className="w-9 h-9 text-slate-400 mx-auto mb-2.5" />
+              <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                Galeri foto masih kosong
+              </p>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                Unggah foto dokumentasi jalur atau ACC foto kiriman pengguna.
               </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-              {photos.map((photo) => (
-                <div
-                  key={photo.id}
-                  className="group relative bg-[#FAF7F4] dark:bg-[#0E0B0B] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden flex flex-col"
-                >
-                  <div className="aspect-[4/3] bg-black overflow-hidden">
-                    <img
-                      src={photo.imageUrl}
-                      alt={photo.caption || jalur.namaJalur}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
+              {photos.map((photo) => {
+                const status = photo.approvalStatus || 'approved';
+                return (
+                  <div
+                    key={photo.id}
+                    className="group relative bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden flex flex-col"
+                  >
+                    <div className="relative aspect-[4/3] bg-black overflow-hidden">
+                      <img
+                        src={photo.imageUrl}
+                        alt={photo.caption || jalur.namaJalur}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                      <span
+                        className={`absolute top-2 left-2 px-2 py-0.5 rounded text-[10px] font-bold ${
+                          status === 'approved'
+                            ? 'bg-emerald-600 text-white'
+                            : status === 'rejected'
+                            ? 'bg-red-600 text-white'
+                            : 'bg-amber-400 text-slate-950'
+                        }`}
+                      >
+                        {status === 'approved'
+                          ? 'Di-ACC'
+                          : status === 'rejected'
+                          ? 'Ditolak'
+                          : 'Menunggu ACC'}
+                      </span>
+                    </div>
+
+                    <div className="p-3 space-y-2 bg-white dark:bg-[#0F172A] border-t border-slate-200 dark:border-slate-800 flex-1 flex flex-col justify-between">
+                      <div>
+                        <p className="text-xs text-slate-700 dark:text-slate-200 line-clamp-2">
+                          {photo.caption || 'Dokumentasi jalur'}
+                        </p>
+                        {photo.uploadedByName && (
+                          <p className="text-[10px] text-slate-500 mt-0.5">
+                            Oleh: {photo.uploadedByName}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-1.5 pt-1">
+                        {status !== 'approved' ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleApprovalChange(photo.id, 'approved')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded cursor-pointer"
+                          >
+                            <Check className="w-3 h-3" />
+                            <span>ACC</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleApprovalChange(photo.id, 'rejected')}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium border border-slate-300 dark:border-slate-700 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <XCircle className="w-3 h-3 text-amber-600" />
+                            <span>Sembunyikan</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleDeletePhoto(photo.id)}
+                          title="Hapus foto dari galeri"
+                          className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/60 rounded-md cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                  <div className="p-3 flex items-start justify-between gap-2 bg-white dark:bg-[#141010] border-t border-stone-200 dark:border-[#2A1D1D]">
-                    <p className="text-xs text-stone-700 dark:text-stone-300 line-clamp-2 flex-1">
-                      {photo.caption || 'Dokumentasi jalur'}
-                    </p>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleDeletePhoto(photo.id)}
-                      title="Hapus foto dari galeri"
-                      className="p-1.5 text-stone-500 hover:text-red-700 hover:bg-red-50 dark:text-stone-400 dark:hover:text-red-400 dark:hover:bg-red-950/60 rounded-md shrink-0 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

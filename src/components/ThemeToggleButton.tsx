@@ -17,7 +17,7 @@ export function ThemeToggleButton({ compact = false }: ThemeToggleButtonProps) {
         onClick={toggleTheme}
         aria-label={isDark ? 'Ubah ke Tema Siang' : 'Ubah ke Tema Malam'}
         title={isDark ? 'Aktifkan Tema Siang' : 'Aktifkan Tema Malam'}
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-stone-300 bg-stone-100 text-stone-800 hover:bg-stone-200 dark:border-[#332424] dark:bg-[#1B1414] dark:text-stone-200 dark:hover:bg-[#261C1C] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
       >
         {isDark ? (
           <>
@@ -26,7 +26,7 @@ export function ThemeToggleButton({ compact = false }: ThemeToggleButtonProps) {
           </>
         ) : (
           <>
-            <Moon className="w-3.5 h-3.5 text-red-700 shrink-0" />
+            <Moon className="w-3.5 h-3.5 text-theme-primary shrink-0" />
             <span>Malam</span>
           </>
         )}
@@ -38,7 +38,7 @@ export function ThemeToggleButton({ compact = false }: ThemeToggleButtonProps) {
     <div
       role="group"
       aria-label="Pilih tema tampilan"
-      className="inline-flex items-center gap-0.5 p-0.5 rounded-lg border border-stone-300 bg-stone-100 dark:border-[#332424] dark:bg-[#141010] shrink-0"
+      className="inline-flex items-center gap-0.5 p-0.5 rounded-lg border border-slate-300 bg-slate-100 dark:border-slate-700 dark:bg-slate-900 shrink-0"
     >
       <button
         type="button"
@@ -47,8 +47,8 @@ export function ThemeToggleButton({ compact = false }: ThemeToggleButtonProps) {
         title="Tema Siang"
         className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
           !isDark
-            ? 'bg-white text-red-700 shadow-xs border border-stone-200'
-            : 'text-stone-400 hover:text-stone-100 border border-transparent'
+            ? 'bg-white text-theme-primary shadow-xs border border-slate-200'
+            : 'text-slate-400 hover:text-slate-100 border border-transparent'
         }`}
       >
         <Sun className={`w-3.5 h-3.5 shrink-0 ${!isDark ? 'text-amber-600' : ''}`} />
@@ -62,8 +62,8 @@ export function ThemeToggleButton({ compact = false }: ThemeToggleButtonProps) {
         title="Tema Malam"
         className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
           isDark
-            ? 'bg-red-700 text-white border border-red-600'
-            : 'text-stone-600 hover:text-stone-900 border border-transparent'
+            ? 'bg-theme-primary text-white border border-transparent'
+            : 'text-slate-600 hover:text-slate-900 border border-transparent'
         }`}
       >
         <Moon className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-amber-300' : ''}`} />

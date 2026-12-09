@@ -2,7 +2,7 @@ import { SCHEMA_LIMITS } from './validation';
 
 /**
  * Compresses an uploaded image file client-side via canvas so it stays lightweight
- * and safely within Firestore document boundaries.
+ * and safely within database payload boundaries.
  */
 export async function compressImageFile(
   file: File,

@@ -3,14 +3,16 @@ import {
   Award,
   Ban,
   Bell,
+  Camera,
   Check,
   CheckCircle2,
   Eye,
   EyeOff,
   History,
   Images,
-  KeyRound,
+  Inbox,
   LayoutTemplate,
+  Newspaper,
   Pencil,
   Plus,
   RefreshCw,
@@ -23,32 +25,48 @@ import {
   Trophy,
   UserCheck,
   Users,
+  Wand2,
+  Wrench,
   X,
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
   adminCreateAnnouncement,
+  adminCreateArticle,
   adminDeleteAnnouncement,
-  adminResetUserPassword,
+  adminDeleteArticle,
+  adminDeleteSuggestion,
+  adminDeleteUser,
+  adminGenerateMatchSummaryDraft,
+  adminSetJalurPhotoApproval,
   adminSetUserApproval,
   adminToggleAnnouncementPublish,
   adminToggleUserRole,
   adminToggleUserStatus,
+  adminUpdateArticle,
+  adminUpdateEventChampions,
+  adminUpdateJalurTukang,
+  adminUpdateSuggestionStatus,
   adminUpdateUserDepartment,
+  adminUpdateUserPhoto,
   createJalur,
   createPacuEvent,
   deleteJalur,
   deletePacuEvent,
   fetchAdminOverview,
+  fetchEventDraw,
   recalculateAllJalurPoints,
+  updateAdminPortalSettings,
   updateJalur,
   updatePacuEvent,
 } from '../lib/apiService';
 import { formatDateTime, formatEventDateRange } from '../lib/format';
+import { extractLatestWinnersPodium } from '../lib/podiumUtils';
 import {
   SCHEMA_LIMITS,
   validateAnnouncementInput,
+  validateArticleInput,
   validateEventInput,
   validateJalurInput,
 } from '../lib/validation';
@@ -56,16 +74,29 @@ import {
   Announcement,
   AnnouncementCategory,
   ApprovalStatus,
+  Article,
+  ArticleCategory,
   AuditLog,
   BOOTSTRAPPED_ADMIN_EMAIL,
   DEFAULT_LANDING_CONFIG,
   DEFAULT_PDF_WATERMARK_CONFIG,
+  DEFAULT_PORTAL_SETTINGS,
+  DEFAULT_SPONSOR_CONFIG,
+  DEFAULT_THEME_CONFIG,
+  DEFAULT_TUKANG_CATEGORIES,
+  EventChampionEntry,
   EventStatus,
   Jalur,
   JalurPhoto,
   LandingConfig,
   PacuEvent,
   PdfWatermarkConfig,
+  PortalSettingsConfig,
+  SponsorConfig,
+  Suggestion,
+  SuggestionStatus,
+  ThemeConfig,
+  TukangMember,
   UserProfile,
   UserRole,
 } from '../types/models';
@@ -76,7 +107,6 @@ import { HeadToHeadPanel } from './HeadToHeadPanel';
 import { ImagePickerField } from './ImagePickerField';
 import { JalurGalleryManagerModal } from './JalurGalleryManagerModal';
 import { LandingAppearancePanel } from './LandingAppearancePanel';
-import { WatermarkSettingsModal } from './WatermarkSettingsModal';
 import { DEFAULT_EVENT_IMAGE, DEFAULT_JALUR_IMAGE, SafeMediaImage } from './SafeMediaImage';
 import {
   AccountStatusLabel,
@@ -84,17 +114,25 @@ import {
   EventStatusLabel,
   UserRoleLabel,
 } from './StatusText';
+import { WatermarkSettingsModal } from './WatermarkSettingsModal';
 
 interface AdminPortalProps {
   activeTab: AdminTab;
   setActiveTab: (tab: AdminTab) => void;
 }
 
-const ANNOUNCEMENT_CATEGORIES: AnnouncementCategory[] = ['Umum', 'Keamanan', 'Pemeliharaan', 'Kebijakan'];
+const ANNOUNCEMENT_CATEGORIES: AnnouncementCategory[] = [
+  'Umum',
+  'Keamanan',
+  'Pemeliharaan',
+  'Kebijakan',
+];
 const EVENT_STATUS_OPTIONS: EventStatus[] = ['Akan Datang', 'Berlangsung', 'Selesai'];
+const ARTICLE_CATEGORIES: ArticleCategory[] = ['Berita', 'Opini', 'Sejarah/Budaya'];
+const SUGGESTION_STATUS_OPTIONS: SuggestionStatus[] = ['Baru', 'Dibaca', 'Selesai'];
 
 export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
-  const { user, authReady, isAdmin, syncVersion } = useAuth();
+  const { user, authReady, isAdmin, syncVersion, refreshPublicPortal } = useAuth();
   const uid = user?.uid;
 
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -103,17 +141,18 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
   const [events, setEvents] = useState<PacuEvent[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
+  const [articles, setArticles] = useState<Article[]>([]);
   const [landingConfig, setLandingConfig] = useState<LandingConfig>(DEFAULT_LANDING_CONFIG);
   const [pdfWatermarkConfig, setPdfWatermarkConfig] = useState<PdfWatermarkConfig>(
     DEFAULT_PDF_WATERMARK_CONFIG
   );
+  const [sponsorConfig, setSponsorConfig] = useState<SponsorConfig>(DEFAULT_SPONSOR_CONFIG);
+  const [themeConfig, setThemeConfig] = useState<ThemeConfig>(DEFAULT_THEME_CONFIG);
+  const [portalSettings, setPortalSettings] =
+    useState<PortalSettingsConfig>(DEFAULT_PORTAL_SETTINGS);
   const [watermarkModalOpen, setWatermarkModalOpen] = useState(false);
 
-  const [loadingUsers, setLoadingUsers] = useState(true);
-  const [loadingJalur, setLoadingJalur] = useState(true);
-  const [loadingEvents, setLoadingEvents] = useState(true);
-  const [loadingAnnouncements, setLoadingAnnouncements] = useState(true);
-  const [loadingAudit, setLoadingAudit] = useState(true);
   const [loadingOverview, setLoadingOverview] = useState(true);
   const hasLoadedOverviewRef = useRef(false);
 
@@ -132,13 +171,25 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
   const [evDate, setEvDate] = useState('');
   const [evEndDate, setEvEndDate] = useState('');
   const [evWinPoints, setEvWinPoints] = useState('10');
+  const [evEstimatedJalur, setEvEstimatedJalur] = useState('0');
   const [evStatus, setEvStatus] = useState<EventStatus>('Akan Datang');
   const [evFotoUrl, setEvFotoUrl] = useState('');
+  const [evStreamUrl, setEvStreamUrl] = useState('');
+  const [evDescription, setEvDescription] = useState('');
   const [evError, setEvError] = useState<string | null>(null);
   const [evBusy, setEvBusy] = useState(false);
   const [deleteEventTarget, setDeleteEventTarget] = useState<PacuEvent | null>(null);
 
-  // Jalur Form Modal, AI Import Modal & Gallery Modal
+  // Event Champions Podium Modal (#4)
+  const [championsTargetEvent, setChampionsTargetEvent] = useState<PacuEvent | null>(null);
+  const [championRows, setChampionRows] = useState<EventChampionEntry[]>([]);
+  const [championsMarkFinished, setChampionsMarkFinished] = useState(false);
+  const [championsBusy, setChampionsBusy] = useState(false);
+  const [championsAutoLoading, setChampionsAutoLoading] = useState(false);
+  const [championsAutoNotice, setChampionsAutoNotice] = useState<string | null>(null);
+  const [championsError, setChampionsError] = useState<string | null>(null);
+
+  // Jalur Form Modal, Tukang Modal, AI Import & Gallery Modal
   const [jalurSearch, setJalurSearch] = useState('');
   const [jalurModalOpen, setJalurModalOpen] = useState(false);
   const [aiImportOpen, setAiImportOpen] = useState(false);
@@ -153,9 +204,16 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
   const [jBusy, setJBusy] = useState(false);
   const [deleteJalurTarget, setDeleteJalurTarget] = useState<Jalur | null>(null);
   const [galleryTargetJalur, setGalleryTargetJalur] = useState<Jalur | null>(null);
+  const [tukangTargetJalur, setTukangTargetJalur] = useState<Jalur | null>(null);
+  const [tukangRows, setTukangRows] = useState<TukangMember[]>([]);
+  const [tukangBusy, setTukangBusy] = useState(false);
+  const [tukangError, setTukangError] = useState<string | null>(null);
+  const [quickNewCategory, setQuickNewCategory] = useState('');
+  const [quickCatBusy, setQuickCatBusy] = useState(false);
   const [recalcBusy, setRecalcBusy] = useState(false);
+  const [photoApprovalBusyId, setPhotoApprovalBusyId] = useState<string | null>(null);
 
-  // User ACC, Role & Password Reset Management
+  // User ACC, Role, Avatar & Delete Management (#1 & #10)
   const [userSearch, setUserSearch] = useState('');
   const [approvalFilter, setApprovalFilter] = useState<'Semua' | ApprovalStatus>('Semua');
   const [userRoleFilter, setUserRoleFilter] = useState<'Semua' | UserRole>('Semua');
@@ -163,10 +221,31 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
   const [confirmStatusTarget, setConfirmStatusTarget] = useState<UserProfile | null>(null);
   const [deptEditTarget, setDeptEditTarget] = useState<UserProfile | null>(null);
   const [deptValue, setDeptValue] = useState('');
-  const [resetPassTarget, setResetPassTarget] = useState<UserProfile | null>(null);
-  const [resetPassError, setResetPassError] = useState<string | null>(null);
+  const [photoEditTarget, setPhotoEditTarget] = useState<UserProfile | null>(null);
+  const [photoEditUrl, setPhotoEditUrl] = useState('');
+  const [deleteUserTarget, setDeleteUserTarget] = useState<UserProfile | null>(null);
   const [userNotice, setUserNotice] = useState<string | null>(null);
   const [userActionBusy, setUserActionBusy] = useState(false);
+
+  // Community Inbox: Suggestions (#6) & Media Articles
+  const [inboxSubTab, setInboxSubTab] = useState<'suggestions' | 'articles'>('suggestions');
+  const [suggestionFilter, setSuggestionFilter] = useState<'Semua' | SuggestionStatus>('Semua');
+  const [deleteSuggestionTarget, setDeleteSuggestionTarget] = useState<Suggestion | null>(null);
+  const [inboxBusyId, setInboxBusyId] = useState<string | null>(null);
+
+  const [articleModalOpen, setArticleModalOpen] = useState(false);
+  const [editingArticle, setEditingArticle] = useState<Article | null>(null);
+  const [artTitle, setArtTitle] = useState('');
+  const [artCategory, setArtCategory] = useState<ArticleCategory>('Berita');
+  const [artSummary, setArtSummary] = useState('');
+  const [artContent, setArtContent] = useState('');
+  const [artImageUrl, setArtImageUrl] = useState('');
+  const [artPublished, setArtPublished] = useState(true);
+  const [artError, setArtError] = useState<string | null>(null);
+  const [artBusy, setArtBusy] = useState(false);
+  const [deleteArticleTarget, setDeleteArticleTarget] = useState<Article | null>(null);
+  const [genNewsEventId, setGenNewsEventId] = useState('');
+  const [genNewsBusy, setGenNewsBusy] = useState(false);
 
   // Announcements Modal
   const [annModalOpen, setAnnModalOpen] = useState(false);
@@ -183,11 +262,6 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     let cancelled = false;
 
     if (!hasLoadedOverviewRef.current) {
-      setLoadingUsers(true);
-      setLoadingJalur(true);
-      setLoadingEvents(true);
-      setLoadingAnnouncements(true);
-      setLoadingAudit(true);
       setLoadingOverview(true);
     }
 
@@ -201,24 +275,17 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
         setEvents(res.events);
         setAnnouncements(res.announcements);
         setAuditLogs(res.auditLogs);
+        setSuggestions(res.suggestions || []);
+        setArticles(res.articles || []);
         setLandingConfig(res.landingConfig);
-        if (res.pdfWatermarkConfig) {
-          setPdfWatermarkConfig(res.pdfWatermarkConfig);
-        }
-        setLoadingUsers(false);
-        setLoadingJalur(false);
-        setLoadingEvents(false);
-        setLoadingAnnouncements(false);
-        setLoadingAudit(false);
+        if (res.pdfWatermarkConfig) setPdfWatermarkConfig(res.pdfWatermarkConfig);
+        if (res.sponsorConfig) setSponsorConfig(res.sponsorConfig);
+        if (res.themeConfig) setThemeConfig(res.themeConfig);
+        if (res.portalSettings) setPortalSettings(res.portalSettings);
         setLoadingOverview(false);
       })
       .catch(() => {
         if (cancelled) return;
-        setLoadingUsers(false);
-        setLoadingJalur(false);
-        setLoadingEvents(false);
-        setLoadingAnnouncements(false);
-        setLoadingAudit(false);
         setLoadingOverview(false);
       });
 
@@ -236,6 +303,12 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     });
     return map;
   }, [jalurPhotos]);
+
+  const jalurMap = useMemo(() => {
+    const map = new Map<string, Jalur>();
+    jalurList.forEach((j) => map.set(j.id, j));
+    return map;
+  }, [jalurList]);
 
   const existingJalurNames = useMemo(
     () => new Set(jalurList.map((j) => j.namaJalur)),
@@ -258,19 +331,27 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     [users]
   );
 
-  const resetRequestsCount = useMemo(
-    () => users.filter((u) => Boolean(u.passwordResetRequestedAt)).length,
-    [users]
+  const pendingGalleryPhotos = useMemo(
+    () => jalurPhotos.filter((p) => (p.approvalStatus || 'approved') === 'pending'),
+    [jalurPhotos]
   );
 
-  const kpis = useMemo(() => {
-    return {
+  const unreadSuggestions = useMemo(
+    () => suggestions.filter((s) => s.status === 'Baru'),
+    [suggestions]
+  );
+
+  const kpis = useMemo(
+    () => ({
       totalEvents: events.length,
+      activeEvents: events.filter((e) => e.status === 'Berlangsung').length,
       totalJalur: jalurList.length,
       pendingAcc: pendingUsers.length,
-      activeEvents: events.filter((e) => e.status === 'Berlangsung').length,
-    };
-  }, [events, jalurList, pendingUsers]);
+      pendingPhotos: pendingGalleryPhotos.length,
+      unreadSuggestions: unreadSuggestions.length,
+    }),
+    [events, jalurList, pendingUsers, pendingGalleryPhotos, unreadSuggestions]
+  );
 
   const filteredJalur = useMemo(() => {
     const q = jalurSearch.trim().toLowerCase();
@@ -304,6 +385,11 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     });
   }, [users, approvalFilter, userRoleFilter, userSearch]);
 
+  const filteredSuggestions = useMemo(() => {
+    if (suggestionFilter === 'Semua') return suggestions;
+    return suggestions.filter((s) => s.status === suggestionFilter);
+  }, [suggestions, suggestionFilter]);
+
   // Event Handlers
   const openCreateEventModal = () => {
     const today = new Date().toISOString().slice(0, 10);
@@ -313,8 +399,11 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     setEvDate(today);
     setEvEndDate(today);
     setEvWinPoints('10');
+    setEvEstimatedJalur('0');
     setEvStatus('Akan Datang');
     setEvFotoUrl('');
+    setEvStreamUrl('');
+    setEvDescription('');
     setEvError(null);
     setEventModalOpen(true);
   };
@@ -326,8 +415,11 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     setEvDate(ev.tanggalMulai);
     setEvEndDate(ev.tanggalSelesai || ev.tanggalMulai);
     setEvWinPoints(String(ev.winPoints));
+    setEvEstimatedJalur(String(ev.estimatedJalurCount || 0));
     setEvStatus(ev.status);
     setEvFotoUrl(ev.fotoUrl || '');
+    setEvStreamUrl(ev.streamUrl || '');
+    setEvDescription(ev.description || '');
     setEvError(null);
     setEventModalOpen(true);
   };
@@ -336,6 +428,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     e.preventDefault();
     if (!uid) return;
     const pts = Number(evWinPoints);
+    const est = Math.max(0, Math.min(200, Math.round(Number(evEstimatedJalur) || 0)));
     const effectiveEndDate = evEndDate.trim() || evDate.trim();
     const err = validateEventInput({
       namaIven: evName,
@@ -344,6 +437,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
       tanggalSelesai: effectiveEndDate,
       winPoints: pts,
       fotoUrl: evFotoUrl,
+      streamUrl: evStreamUrl,
     });
     if (err) {
       setEvError(err);
@@ -360,8 +454,11 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
           tanggalMulai: evDate,
           tanggalSelesai: effectiveEndDate,
           winPoints: pts,
+          estimatedJalurCount: est,
           status: evStatus,
           fotoUrl: evFotoUrl,
+          streamUrl: evStreamUrl.trim(),
+          description: evDescription.trim(),
         });
       } else {
         const newId = await createPacuEvent({
@@ -370,12 +467,16 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
           tanggalMulai: evDate,
           tanggalSelesai: effectiveEndDate,
           winPoints: pts,
+          estimatedJalurCount: est,
           status: evStatus,
           fotoUrl: evFotoUrl,
+          streamUrl: evStreamUrl.trim(),
+          description: evDescription.trim(),
         });
         setSelectedEventId(newId);
       }
       setEventModalOpen(false);
+      void refreshPublicPortal();
     } catch (errObj) {
       setEvError(errObj instanceof Error ? errObj.message : 'Gagal menyimpan iven.');
     } finally {
@@ -390,12 +491,119 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
       await deletePacuEvent(deleteEventTarget.id);
       if (selectedEventId === deleteEventTarget.id) setSelectedEventId(null);
       setDeleteEventTarget(null);
+      void refreshPublicPortal();
     } finally {
       setEvBusy(false);
     }
   };
 
-  // Jalur Handlers
+  // Kelola Juara Podium Handlers (#4)
+  const openChampionsModal = (ev: PacuEvent) => {
+    setChampionsTargetEvent(ev);
+    const existing = ev.champions && ev.champions.length > 0 ? [...ev.champions] : [];
+    if (existing.length === 0 && ev.championJalurId) {
+      existing.push({
+        rank: 1,
+        jalurId: ev.championJalurId,
+        jalurName: ev.championJalurName,
+        hadiah: '',
+      });
+    }
+    const hadSavedChampions = existing.length > 0;
+    if (!hadSavedChampions) {
+      existing.push(
+        { rank: 1, jalurId: '', jalurName: '', hadiah: '' },
+        { rank: 2, jalurId: '', jalurName: '', hadiah: '' },
+        { rank: 3, jalurId: '', jalurName: '', hadiah: '' }
+      );
+    }
+    setChampionRows(existing);
+    setChampionsMarkFinished(ev.status === 'Selesai');
+    setChampionsError(null);
+    setChampionsAutoNotice(null);
+
+    if (!hadSavedChampions) {
+      setChampionsAutoLoading(true);
+      void fetchEventDraw(ev.id)
+        .then((draw) => {
+          const autoRows = extractLatestWinnersPodium(draw.matches, []);
+          if (autoRows.length > 0) {
+            setChampionRows(autoRows);
+            setChampionsAutoNotice(
+              `Otomatis diisi ${autoRows.length} peringkat dari pemenang hilir terakhir. Admin tetap bebas mengubah atau menambah peringkat.`
+            );
+          }
+        })
+        .catch(() => {
+          // Biarkan form kosong jika gagal mengambil undian
+        })
+        .finally(() => {
+          setChampionsAutoLoading(false);
+        });
+    } else {
+      setChampionsAutoLoading(false);
+    }
+  };
+
+  const handlePullAutoChampions = async () => {
+    if (!championsTargetEvent) return;
+    setChampionsAutoLoading(true);
+    setChampionsError(null);
+    setChampionsAutoNotice(null);
+    try {
+      const draw = await fetchEventDraw(championsTargetEvent.id);
+      const autoRows = extractLatestWinnersPodium(draw.matches, championRows);
+      if (autoRows.length === 0) {
+        setChampionsError('Belum ada pemenang hilir yang ditetapkan pada undian iven ini.');
+      } else {
+        setChampionRows(autoRows);
+        setChampionsAutoNotice(
+          `Berhasil mengambil ${autoRows.length} peringkat dari hasil pemenang hilir terakhir. Anda tetap dapat mengedit sebelum menyimpan.`
+        );
+      }
+    } catch (err) {
+      setChampionsError(
+        err instanceof Error ? err.message : 'Gagal mengambil data pemenang hilir terakhir.'
+      );
+    } finally {
+      setChampionsAutoLoading(false);
+    }
+  };
+
+  const handleSaveChampions = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!championsTargetEvent) return;
+    const validRows = championRows
+      .filter((r) => r.jalurId.trim())
+      .map((r, idx) => {
+        const jalurObj = jalurMap.get(r.jalurId);
+        return {
+          rank: Math.max(1, Math.round(Number(r.rank) || idx + 1)),
+          jalurId: r.jalurId.trim(),
+          jalurName: jalurObj?.namaJalur || r.jalurName || 'Jalur',
+          hadiah: (r.hadiah || '').trim().slice(0, 120),
+        };
+      })
+      .sort((a, b) => a.rank - b.rank);
+
+    setChampionsBusy(true);
+    setChampionsError(null);
+    try {
+      await adminUpdateEventChampions(
+        championsTargetEvent.id,
+        validRows,
+        championsMarkFinished
+      );
+      setChampionsTargetEvent(null);
+      void refreshPublicPortal();
+    } catch (err) {
+      setChampionsError(err instanceof Error ? err.message : 'Gagal menyimpan daftar juara.');
+    } finally {
+      setChampionsBusy(false);
+    }
+  };
+
+  // Jalur & Tukang Handlers (#3)
   const openCreateJalurModal = () => {
     setEditingJalur(null);
     setJNama('');
@@ -458,6 +666,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
         });
       }
       setJalurModalOpen(false);
+      void refreshPublicPortal();
     } catch (errObj) {
       setJError(errObj instanceof Error ? errObj.message : 'Gagal menyimpan jalur.');
     } finally {
@@ -471,6 +680,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     try {
       await deleteJalur(deleteJalurTarget.id);
       setDeleteJalurTarget(null);
+      void refreshPublicPortal();
     } finally {
       setJBusy(false);
     }
@@ -480,12 +690,91 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     setRecalcBusy(true);
     try {
       await recalculateAllJalurPoints();
+      void refreshPublicPortal();
     } finally {
       setRecalcBusy(false);
     }
   };
 
-  // User ACC, Role & Password Reset Handlers
+  const activeTukangCategories = useMemo(
+    () =>
+      portalSettings.tukangCategories && portalSettings.tukangCategories.length > 0
+        ? portalSettings.tukangCategories
+        : DEFAULT_TUKANG_CATEGORIES,
+    [portalSettings.tukangCategories]
+  );
+
+  const openTukangModal = (j: Jalur) => {
+    setTukangTargetJalur(j);
+    const defaultRole = activeTukangCategories[0] || 'Togak Luan';
+    const list =
+      j.daftarTukang && j.daftarTukang.length > 0
+        ? j.daftarTukang.map((t) => ({ nama: t.nama, peran: t.peran }))
+        : [{ nama: '', peran: defaultRole }];
+    setTukangRows(list);
+    setTukangError(null);
+    setQuickNewCategory('');
+  };
+
+  const handleQuickAddTukangCategory = async () => {
+    const clean = quickNewCategory.trim().slice(0, 60);
+    if (!clean) return;
+    if (activeTukangCategories.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      setQuickNewCategory('');
+      return;
+    }
+    setQuickCatBusy(true);
+    setTukangError(null);
+    try {
+      const nextCats = [...activeTukangCategories, clean];
+      const { updatedAt: _omit, ...rest } = portalSettings;
+      const res = await updateAdminPortalSettings({
+        ...rest,
+        tukangCategories: nextCats,
+      });
+      setPortalSettings(res.portalSettings);
+      setQuickNewCategory('');
+      void refreshPublicPortal();
+    } catch (err) {
+      setTukangError(err instanceof Error ? err.message : 'Gagal menambah kategori baru.');
+    } finally {
+      setQuickCatBusy(false);
+    }
+  };
+
+  const handleSaveTukang = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tukangTargetJalur) return;
+    const cleaned = tukangRows
+      .map((t) => ({
+        nama: t.nama.trim().slice(0, 80),
+        peran: t.peran.trim().slice(0, 60) || 'Kru Jalur',
+      }))
+      .filter((t) => t.nama.length > 0);
+    setTukangBusy(true);
+    setTukangError(null);
+    try {
+      await adminUpdateJalurTukang(tukangTargetJalur.id, cleaned);
+      setTukangTargetJalur(null);
+      void refreshPublicPortal();
+    } catch (err) {
+      setTukangError(err instanceof Error ? err.message : 'Gagal menyimpan daftar tukang.');
+    } finally {
+      setTukangBusy(false);
+    }
+  };
+
+  const handlePhotoApproval = async (photoId: string, approvalStatus: ApprovalStatus) => {
+    setPhotoApprovalBusyId(photoId);
+    try {
+      await adminSetJalurPhotoApproval(photoId, approvalStatus);
+      void refreshPublicPortal();
+    } finally {
+      setPhotoApprovalBusyId(null);
+    }
+  };
+
+  // User ACC, Role, Avatar & Delete Handlers (#1 & #10)
   const handleConfirmRoleChange = async () => {
     if (!uid || !confirmRoleTarget) return;
     setUserActionBusy(true);
@@ -522,29 +811,158 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     }
   };
 
-  const openResetPassModal = (u: UserProfile) => {
-    setResetPassTarget(u);
-    setResetPassError(null);
-  };
-
-  const handleConfirmResetPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!resetPassTarget) return;
-
+  const handleSaveUserPhoto = async (nextUrl: string) => {
+    if (!uid || !photoEditTarget) return;
     setUserActionBusy(true);
-    setResetPassError(null);
     try {
-      await adminResetUserPassword(resetPassTarget.uid, '');
+      await adminUpdateUserPhoto(photoEditTarget.uid, nextUrl);
       setUserNotice(
-        `Tautan reset kata sandi telah dikirim ke email "${resetPassTarget.email}".`
+        nextUrl
+          ? `Foto profil ${photoEditTarget.displayName} berhasil diperbarui.`
+          : `Foto profil ${photoEditTarget.displayName} dikosongkan (default kosong).`
       );
-      setResetPassTarget(null);
+      setPhotoEditTarget(null);
+      void refreshPublicPortal();
     } catch (err) {
-      setResetPassError(
-        err instanceof Error ? err.message : 'Gagal mengirim tautan reset kata sandi.'
-      );
+      setUserNotice(err instanceof Error ? err.message : 'Gagal memperbarui foto profil.');
     } finally {
       setUserActionBusy(false);
+    }
+  };
+
+  const handleDeleteUser = async () => {
+    if (!uid || !deleteUserTarget) return;
+    setUserActionBusy(true);
+    try {
+      const deletedName = deleteUserTarget.displayName;
+      await adminDeleteUser(deleteUserTarget.uid);
+      setDeleteUserTarget(null);
+      setUserNotice(`Akun pengguna "${deletedName}" telah dihapus.`);
+      void refreshPublicPortal();
+    } catch (err) {
+      setUserNotice(err instanceof Error ? err.message : 'Gagal menghapus akun pengguna.');
+    } finally {
+      setUserActionBusy(false);
+    }
+  };
+
+  // Community Inbox: Suggestions & Articles (#6 + Auto-News)
+  const handleUpdateSuggestionStatus = async (id: string, status: SuggestionStatus) => {
+    setInboxBusyId(id);
+    try {
+      await adminUpdateSuggestionStatus(id, status);
+    } finally {
+      setInboxBusyId(null);
+    }
+  };
+
+  const handleDeleteSuggestion = async () => {
+    if (!deleteSuggestionTarget) return;
+    setInboxBusyId(deleteSuggestionTarget.id);
+    try {
+      await adminDeleteSuggestion(deleteSuggestionTarget.id);
+      setDeleteSuggestionTarget(null);
+    } finally {
+      setInboxBusyId(null);
+    }
+  };
+
+  const openCreateArticleModal = () => {
+    setEditingArticle(null);
+    setArtTitle('');
+    setArtCategory('Berita');
+    setArtSummary('');
+    setArtContent('');
+    setArtImageUrl('');
+    setArtPublished(true);
+    setArtError(null);
+    setArticleModalOpen(true);
+  };
+
+  const openEditArticleModal = (a: Article) => {
+    setEditingArticle(a);
+    setArtTitle(a.title);
+    setArtCategory(a.category);
+    setArtSummary(a.summary);
+    setArtContent(a.content);
+    setArtImageUrl(a.imageUrl || '');
+    setArtPublished(a.published);
+    setArtError(null);
+    setArticleModalOpen(true);
+  };
+
+  const handleGenerateNewsFromEvent = async () => {
+    const targetEv = events.find((e) => e.id === genNewsEventId) || events[0];
+    if (!targetEv) return;
+    setGenNewsBusy(true);
+    try {
+      const draw = await fetchEventDraw(targetEv.id);
+      const draft = await adminGenerateMatchSummaryDraft(targetEv, draw.matches);
+      setEditingArticle(null);
+      setArtTitle(draft.title);
+      setArtCategory(draft.category);
+      setArtSummary(draft.summary);
+      setArtContent(draft.content);
+      setArtImageUrl(draft.imageUrl || '');
+      setArtPublished(true);
+      setArtError(null);
+      setArticleModalOpen(true);
+    } finally {
+      setGenNewsBusy(false);
+    }
+  };
+
+  const handleSaveArticle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const err = validateArticleInput({
+      title: artTitle,
+      content: artContent,
+      imageUrl: artImageUrl,
+    });
+    if (err) {
+      setArtError(err);
+      return;
+    }
+    setArtBusy(true);
+    setArtError(null);
+    try {
+      if (editingArticle) {
+        await adminUpdateArticle(editingArticle.id, {
+          title: artTitle,
+          category: artCategory,
+          summary: artSummary,
+          content: artContent,
+          imageUrl: artImageUrl,
+          published: artPublished,
+        });
+      } else {
+        await adminCreateArticle({
+          title: artTitle,
+          category: artCategory,
+          summary: artSummary,
+          content: artContent,
+          imageUrl: artImageUrl,
+          published: artPublished,
+        });
+      }
+      setArticleModalOpen(false);
+      void refreshPublicPortal();
+    } catch (errObj) {
+      setArtError(errObj instanceof Error ? errObj.message : 'Gagal menyimpan artikel.');
+    } finally {
+      setArtBusy(false);
+    }
+  };
+
+  const handleDeleteArticle = async () => {
+    if (!deleteArticleTarget) return;
+    setArtBusy(true);
+    try {
+      await adminDeleteArticle(deleteArticleTarget.id);
+      setDeleteArticleTarget(null);
+      void refreshPublicPortal();
+    } finally {
+      setArtBusy(false);
     }
   };
 
@@ -571,6 +989,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
       setAnnContent('');
       setAnnCategory('Umum');
       setAnnPublished(true);
+      void refreshPublicPortal();
     } catch (err) {
       setAnnError(err instanceof Error ? err.message : 'Gagal menerbitkan pengumuman.');
     } finally {
@@ -584,6 +1003,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     try {
       await adminDeleteAnnouncement(deleteAnnTarget.id);
       setDeleteAnnTarget(null);
+      void refreshPublicPortal();
     } finally {
       setAnnBusy(false);
     }
@@ -596,19 +1016,21 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
         <>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <h1 className="font-display text-2xl font-bold text-stone-900 dark:text-stone-100">Ikhtisar Undian Pacu</h1>
-              <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">
-                Ringkasan iven perlombaan, master jalur terdaftar, dan antrean ACC login pengguna.
+              <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
+                Ikhtisar Panel Panitia
+              </h1>
+              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                Ringkasan iven perlombaan, antrean ACC pengguna &amp; galeri, serta kotak saran komunitas.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setActiveTab('appearance')}
-                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-stone-700 bg-white hover:bg-stone-100 border border-stone-300 dark:text-stone-200 dark:bg-[#141010] dark:hover:bg-[#1D1515] dark:border-[#332424] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 dark:text-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <LayoutTemplate className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0" />
-                <span>Tampilan Login</span>
+                <LayoutTemplate className="w-4 h-4 text-theme-accent shrink-0" />
+                <span>Tema, Sponsor &amp; Beranda</span>
               </button>
               <button
                 type="button"
@@ -616,7 +1038,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                   setActiveTab('events');
                   openCreateEventModal();
                 }}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-red-700 hover:bg-red-600 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-theme-primary rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4 shrink-0" />
                 <span>Buat Iven Baru</span>
@@ -624,48 +1046,50 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-            <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-5">
-              <p className="text-xs font-medium text-stone-600 dark:text-stone-400">Total Iven</p>
-              <p className="mt-2 font-mono text-3xl font-bold text-stone-900 dark:text-stone-100 tabular-nums">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <p className="text-xs font-medium text-slate-600 dark:text-slate-400">Total Iven</p>
+              <p className="mt-2 font-mono text-3xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
                 {kpis.totalEvents}
               </p>
-              <p className="mt-1.5 text-xs text-stone-600 dark:text-stone-400">
+              <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400">
                 {kpis.activeEvents} iven sedang berlangsung
               </p>
             </div>
-            <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-5">
-              <p className="text-xs font-medium text-stone-600 dark:text-stone-400">Jalur Terdaftar</p>
-              <p className="mt-2 font-mono text-3xl font-bold text-amber-700 dark:text-amber-300 tabular-nums">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <p className="text-xs font-medium text-slate-600 dark:text-slate-400">Jalur Terdaftar</p>
+              <p className="mt-2 font-mono text-3xl font-bold text-theme-accent tabular-nums">
                 {kpis.totalJalur}
               </p>
-              <p className="mt-1.5 text-xs text-stone-600 dark:text-stone-400">Profil jalur &amp; klasemen poin</p>
+              <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400">
+                {kpis.pendingPhotos} foto galeri tunggu ACC
+              </p>
             </div>
-            <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-5">
-              <p className="text-xs font-medium text-stone-600 dark:text-stone-400">Menunggu ACC Login</p>
-              <p className="mt-2 font-mono text-3xl font-bold text-red-700 dark:text-red-400 tabular-nums">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <p className="text-xs font-medium text-slate-600 dark:text-slate-400">Menunggu ACC Login</p>
+              <p className="mt-2 font-mono text-3xl font-bold text-theme-primary tabular-nums">
                 {kpis.pendingAcc}
               </p>
-              <p className="mt-1.5 text-xs text-stone-600 dark:text-stone-400">
-                {resetRequestsCount > 0
-                  ? `${resetRequestsCount} permintaan reset sandi`
-                  : 'Pengguna baru perlu disetujui'}
+              <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400">
+                Pengguna baru perlu disetujui
               </p>
             </div>
-            <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-5">
-              <p className="text-xs font-medium text-stone-600 dark:text-stone-400">Total Akun</p>
-              <p className="mt-2 font-mono text-3xl font-bold text-stone-900 dark:text-stone-100 tabular-nums">
-                {users.length}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <p className="text-xs font-medium text-slate-600 dark:text-slate-400">Saran Masuk Baru</p>
+              <p className="mt-2 font-mono text-3xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                {kpis.unreadSuggestions}
               </p>
-              <p className="mt-1.5 text-xs text-stone-600 dark:text-stone-400">Admin &amp; pengguna terdaftar</p>
+              <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400">
+                Dari total {suggestions.length} saran pengguna
+              </p>
             </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Pending Login ACC Queue */}
-            <div className="lg:col-span-6 bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden">
-              <div className="px-6 py-4 border-b border-stone-200 dark:border-[#2A1D1D] flex items-center justify-between">
-                <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">
+            <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
                   Antrean ACC Login Pengguna
                 </h2>
                 <button
@@ -674,31 +1098,32 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                     setApprovalFilter('pending');
                     setActiveTab('users');
                   }}
-                  className="text-xs font-medium text-red-700 hover:text-red-800 dark:text-amber-300 dark:hover:text-amber-200 cursor-pointer"
+                  className="text-xs font-semibold text-theme-primary hover:underline cursor-pointer"
                 >
                   Kelola Semua
                 </button>
               </div>
-              {loadingUsers ? (
+              {loadingOverview ? (
                 <div className="p-6 space-y-3">
-                  <div className="h-10 bg-stone-200/70 dark:bg-[#1D1515] rounded animate-pulse" />
-                  <div className="h-10 bg-stone-200/70 dark:bg-[#1D1515] rounded animate-pulse" />
+                  <div className="h-10 bg-slate-200/70 dark:bg-slate-800 rounded animate-pulse" />
+                  <div className="h-10 bg-slate-200/70 dark:bg-slate-800 rounded animate-pulse" />
                 </div>
               ) : pendingUsers.length === 0 ? (
                 <div className="p-8 text-center">
                   <CheckCircle2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto mb-2" />
-                  <p className="text-sm font-medium text-stone-800 dark:text-stone-200">Tidak ada antrean ACC</p>
-                  <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
-                    Seluruh pengguna yang mendaftar sudah ditinjau.
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                    Tidak ada antrean ACC login
                   </p>
                 </div>
               ) : (
-                <div className="divide-y divide-stone-200 dark:divide-[#221818]">
+                <div className="divide-y divide-slate-200 dark:divide-slate-800">
                   {pendingUsers.slice(0, 5).map((u) => (
                     <div key={u.uid} className="px-6 py-3.5 flex items-center justify-between gap-4">
                       <div className="min-w-0">
-                        <p className="text-sm font-medium text-stone-900 dark:text-stone-100 truncate">{u.displayName}</p>
-                        <p className="text-xs text-stone-600 dark:text-stone-400 truncate">{u.email}</p>
+                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {u.displayName}
+                        </p>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 truncate">{u.email}</p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <button
@@ -712,7 +1137,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                         <button
                           type="button"
                           onClick={() => void adminSetUserApproval(u.uid, 'rejected')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 dark:text-red-300 dark:bg-red-950/60 dark:hover:bg-red-900/70 dark:border-red-800/60 rounded-md cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 dark:text-red-300 dark:bg-red-950/60 dark:border-red-800/60 rounded-md cursor-pointer"
                         >
                           <XCircle className="w-3.5 h-3.5" />
                           <span>Tolak</span>
@@ -725,38 +1150,35 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
             </div>
 
             {/* Active Events Preview */}
-            <div className="lg:col-span-6 bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden">
-              <div className="px-6 py-4 border-b border-stone-200 dark:border-[#2A1D1D] flex items-center justify-between">
-                <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">
+            <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
                   Iven Terbaru
                 </h2>
                 <button
                   type="button"
                   onClick={() => setActiveTab('events')}
-                  className="text-xs font-medium text-red-700 hover:text-red-800 dark:text-amber-300 dark:hover:text-amber-200 cursor-pointer"
+                  className="text-xs font-semibold text-theme-primary hover:underline cursor-pointer"
                 >
                   Semua Iven
                 </button>
               </div>
-              {loadingEvents ? (
+              {loadingOverview ? (
                 <div className="p-6 space-y-3">
-                  <div className="h-10 bg-stone-200/70 dark:bg-[#1D1515] rounded animate-pulse" />
-                  <div className="h-10 bg-stone-200/70 dark:bg-[#1D1515] rounded animate-pulse" />
+                  <div className="h-10 bg-slate-200/70 dark:bg-slate-800 rounded animate-pulse" />
+                  <div className="h-10 bg-slate-200/70 dark:bg-slate-800 rounded animate-pulse" />
                 </div>
               ) : events.length === 0 ? (
                 <div className="p-8 text-center">
-                  <Trophy className="w-8 h-8 text-amber-500/70 dark:text-amber-400/60 mx-auto mb-2" />
-                  <p className="text-sm font-medium text-stone-800 dark:text-stone-200">Belum ada iven</p>
-                  <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
-                    Buat iven pertama untuk mulai mengundi jalur.
-                  </p>
+                  <Trophy className="w-8 h-8 text-amber-500/70 mx-auto mb-2" />
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Belum ada iven</p>
                 </div>
               ) : (
-                <div className="divide-y divide-stone-200 dark:divide-[#221818]">
+                <div className="divide-y divide-slate-200 dark:divide-slate-800">
                   {events.slice(0, 5).map((ev) => (
                     <div key={ev.id} className="px-6 py-3.5 flex items-center justify-between gap-4">
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-12 h-10 rounded-lg overflow-hidden border border-stone-200 dark:border-[#332424] bg-stone-900 dark:bg-black shrink-0">
+                        <div className="w-12 h-10 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900 shrink-0">
                           <SafeMediaImage
                             src={ev.fotoUrl}
                             fallbackSrc={DEFAULT_EVENT_IMAGE}
@@ -765,9 +1187,11 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                           />
                         </div>
                         <div className="min-w-0">
-                          <p className="text-sm font-medium text-stone-900 dark:text-stone-100 truncate">{ev.namaIven}</p>
-                          <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5 truncate">
-                            {ev.lokasi} · {formatEventDateRange(ev.tanggalMulai, ev.tanggalSelesai)} · +{ev.winPoints} poin/menang
+                          <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                            {ev.namaIven}
+                          </p>
+                          <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 truncate">
+                            {ev.lokasi} · {formatEventDateRange(ev.tanggalMulai, ev.tanggalSelesai)}
                           </p>
                         </div>
                       </div>
@@ -779,10 +1203,130 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                           setSelectedEventId(ev.id);
                           setActiveTab('events');
                         }}
-                        className="px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 dark:text-amber-300 dark:bg-red-950/50 dark:hover:bg-red-900/60 dark:border-amber-500/30 rounded-md shrink-0 whitespace-nowrap cursor-pointer"
+                        className="px-3 py-1.5 text-xs font-semibold bg-theme-soft border text-theme-primary rounded-md shrink-0 whitespace-nowrap cursor-pointer"
                       >
                         Buka Undian
                       </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Pending Gallery Photos Preview (#2) */}
+            <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                  ACC Foto Galeri Pengguna ({pendingGalleryPhotos.length})
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('jalur')}
+                  className="text-xs font-semibold text-theme-primary hover:underline cursor-pointer"
+                >
+                  Kelola Galeri
+                </button>
+              </div>
+              {pendingGalleryPhotos.length === 0 ? (
+                <div className="p-8 text-center">
+                  <Images className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto mb-2" />
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                    Semua foto kiriman pengguna sudah ditinjau
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {pendingGalleryPhotos.slice(0, 4).map((p) => (
+                    <div key={p.id} className="px-6 py-3 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-12 h-10 rounded-lg overflow-hidden bg-slate-900 shrink-0">
+                          <SafeMediaImage
+                            src={p.imageUrl}
+                            fallbackSrc={DEFAULT_JALUR_IMAGE}
+                            alt={p.caption || 'Foto galeri'}
+                            variant="jalur"
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {jalurMap.get(p.jalurId)?.namaJalur || 'Jalur'}
+                          </p>
+                          <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                            {p.uploadedByName || 'Pengguna'} · {p.caption || 'Tanpa keterangan'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={photoApprovalBusyId === p.id}
+                          onClick={() => void handlePhotoApproval(p.id, 'approved')}
+                          className="px-2.5 py-1 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-600 rounded cursor-pointer"
+                        >
+                          ACC
+                        </button>
+                        <button
+                          type="button"
+                          disabled={photoApprovalBusyId === p.id}
+                          onClick={() => void handlePhotoApproval(p.id, 'rejected')}
+                          className="px-2.5 py-1 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 dark:text-red-300 dark:bg-red-950/60 rounded cursor-pointer"
+                        >
+                          Tolak
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Latest Suggestions Preview (#6) */}
+            <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                  Kotak Saran Masuk ({unreadSuggestions.length} Baru)
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInboxSubTab('suggestions');
+                    setActiveTab('community_inbox');
+                  }}
+                  className="text-xs font-semibold text-theme-primary hover:underline cursor-pointer"
+                >
+                  Buka Kotak Saran
+                </button>
+              </div>
+              {suggestions.length === 0 ? (
+                <div className="p-8 text-center">
+                  <Inbox className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                    Belum ada saran dari pengguna
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {suggestions.slice(0, 4).map((s) => (
+                    <div key={s.id} className="px-6 py-3 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {s.subject}
+                        </p>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                          {s.userName} · {s.message}
+                        </p>
+                      </div>
+                      <span
+                        className={`text-xs font-semibold whitespace-nowrap shrink-0 ${
+                          s.status === 'Baru'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : s.status === 'Selesai'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        {s.status}
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -792,9 +1336,9 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
         </>
       )}
 
-      {/* IVEN & UNDIAN TAB */}
-      {activeTab === 'events' && (
-        selectedEvent ? (
+      {/* IVEN, UNDIAN & JUARA TAB */}
+      {activeTab === 'events' &&
+        (selectedEvent ? (
           <EventDrawWorkspace
             event={selectedEvent}
             allJalur={jalurList}
@@ -803,6 +1347,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
             highlightedMatchId={jumpMatchId}
             h2hPair={h2hJalurAId && h2hJalurBId ? [h2hJalurAId, h2hJalurBId] : null}
             onEditEvent={() => openEditEventModal(selectedEvent)}
+            onManageChampions={() => openChampionsModal(selectedEvent)}
             onInspectHeadToHead={(aId, bId) => {
               setH2hJalurAId(aId);
               setH2hJalurBId(bId);
@@ -818,16 +1363,18 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
           <div className="space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
-                <h1 className="font-display text-2xl font-bold text-stone-900 dark:text-stone-100">Kelola Iven &amp; Undian</h1>
-                <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">
-                  Buat beberapa iven, atur poin kemenangan tiap iven, masukkan jalur peserta, dan jalankan undian gugur.
+                <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
+                  Kelola Iven, Undian &amp; Juara
+                </h1>
+                <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                  Atur perkiraan jalur ikut, peserta &amp; slot booking, bagan hilir hingga Final Segitiga, dan podium juara.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => setWatermarkModalOpen(true)}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 dark:text-amber-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 dark:text-amber-300 dark:bg-slate-900 dark:hover:bg-slate-800 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Stamp className="w-4 h-4 shrink-0" />
                   <span>Setting Kop &amp; PDF</span>
@@ -835,7 +1382,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                 <button
                   type="button"
                   onClick={openCreateEventModal}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-red-700 hover:bg-red-600 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-theme-primary rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Plus className="w-4 h-4 shrink-0" />
                   <span>Tambah Iven</span>
@@ -843,22 +1390,19 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
               </div>
             </div>
 
-            {loadingEvents ? (
+            {loadingOverview ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <div className="h-44 bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl animate-pulse" />
-                <div className="h-44 bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl animate-pulse" />
+                <div className="h-44 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl animate-pulse" />
+                <div className="h-44 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl animate-pulse" />
               </div>
             ) : events.length === 0 ? (
-              <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-10 text-center">
-                <Trophy className="w-8 h-8 text-amber-500/70 dark:text-amber-400/60 mx-auto mb-3" />
-                <p className="text-sm font-medium text-stone-800 dark:text-stone-200">Belum ada iven pacu</p>
-                <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
-                  Tambahkan iven baru untuk mengatur daftar peserta dan undian putaran.
-                </p>
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center">
+                <Trophy className="w-8 h-8 text-amber-500/70 mx-auto mb-3" />
+                <p className="text-sm font-medium text-slate-800 dark:text-slate-200">Belum ada iven pacu</p>
                 <button
                   type="button"
                   onClick={openCreateEventModal}
-                  className="mt-4 inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-600 rounded-lg cursor-pointer"
+                  className="mt-4 inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-theme-primary rounded-lg cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Buat Iven Pertama</span>
@@ -869,7 +1413,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                 {events.map((ev) => (
                   <div
                     key={ev.id}
-                    className="group bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden flex flex-col justify-between hover:border-red-400 dark:hover:border-amber-500/45 transition-colors shadow-xs dark:shadow-none"
+                    className="group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col justify-between hover:border-theme-accent transition-colors"
                   >
                     <div>
                       <div className="relative h-44 bg-black overflow-hidden">
@@ -894,36 +1438,50 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                         </div>
                       </div>
 
-                      <div className="p-5 pb-0 space-y-2">
-                        <p className="text-xs text-stone-700 dark:text-stone-300">
+                      <div className="p-5 pb-0 space-y-1.5">
+                        <p className="text-xs text-slate-700 dark:text-slate-300">
                           {ev.lokasi} · {formatEventDateRange(ev.tanggalMulai, ev.tanggalSelesai)}
                         </p>
-                        <p className="text-xs text-stone-600 dark:text-stone-400 font-mono tabular-nums">
-                          {ev.participantIds?.length || 0} jalur peserta · Putaran aktif #{ev.currentRound}
+                        <p className="text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+                          {ev.participantIds?.length || 0}
+                          {ev.estimatedJalurCount ? ` / est. ${ev.estimatedJalurCount}` : ''} jalur peserta · Putaran #{ev.currentRound}
                         </p>
-                        {ev.championJalurName && (
+                        {(ev.champions && ev.champions.length > 0) ? (
+                          <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                            Juara 1: {ev.champions.find((c) => c.rank === 1)?.jalurName || ev.championJalurName} ({ev.champions.length} podium)
+                          </p>
+                        ) : ev.championJalurName ? (
                           <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
                             Juara: {ev.championJalurName}
                           </p>
-                        )}
+                        ) : null}
                       </div>
                     </div>
 
-                    <div className="m-5 mb-5 pt-4 border-t border-stone-200 dark:border-[#221818] flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
+                    <div className="m-5 pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
                           onClick={() => openEditEventModal(ev)}
-                          title="Edit info, foto & poin iven"
-                          className="p-2 text-stone-500 hover:text-amber-700 hover:bg-amber-50 dark:text-stone-400 dark:hover:text-amber-300 dark:hover:bg-[#1E1616] rounded-md cursor-pointer"
+                          title="Edit info, foto & perkiraan jalur"
+                          className="p-2 text-slate-500 hover:text-amber-700 hover:bg-amber-50 dark:text-slate-400 dark:hover:text-amber-300 dark:hover:bg-slate-800 rounded-md cursor-pointer"
                         >
                           <Pencil className="w-4 h-4" />
                         </button>
                         <button
                           type="button"
+                          onClick={() => openChampionsModal(ev)}
+                          title="Kelola Podium Juara Iven"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 dark:text-amber-300 dark:bg-amber-950/50 dark:border-amber-700/50 rounded-md cursor-pointer"
+                        >
+                          <Trophy className="w-3.5 h-3.5" />
+                          <span>Juara</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => setDeleteEventTarget(ev)}
                           title="Hapus iven"
-                          className="p-2 text-stone-500 hover:text-red-700 hover:bg-red-50 dark:text-stone-400 dark:hover:text-red-400 dark:hover:bg-red-950/60 rounded-md cursor-pointer"
+                          className="p-2 text-slate-500 hover:text-red-700 hover:bg-red-50 dark:text-slate-400 dark:hover:text-red-400 dark:hover:bg-red-950/60 rounded-md cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -936,7 +1494,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                           setJumpMatchId(null);
                           setSelectedEventId(ev.id);
                         }}
-                        className="px-4 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-600 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                        className="px-4 py-2 text-xs font-semibold bg-theme-primary rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                       >
                         Kelola Undian &amp; Peserta
                       </button>
@@ -946,17 +1504,18 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
               </div>
             )}
           </div>
-        )
-      )}
+        ))}
 
-      {/* KELOLA JALUR TAB */}
+      {/* KELOLA JALUR, TUKANG & GALERI TAB */}
       {activeTab === 'jalur' && (
         <div className="space-y-5">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div>
-              <h1 className="font-display text-2xl font-bold text-stone-900 dark:text-stone-100">Kelola Jalur</h1>
-              <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">
-                Master data nama jalur, desa, kecamatan, kabupaten asal, serta ranking poin keseluruhan iven.
+              <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
+                Kelola Jalur, {portalSettings.tukangUnitLabel || 'Tukang'} &amp; Galeri
+              </h1>
+              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                Kelola master jalur, {portalSettings.tukangSectionTitle || 'Daftar Nama Tukang'}, serta setujui foto galeri kiriman pengguna.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
@@ -964,9 +1523,11 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                 type="button"
                 disabled={recalcBusy}
                 onClick={() => void handleRecalculatePoints()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-stone-700 bg-stone-100 border border-stone-300 hover:bg-stone-200 dark:text-stone-200 dark:bg-[#1B1414] dark:border-[#332424] dark:hover:bg-[#261C1C] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-300 hover:bg-slate-200 dark:text-slate-200 dark:bg-slate-900 dark:border-slate-700 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
               >
-                <RefreshCw className={`w-3.5 h-3.5 text-amber-600 dark:text-amber-400 ${recalcBusy ? 'animate-spin' : ''}`} />
+                <RefreshCw
+                  className={`w-3.5 h-3.5 text-theme-accent ${recalcBusy ? 'animate-spin' : ''}`}
+                />
                 <span>Hitung Ulang Poin</span>
               </button>
               <button
@@ -980,7 +1541,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
               <button
                 type="button"
                 onClick={openCreateJalurModal}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-600 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-theme-primary rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4 shrink-0" />
                 <span>Tambah Jalur</span>
@@ -988,75 +1549,126 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
             </div>
           </div>
 
+          {/* Pending User Gallery Submissions Queue (#2) */}
+          {pendingGalleryPhotos.length > 0 && (
+            <div className="bg-amber-50/70 dark:bg-amber-950/20 border border-amber-300 dark:border-amber-700/50 rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-sm font-bold text-amber-900 dark:text-amber-300">
+                  Antrean ACC Foto Galeri Pengguna ({pendingGalleryPhotos.length})
+                </h2>
+                <span className="text-xs text-amber-800 dark:text-amber-200">
+                  Foto di bawah belum tampil ke publik sebelum di-ACC admin.
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {pendingGalleryPhotos.map((p) => (
+                  <div
+                    key={p.id}
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-3 flex items-center gap-3"
+                  >
+                    <div className="w-16 h-12 rounded-md overflow-hidden bg-slate-900 shrink-0">
+                      <SafeMediaImage
+                        src={p.imageUrl}
+                        fallbackSrc={DEFAULT_JALUR_IMAGE}
+                        alt={p.caption || 'Foto galeri'}
+                        variant="jalur"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                        {jalurMap.get(p.jalurId)?.namaJalur || 'Jalur'}
+                      </p>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
+                        Oleh: {p.uploadedByName || 'Pengguna'}
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {p.caption || 'Tanpa keterangan'}
+                      </p>
+                    </div>
+                    <div className="flex flex-col gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={photoApprovalBusyId === p.id}
+                        onClick={() => void handlePhotoApproval(p.id, 'approved')}
+                        className="px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-600 rounded cursor-pointer"
+                      >
+                        ACC
+                      </button>
+                      <button
+                        type="button"
+                        disabled={photoApprovalBusyId === p.id}
+                        onClick={() => void handlePhotoApproval(p.id, 'rejected')}
+                        className="px-2.5 py-1 text-[11px] font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 dark:text-red-300 dark:bg-red-950/60 rounded cursor-pointer"
+                      >
+                        Tolak
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="relative w-full max-w-sm">
-            <Search className="w-4 h-4 text-stone-400 dark:text-stone-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={jalurSearch}
               onChange={(e) => setJalurSearch(e.target.value)}
               placeholder="Cari jalur, desa, kecamatan, kabupaten..."
-              className="w-full pl-9 pr-3 py-2 text-sm bg-white text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#141010] dark:text-stone-100 dark:border-[#2D2020] dark:focus:border-amber-400 rounded-lg focus:outline-none placeholder:text-stone-500"
+              className="w-full pl-9 pr-3 py-2 text-sm bg-white text-slate-900 border border-slate-300 dark:bg-slate-900 dark:text-slate-100 dark:border-slate-700 rounded-lg focus:outline-none focus:border-theme-accent placeholder:text-slate-500"
             />
           </div>
 
-          <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden">
-            {loadingJalur ? (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            {loadingOverview ? (
               <div className="p-6 space-y-3">
-                <div className="h-11 bg-stone-200/70 dark:bg-[#1D1515] rounded animate-pulse" />
-                <div className="h-11 bg-stone-200/70 dark:bg-[#1D1515] rounded animate-pulse" />
+                <div className="h-11 bg-slate-200/70 dark:bg-slate-800 rounded animate-pulse" />
+                <div className="h-11 bg-slate-200/70 dark:bg-slate-800 rounded animate-pulse" />
               </div>
             ) : filteredJalur.length === 0 ? (
               <div className="p-10 text-center">
-                <Award className="w-8 h-8 text-amber-500/70 dark:text-amber-400/60 mx-auto mb-3" />
-                <p className="text-sm font-medium text-stone-800 dark:text-stone-200">Belum ada jalur terdaftar</p>
-                <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setAiImportOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-neutral-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Import Jalur (AI)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={openCreateJalurModal}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-600 rounded-lg cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Tambah Jalur Pertama</span>
-                  </button>
-                </div>
+                <Award className="w-8 h-8 text-amber-500/70 mx-auto mb-3" />
+                <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                  Belum ada jalur terdaftar
+                </p>
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-stone-200 dark:border-[#2A1D1D] bg-[#FAF7F4] dark:bg-[#0E0B0B] text-xs font-medium text-stone-600 dark:text-stone-400">
+                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs font-medium text-slate-600 dark:text-slate-400">
                       <th className="py-3 px-5 whitespace-nowrap">Rank</th>
                       <th className="py-3 px-4">Nama Jalur</th>
                       <th className="py-3 px-4 whitespace-nowrap">Desa Asal</th>
                       <th className="py-3 px-4 whitespace-nowrap">Kecamatan Asal</th>
                       <th className="py-3 px-4 whitespace-nowrap">Kabupaten</th>
-                      <th className="py-3 px-4 whitespace-nowrap">Alamat Singkat (PDF)</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Tukang</th>
                       <th className="py-3 px-4 text-right whitespace-nowrap">Iven</th>
                       <th className="py-3 px-4 text-right whitespace-nowrap">Menang</th>
                       <th className="py-3 px-4 text-right whitespace-nowrap">Total Poin</th>
                       <th className="py-3 px-5 text-right whitespace-nowrap">Aksi</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-stone-200 dark:divide-[#221818] text-sm">
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
                     {filteredJalur.map((j) => {
                       const rank = jalurList.findIndex((item) => item.id === j.id) + 1;
-                      const galleryCount = photosByJalur.get(j.id)?.length || 0;
+                      const photos = photosByJalur.get(j.id) || [];
+                      const pendingCount = photos.filter(
+                        (p) => (p.approvalStatus || 'approved') === 'pending'
+                      ).length;
+                      const tukangCount = j.daftarTukang?.length || 0;
                       return (
-                        <tr key={j.id} className="hover:bg-[#FAF7F4] dark:hover:bg-[#1B1313] transition-colors">
-                          <td className="py-3 px-5 font-mono text-xs font-semibold text-red-700 dark:text-amber-300 tabular-nums">
+                        <tr
+                          key={j.id}
+                          className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                        >
+                          <td className="py-3 px-5 font-mono text-xs font-semibold text-theme-primary tabular-nums">
                             #{rank}
                           </td>
                           <td className="py-3 px-4">
                             <div className="flex items-center gap-3">
-                              <div className="w-10 h-10 rounded-lg overflow-hidden border border-stone-200 dark:border-[#332424] bg-stone-900 dark:bg-black shrink-0">
+                              <div className="w-10 h-10 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900 shrink-0">
                                 <SafeMediaImage
                                   src={j.fotoUrl}
                                   fallbackSrc={DEFAULT_JALUR_IMAGE}
@@ -1065,38 +1677,44 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                                 />
                               </div>
                               <div className="min-w-0">
-                                <p className="font-semibold text-stone-900 dark:text-stone-100 truncate">{j.namaJalur}</p>
-                                {galleryCount > 0 && (
-                                  <p className="text-xs text-stone-600 dark:text-stone-400 tabular-nums">
-                                    {galleryCount} foto galeri
-                                  </p>
-                                )}
+                                <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                  {j.namaJalur}
+                                </p>
+                                <p className="text-xs text-slate-500 tabular-nums">
+                                  {photos.length} foto
+                                  {pendingCount > 0 ? ` · ${pendingCount} tunggu ACC` : ''}
+                                </p>
                               </div>
                             </div>
                           </td>
-                          <td className="py-3 px-4 text-stone-800 dark:text-stone-200 whitespace-nowrap">{j.desaAsal}</td>
-                          <td className="py-3 px-4 text-stone-700 dark:text-stone-300 whitespace-nowrap">{j.kecamatanAsal}</td>
-                          <td className="py-3 px-4 text-stone-600 dark:text-stone-400 whitespace-nowrap">
+                          <td className="py-3 px-4 text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                            {j.desaAsal}
+                          </td>
+                          <td className="py-3 px-4 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            {j.kecamatanAsal}
+                          </td>
+                          <td className="py-3 px-4 text-slate-600 dark:text-slate-400 whitespace-nowrap">
                             {j.kabupatenAsal || '-'}
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
-                            {j.alamatSingkat ? (
-                              <span className="font-medium text-amber-800 dark:text-amber-300">
-                                {j.alamatSingkat}
+                            <button
+                              type="button"
+                              onClick={() => openTukangModal(j)}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-theme-primary hover:underline cursor-pointer tabular-nums"
+                            >
+                              <Wrench className="w-3.5 h-3.5" />
+                              <span>
+                                {tukangCount} {portalSettings.tukangUnitLabel || 'Tukang'}
                               </span>
-                            ) : (
-                              <span className="text-xs italic text-stone-400 dark:text-stone-500">
-                                Otomatis ({j.desaAsal}, {j.kecamatanAsal})
-                              </span>
-                            )}
+                            </button>
                           </td>
-                          <td className="py-3 px-4 text-right font-mono text-xs text-stone-600 dark:text-stone-400 tabular-nums">
+                          <td className="py-3 px-4 text-right font-mono text-xs text-slate-600 dark:text-slate-400 tabular-nums">
                             {j.totalEvents}
                           </td>
-                          <td className="py-3 px-4 text-right font-mono text-xs text-stone-700 dark:text-stone-300 tabular-nums">
+                          <td className="py-3 px-4 text-right font-mono text-xs text-slate-700 dark:text-slate-300 tabular-nums">
                             {j.totalWins}
                           </td>
-                          <td className="py-3 px-4 text-right font-mono font-bold text-amber-700 dark:text-amber-300 tabular-nums">
+                          <td className="py-3 px-4 text-right font-mono font-bold text-theme-accent tabular-nums">
                             {j.totalPoints}
                           </td>
                           <td className="py-3 px-5 text-right whitespace-nowrap">
@@ -1104,16 +1722,16 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                               <button
                                 type="button"
                                 onClick={() => setGalleryTargetJalur(j)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-200 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-md cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 dark:text-slate-200 dark:bg-slate-800 dark:border-slate-700 rounded-md cursor-pointer"
                                 title="Kelola galeri foto jalur"
                               >
-                                <Images className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                                <span className="tabular-nums">Galeri ({galleryCount})</span>
+                                <Images className="w-3.5 h-3.5 text-theme-accent" />
+                                <span className="tabular-nums">Galeri ({photos.length})</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => openEditJalurModal(j)}
-                                className="p-1.5 text-stone-500 hover:text-amber-700 hover:bg-amber-50 dark:text-stone-400 dark:hover:text-amber-300 dark:hover:bg-[#1E1616] rounded cursor-pointer"
+                                className="p-1.5 text-slate-500 hover:text-amber-700 hover:bg-amber-50 dark:text-slate-400 dark:hover:text-amber-300 dark:hover:bg-slate-800 rounded cursor-pointer"
                                 title="Edit profil & foto jalur"
                               >
                                 <Pencil className="w-4 h-4" />
@@ -1121,7 +1739,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                               <button
                                 type="button"
                                 onClick={() => setDeleteJalurTarget(j)}
-                                className="p-1.5 text-stone-500 hover:text-red-700 hover:bg-red-50 dark:text-stone-400 dark:hover:text-red-400 dark:hover:bg-red-950/60 rounded cursor-pointer"
+                                className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 dark:text-slate-400 dark:hover:text-red-400 dark:hover:bg-red-950/60 rounded cursor-pointer"
                                 title="Hapus jalur"
                               >
                                 <Trash2 className="w-4 h-4" />
@@ -1158,15 +1776,15 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
         />
       )}
 
-      {/* USER MANAGEMENT & LOGIN ACC TAB */}
+      {/* USER MANAGEMENT, AVATAR (#1), DELETE (#10) & LOGIN ACC TAB */}
       {activeTab === 'users' && (
         <div className="space-y-5">
           <div>
-            <h1 className="font-display text-2xl font-bold text-stone-900 dark:text-stone-100">
+            <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
               Kelola Pengguna &amp; ACC Login
             </h1>
-            <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">
-              Setujui (ACC) atau tolak login pengguna baru, atur peran, reset kata sandi pengguna, dan kelola keaktifan akun.
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+              Setujui login pengguna, tambahkan atau kosongkan foto profil (#1), atur peran, dan hapus akun pengguna (#10).
             </p>
           </div>
 
@@ -1179,7 +1797,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
               <button
                 type="button"
                 onClick={() => setUserNotice(null)}
-                className="text-emerald-700 hover:text-emerald-900 dark:text-emerald-300 dark:hover:text-white cursor-pointer"
+                className="text-emerald-700 hover:text-emerald-900 dark:text-emerald-300 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1188,7 +1806,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
 
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-lg">
+              <div className="flex items-center gap-1 p-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
                 {(
                   [
                     { key: 'Semua', label: 'Semua' },
@@ -1203,8 +1821,8 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                     onClick={() => setApprovalFilter(item.key)}
                     className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                       approvalFilter === item.key
-                        ? 'bg-red-700 text-white'
-                        : 'text-stone-600 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100'
+                        ? 'bg-theme-primary'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                     }`}
                   >
                     {item.label}
@@ -1212,7 +1830,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                 ))}
               </div>
 
-              <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-lg">
+              <div className="flex items-center gap-1 p-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
                 {(['Semua', 'admin', 'user'] as const).map((r) => (
                   <button
                     key={r}
@@ -1220,8 +1838,8 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                     onClick={() => setUserRoleFilter(r)}
                     className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                       userRoleFilter === r
-                        ? 'bg-red-700 text-white'
-                        : 'text-stone-600 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100'
+                        ? 'bg-theme-primary'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                     }`}
                   >
                     {r === 'Semua' ? 'Semua Peran' : r === 'admin' ? 'Admin' : 'Pengguna'}
@@ -1231,34 +1849,36 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
             </div>
 
             <div className="relative w-full lg:w-72">
-              <Search className="w-4 h-4 text-stone-400 dark:text-stone-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={userSearch}
                 onChange={(e) => setUserSearch(e.target.value)}
                 placeholder="Cari nama, email, asal..."
-                className="w-full pl-9 pr-3 py-2 text-sm bg-white text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#141010] dark:text-stone-100 dark:border-[#2D2020] dark:focus:border-amber-400 rounded-lg focus:outline-none placeholder:text-stone-500"
+                className="w-full pl-9 pr-3 py-2 text-sm bg-white text-slate-900 border border-slate-300 dark:bg-slate-900 dark:text-slate-100 dark:border-slate-700 rounded-lg focus:outline-none focus:border-theme-accent placeholder:text-slate-500"
               />
             </div>
           </div>
 
-          <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden">
-            {loadingUsers ? (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            {loadingOverview ? (
               <div className="p-6 space-y-3">
-                <div className="h-11 bg-stone-200/70 dark:bg-[#1D1515] rounded animate-pulse" />
-                <div className="h-11 bg-stone-200/70 dark:bg-[#1D1515] rounded animate-pulse" />
+                <div className="h-11 bg-slate-200/70 dark:bg-slate-800 rounded animate-pulse" />
+                <div className="h-11 bg-slate-200/70 dark:bg-slate-800 rounded animate-pulse" />
               </div>
             ) : filteredUsers.length === 0 ? (
               <div className="p-10 text-center">
-                <Users className="w-8 h-8 text-amber-500/70 dark:text-amber-400/60 mx-auto mb-3" />
-                <p className="text-sm font-medium text-stone-800 dark:text-stone-200">Tidak ada pengguna ditemukan</p>
+                <Users className="w-8 h-8 text-amber-500/70 mx-auto mb-3" />
+                <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                  Tidak ada pengguna ditemukan
+                </p>
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-stone-200 dark:border-[#2A1D1D] bg-[#FAF7F4] dark:bg-[#0E0B0B] text-xs font-medium text-stone-600 dark:text-stone-400">
-                      <th className="py-3 px-5">Nama &amp; Email</th>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs font-medium text-slate-600 dark:text-slate-400">
+                      <th className="py-3 px-5">Pengguna &amp; Foto</th>
                       <th className="py-3 px-4 whitespace-nowrap">Asal / Unit</th>
                       <th className="py-3 px-4 whitespace-nowrap">Status ACC</th>
                       <th className="py-3 px-4 whitespace-nowrap">Peran</th>
@@ -1266,36 +1886,54 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                       <th className="py-3 px-5 text-right whitespace-nowrap">Tindakan Admin</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-stone-200 dark:divide-[#221818] text-sm">
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
                     {filteredUsers.map((u) => {
                       const isSelf = u.uid === uid;
                       const isRootAdmin = u.email === BOOTSTRAPPED_ADMIN_EMAIL;
                       const appStatus: ApprovalStatus =
-                        u.approvalStatus || (u.role === 'admin' || isRootAdmin ? 'approved' : 'pending');
+                        u.approvalStatus ||
+                        (u.role === 'admin' || isRootAdmin ? 'approved' : 'pending');
                       return (
-                        <tr key={u.uid} className="hover:bg-[#FAF7F4] dark:hover:bg-[#1B1313] transition-colors">
+                        <tr
+                          key={u.uid}
+                          className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                        >
                           <td className="py-3 px-5">
-                            <div className="min-w-0">
-                              <p className="font-medium text-stone-900 dark:text-stone-100 truncate">
-                                {u.displayName}{' '}
-                                {isSelf && <span className="text-xs text-stone-500 dark:text-stone-400">(Anda)</span>}
-                              </p>
-                              <p className="text-xs text-stone-600 dark:text-stone-400 truncate">{u.email}</p>
-                              {u.passwordResetRequestedAt && (
-                                <p className="mt-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">
-                                  Minta Reset Sandi
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-9 h-9 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 flex items-center justify-center overflow-hidden shrink-0">
+                                {u.photoURL ? (
+                                  <img
+                                    src={u.photoURL}
+                                    alt={u.displayName}
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <span className="text-[10px] font-medium text-slate-400">
+                                    Kosong
+                                  </span>
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                                  {u.displayName}{' '}
+                                  {isSelf && (
+                                    <span className="text-xs text-slate-500">(Anda)</span>
+                                  )}
                                 </p>
-                              )}
+                                <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                                  {u.email}
+                                </p>
+                              </div>
                             </div>
                           </td>
-                          <td className="py-3 px-4 text-xs text-stone-700 dark:text-stone-300 whitespace-nowrap">
+                          <td className="py-3 px-4 text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => {
                                 setDeptEditTarget(u);
                                 setDeptValue(u.department || '');
                               }}
-                              className="hover:text-red-700 dark:hover:text-amber-300 hover:underline underline-offset-2 cursor-pointer"
+                              className="hover:text-theme-primary hover:underline underline-offset-2 cursor-pointer"
                             >
                               {u.department || 'Tetapkan asal'}
                             </button>
@@ -1325,7 +1963,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                                 <button
                                   type="button"
                                   onClick={() => void adminSetUserApproval(u.uid, 'rejected')}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 dark:text-red-300 dark:bg-red-950/60 dark:hover:bg-red-900/70 dark:border-red-800/60 rounded-md cursor-pointer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 dark:text-red-300 dark:bg-red-950/60 rounded-md cursor-pointer"
                                 >
                                   <XCircle className="w-3.5 h-3.5" />
                                   <span>Tolak</span>
@@ -1334,20 +1972,22 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
 
                               <button
                                 type="button"
-                                disabled={isSelf || isRootAdmin}
-                                onClick={() => openResetPassModal(u)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 dark:text-amber-300 dark:bg-amber-950/40 dark:hover:bg-amber-900/50 dark:border-amber-500/35 disabled:opacity-35 disabled:cursor-not-allowed rounded-md cursor-pointer"
-                                title="Reset kata sandi pengguna"
+                                onClick={() => {
+                                  setPhotoEditTarget(u);
+                                  setPhotoEditUrl(u.photoURL || '');
+                                }}
+                                title="Atur atau kosongkan foto profil"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 dark:text-slate-200 dark:bg-slate-800 dark:border-slate-700 rounded-md cursor-pointer"
                               >
-                                <KeyRound className="w-3.5 h-3.5" />
-                                <span>Reset Sandi</span>
+                                <Camera className="w-3.5 h-3.5 text-theme-accent" />
+                                <span>Foto</span>
                               </button>
 
                               <button
                                 type="button"
                                 disabled={isSelf || isRootAdmin}
                                 onClick={() => setConfirmRoleTarget(u)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-200 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] disabled:opacity-35 disabled:cursor-not-allowed rounded-md cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 dark:text-slate-200 dark:bg-slate-800 dark:border-slate-700 disabled:opacity-35 disabled:cursor-not-allowed rounded-md cursor-pointer"
                               >
                                 {u.role === 'admin' ? (
                                   <>
@@ -1368,12 +2008,23 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                                 onClick={() => setConfirmStatusTarget(u)}
                                 className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer ${
                                   u.status === 'active'
-                                    ? 'text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 dark:text-red-300 dark:bg-red-950/60 dark:hover:bg-red-900/70 dark:border-red-800/60'
-                                    : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 dark:text-emerald-300 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/70 dark:border-emerald-800/60'
+                                    ? 'text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 dark:text-amber-300 dark:bg-amber-950/50'
+                                    : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 dark:text-emerald-300 dark:bg-emerald-950/60'
                                 }`}
                               >
                                 <Ban className="w-3.5 h-3.5" />
                                 <span>{u.status === 'active' ? 'Nonaktif' : 'Aktifkan'}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isSelf || isRootAdmin}
+                                onClick={() => setDeleteUserTarget(u)}
+                                title="Hapus akun pengguna permanen"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 dark:text-red-300 dark:bg-red-950/60 dark:border-red-800/60 disabled:opacity-35 disabled:cursor-not-allowed rounded-md cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Hapus</span>
                               </button>
                             </div>
                           </td>
@@ -1388,64 +2039,327 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
         </div>
       )}
 
+      {/* COMMUNITY INBOX: SARAN (#6) & MEDIA ARTICLES + AUTO-BERITA */}
+      {activeTab === 'community_inbox' && (
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
+                Kotak Saran &amp; Artikel Media
+              </h1>
+              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                Tinjau saran dari pengguna dan terbitkan liputan berita atau artikel budaya otomatis dari hasil iven.
+              </p>
+            </div>
+            <div className="inline-flex p-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg self-start">
+              <button
+                type="button"
+                onClick={() => setInboxSubTab('suggestions')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                  inboxSubTab === 'suggestions'
+                    ? 'bg-theme-primary'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <Inbox className="w-3.5 h-3.5" />
+                <span>Saran ({suggestions.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setInboxSubTab('articles')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                  inboxSubTab === 'articles'
+                    ? 'bg-theme-primary'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <Newspaper className="w-3.5 h-3.5" />
+                <span>Artikel Media ({articles.length})</span>
+              </button>
+            </div>
+          </div>
+
+          {inboxSubTab === 'suggestions' ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-1.5 p-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg w-fit">
+                {(['Semua', ...SUGGESTION_STATUS_OPTIONS] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setSuggestionFilter(st)}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                      suggestionFilter === st
+                        ? 'bg-theme-primary'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
+
+              {filteredSuggestions.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center">
+                  <Inbox className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+                  <p className="text-sm text-slate-600 dark:text-slate-400">
+                    Tidak ada saran pada filter ini.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {filteredSuggestions.map((s) => (
+                    <div
+                      key={s.id}
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            {s.userName}
+                          </span>
+                          <span>({s.userEmail})</span>
+                          <span>·</span>
+                          <span className="font-mono tabular-nums">
+                            {formatDateTime(s.createdAt)}
+                          </span>
+                        </div>
+                        <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                          {s.subject}
+                        </h3>
+                        <p className="text-sm text-slate-700 dark:text-slate-300 whitespace-pre-line">
+                          {s.message}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <select
+                          aria-label={`Status saran ${s.subject}`}
+                          disabled={inboxBusyId === s.id}
+                          value={s.status}
+                          onChange={(e) =>
+                            void handleUpdateSuggestionStatus(
+                              s.id,
+                              e.target.value as SuggestionStatus
+                            )
+                          }
+                          className="px-3 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                        >
+                          {SUGGESTION_STATUS_OPTIONS.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteSuggestionTarget(s)}
+                          className="p-2 text-slate-500 hover:text-red-700 hover:bg-red-50 dark:text-slate-400 dark:hover:text-red-400 rounded-lg cursor-pointer"
+                          title="Hapus saran"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Pilih iven untuk ringkasan berita"
+                    value={genNewsEventId || events[0]?.id || ''}
+                    onChange={(e) => setGenNewsEventId(e.target.value)}
+                    className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  >
+                    {events.length === 0 ? (
+                      <option value="">Belum ada iven</option>
+                    ) : (
+                      events.map((ev) => (
+                        <option key={ev.id} value={ev.id}>
+                          {ev.namaIven}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={genNewsBusy || events.length === 0}
+                    onClick={() => void handleGenerateNewsFromEvent()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-neutral-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 rounded-lg cursor-pointer"
+                  >
+                    <Wand2 className="w-3.5 h-3.5" />
+                    <span>{genNewsBusy ? 'Menyusun...' : 'Auto-Berita Hasil Iven'}</span>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={openCreateArticleModal}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-theme-primary rounded-lg cursor-pointer self-start md:self-auto"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Tulis Artikel Baru</span>
+                </button>
+              </div>
+
+              {articles.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center">
+                  <Newspaper className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+                  <p className="text-sm text-slate-600 dark:text-slate-400">
+                    Belum ada artikel media.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {articles.map((a) => (
+                    <div
+                      key={a.id}
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col justify-between"
+                    >
+                      <div>
+                        <div className="h-36 bg-slate-900 overflow-hidden">
+                          <SafeMediaImage
+                            src={a.imageUrl}
+                            fallbackSrc={DEFAULT_EVENT_IMAGE}
+                            alt={a.title}
+                            variant="event"
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        <div className="p-4 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-theme-accent">{a.category}</span>
+                            <span
+                              className={
+                                a.published
+                                  ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                                  : 'text-amber-600 font-medium'
+                              }
+                            >
+                              {a.published ? 'Tayang' : 'Draf'}
+                            </span>
+                          </div>
+                          <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 line-clamp-2">
+                            {a.title}
+                          </h3>
+                          <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
+                            {a.summary || a.content}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-slate-500 truncate">
+                          {a.authorName} · {formatDateTime(a.createdAt)}
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void adminUpdateArticle(a.id, { published: !a.published })
+                            }
+                            className="p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 rounded cursor-pointer"
+                            title={a.published ? 'Jadikan Draf' : 'Tayangkan'}
+                          >
+                            {a.published ? (
+                              <EyeOff className="w-4 h-4" />
+                            ) : (
+                              <Eye className="w-4 h-4" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditArticleModal(a)}
+                            className="p-1.5 text-slate-600 hover:text-amber-700 hover:bg-amber-50 dark:text-slate-300 dark:hover:bg-slate-800 rounded cursor-pointer"
+                            title="Edit artikel"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteArticleTarget(a)}
+                            className="p-1.5 text-slate-600 hover:text-red-700 hover:bg-red-50 dark:text-slate-300 dark:hover:bg-red-950/60 rounded cursor-pointer"
+                            title="Hapus artikel"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ANNOUNCEMENTS TAB */}
       {activeTab === 'announcements' && (
         <div className="space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <h1 className="font-display text-2xl font-bold text-stone-900 dark:text-stone-100">Kelola Pengumuman</h1>
-              <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">
+              <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
+                Kelola Pengumuman
+              </h1>
+              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
                 Terbitkan jadwal undian dan informasi resmi kepada seluruh pengguna.
               </p>
             </div>
             <button
               type="button"
               onClick={() => setAnnModalOpen(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-red-700 hover:bg-red-600 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-theme-primary rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4 shrink-0" />
               <span>Buat Pengumuman</span>
             </button>
           </div>
 
-          {loadingAnnouncements ? (
-            <div className="space-y-4">
-              <div className="h-28 bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl animate-pulse" />
-            </div>
+          {loadingOverview ? (
+            <div className="h-28 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl animate-pulse" />
           ) : announcements.length === 0 ? (
-            <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-10 text-center">
-              <Bell className="w-8 h-8 text-amber-500/70 dark:text-amber-400/60 mx-auto mb-3" />
-              <p className="text-sm font-medium text-stone-800 dark:text-stone-200">Belum ada pengumuman</p>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center">
+              <Bell className="w-8 h-8 text-amber-500/70 mx-auto mb-3" />
+              <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                Belum ada pengumuman
+              </p>
             </div>
           ) : (
             <div className="space-y-4">
               {announcements.map((ann) => (
                 <div
                   key={ann.id}
-                  className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-6 flex flex-col sm:flex-row sm:items-start justify-between gap-4"
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col sm:flex-row sm:items-start justify-between gap-4"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500 dark:text-stone-400">
-                      <span className="font-medium text-amber-700 dark:text-amber-300">{ann.category}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className={ann.published ? 'text-emerald-700 dark:text-emerald-400 font-medium' : 'text-amber-700 dark:text-amber-300 font-medium'}>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                      <span className="font-medium text-theme-accent">{ann.category}</span>
+                      <span>·</span>
+                      <span
+                        className={
+                          ann.published
+                            ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                            : 'text-amber-700 dark:text-amber-300 font-medium'
+                        }
+                      >
                         {ann.published ? 'Tayang' : 'Draf'}
                       </span>
-                      <span aria-hidden="true">·</span>
+                      <span>·</span>
                       <span className="font-mono tabular-nums">{formatDateTime(ann.createdAt)}</span>
                     </div>
-                    <h2 className="mt-2 font-display text-lg font-bold text-stone-900 dark:text-stone-100">
+                    <h2 className="mt-2 font-display text-lg font-bold text-slate-900 dark:text-slate-100">
                       {ann.title}
                     </h2>
-                    <p className="mt-2 text-sm text-stone-700 dark:text-stone-300 whitespace-pre-line">{ann.content}</p>
+                    <p className="mt-2 text-sm text-slate-700 dark:text-slate-300 whitespace-pre-line">
+                      {ann.content}
+                    </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() =>
-                        void adminToggleAnnouncementPublish(ann.id, !ann.published)
-                      }
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-200 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg cursor-pointer"
+                      onClick={() => void adminToggleAnnouncementPublish(ann.id, !ann.published)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 dark:text-slate-200 dark:bg-slate-800 dark:border-slate-700 rounded-lg cursor-pointer"
                     >
                       {ann.published ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                       <span>{ann.published ? 'Draf' : 'Tayangkan'}</span>
@@ -1453,7 +2367,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                     <button
                       type="button"
                       onClick={() => setDeleteAnnTarget(ann)}
-                      className="p-2 text-stone-500 hover:text-red-700 hover:bg-red-50 dark:text-stone-400 dark:hover:text-red-400 dark:hover:bg-red-950/60 rounded-lg cursor-pointer"
+                      className="p-2 text-slate-500 hover:text-red-700 hover:bg-red-50 dark:text-slate-400 dark:hover:text-red-400 rounded-lg cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -1465,12 +2379,30 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
         </div>
       )}
 
-      {/* LANDING APPEARANCE TAB */}
+      {/* THEME, SPONSOR, PUBLIC PORTAL & LANDING APPEARANCE TAB (#7, #9, #11, #20) */}
       {activeTab === 'appearance' && (
         <LandingAppearancePanel
           config={landingConfig}
+          sponsorConfig={sponsorConfig}
+          themeConfig={themeConfig}
+          portalSettings={portalSettings}
           loading={loadingOverview}
-          onSaved={setLandingConfig}
+          onSaved={(next) => {
+            setLandingConfig(next);
+            void refreshPublicPortal();
+          }}
+          onSavedSponsor={(next) => {
+            setSponsorConfig(next);
+            void refreshPublicPortal();
+          }}
+          onSavedTheme={(next) => {
+            setThemeConfig(next);
+            void refreshPublicPortal();
+          }}
+          onSavedPortalSettings={(next) => {
+            setPortalSettings(next);
+            void refreshPublicPortal();
+          }}
         />
       )}
 
@@ -1478,27 +2410,31 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
       {activeTab === 'audit' && (
         <div className="space-y-5">
           <div>
-            <h1 className="font-display text-2xl font-bold text-stone-900 dark:text-stone-100">Log Aktivitas Sistem</h1>
-            <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">
-              Catatan permanen seluruh undian, penetapan pemenang, ACC pengguna, reset sandi, dan perubahan jalur.
+            <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
+              Log Aktivitas Sistem
+            </h1>
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+              Catatan permanen seluruh undian, penetapan pemenang, ACC pengguna, tema, dan perubahan jalur.
             </p>
           </div>
 
-          <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden">
-            {loadingAudit ? (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            {loadingOverview ? (
               <div className="p-6 space-y-3">
-                <div className="h-10 bg-stone-200/70 dark:bg-[#1D1515] rounded animate-pulse" />
+                <div className="h-10 bg-slate-200/70 dark:bg-slate-800 rounded animate-pulse" />
               </div>
             ) : auditLogs.length === 0 ? (
               <div className="p-10 text-center">
-                <History className="w-8 h-8 text-amber-500/70 dark:text-amber-400/60 mx-auto mb-3" />
-                <p className="text-sm font-medium text-stone-800 dark:text-stone-200">Belum ada catatan audit</p>
+                <History className="w-8 h-8 text-amber-500/70 mx-auto mb-3" />
+                <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                  Belum ada catatan audit
+                </p>
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-stone-200 dark:border-[#2A1D1D] bg-[#FAF7F4] dark:bg-[#0E0B0B] text-xs font-medium text-stone-600 dark:text-stone-400">
+                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs font-medium text-slate-600 dark:text-slate-400">
                       <th className="py-3 px-5 whitespace-nowrap">Waktu</th>
                       <th className="py-3 px-4 whitespace-nowrap">Admin</th>
                       <th className="py-3 px-4 whitespace-nowrap">Aksi</th>
@@ -1506,22 +2442,24 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                       <th className="py-3 px-5">Rincian</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-stone-200 dark:divide-[#221818] text-sm">
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
                     {auditLogs.map((log) => (
-                      <tr key={log.id} className="hover:bg-[#FAF7F4] dark:hover:bg-[#1B1313]">
-                        <td className="py-3 px-5 text-xs font-mono text-stone-600 dark:text-stone-400 tabular-nums whitespace-nowrap">
+                      <tr key={log.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                        <td className="py-3 px-5 text-xs font-mono text-slate-600 dark:text-slate-400 tabular-nums whitespace-nowrap">
                           {formatDateTime(log.createdAt)}
                         </td>
-                        <td className="py-3 px-4 text-xs font-medium text-stone-900 dark:text-stone-100 whitespace-nowrap">
+                        <td className="py-3 px-4 text-xs font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
                           {log.actorName}
                         </td>
-                        <td className="py-3 px-4 text-xs font-medium text-red-700 dark:text-amber-300 whitespace-nowrap">
+                        <td className="py-3 px-4 text-xs font-medium text-theme-primary whitespace-nowrap">
                           {log.action}
                         </td>
-                        <td className="py-3 px-4 text-xs text-stone-700 dark:text-stone-300 whitespace-nowrap">
+                        <td className="py-3 px-4 text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">
                           {log.targetLabel}
                         </td>
-                        <td className="py-3 px-5 text-xs text-stone-600 dark:text-stone-400">{log.details}</td>
+                        <td className="py-3 px-5 text-xs text-slate-600 dark:text-slate-400">
+                          {log.details}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -1534,33 +2472,33 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
 
       {/* EVENT CREATE/EDIT MODAL */}
       {eventModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-xs">
-          <div className="w-full max-w-lg bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden max-h-[90vh] flex flex-col shadow-2xl">
-            <div className="h-0.5 bg-gradient-to-r from-red-700 via-amber-400 to-red-700 shrink-0" />
-            <div className="px-6 py-4 border-b border-stone-200 dark:border-[#2A1D1D] flex items-center justify-between shrink-0">
-              <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden max-h-[90vh] flex flex-col shadow-2xl">
+            <div className="h-1 bg-theme-stripe shrink-0" />
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
                 {editingEvent ? 'Ubah Info & Foto Iven' : 'Buat Iven Pacu Baru'}
               </h2>
               <button
                 type="button"
                 onClick={() => setEventModalOpen(false)}
-                className="p-1 text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 rounded cursor-pointer"
+                className="p-1 text-slate-500 hover:text-slate-900 dark:text-slate-400 rounded cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
             <form onSubmit={handleSaveEvent} className="p-6 space-y-4 overflow-y-auto">
               <ImagePickerField
-                label="Foto Sampul Iven (Opsional)"
+                label="Foto Sampul / Banner Iven (Opsional)"
                 value={evFotoUrl}
                 onChange={setEvFotoUrl}
                 fallbackPreview={DEFAULT_EVENT_IMAGE}
                 aspectClass="aspect-[16/9]"
-                helperText="Ditampilkan pada kartu daftar iven dan banner atas bagan undian."
+                helperText="Ditampilkan pada banner atas iven dan kartu prestasi juara jalur."
               />
 
               <div>
-                <label htmlFor="evName" className="block text-sm font-medium text-stone-700 dark:text-stone-300 mb-1">
+                <label htmlFor="evName" className="block text-sm font-medium mb-1">
                   Nama Iven
                 </label>
                 <input
@@ -1571,12 +2509,12 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                   value={evName}
                   onChange={(e) => setEvName(e.target.value)}
                   placeholder="Contoh: Pacu Jalur Tepian Narosa 2026"
-                  className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400 placeholder:text-stone-500"
+                  className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-theme-accent"
                 />
               </div>
 
               <div>
-                <label htmlFor="evLokasi" className="block text-sm font-medium text-stone-700 dark:text-stone-300 mb-1">
+                <label htmlFor="evLokasi" className="block text-sm font-medium mb-1">
                   Lokasi Tepian
                 </label>
                 <input
@@ -1587,13 +2525,13 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                   value={evLokasi}
                   onChange={(e) => setEvLokasi(e.target.value)}
                   placeholder="Contoh: Tepian Narosa, Teluk Kuantan"
-                  className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400 placeholder:text-stone-500"
+                  className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-theme-accent"
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label htmlFor="evDate" className="block text-sm font-medium text-stone-700 dark:text-stone-300 mb-1">
+                  <label htmlFor="evDate" className="block text-sm font-medium mb-1">
                     Dari Tanggal
                   </label>
                   <input
@@ -1608,11 +2546,11 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                         setEvEndDate(nextStart);
                       }
                     }}
-                    className="w-full px-3 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
+                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
                 <div>
-                  <label htmlFor="evEndDate" className="block text-sm font-medium text-stone-700 dark:text-stone-300 mb-1">
+                  <label htmlFor="evEndDate" className="block text-sm font-medium mb-1">
                     Sampai Tanggal
                   </label>
                   <input
@@ -1622,11 +2560,11 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                     min={evDate || undefined}
                     value={evEndDate}
                     onChange={(e) => setEvEndDate(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
+                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
                 <div>
-                  <label htmlFor="evPts" className="block text-sm font-medium text-stone-700 dark:text-stone-300 mb-1">
+                  <label htmlFor="evPts" className="block text-sm font-medium mb-1">
                     Poin per Menang
                   </label>
                   <input
@@ -1637,18 +2575,35 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                     required
                     value={evWinPoints}
                     onChange={(e) => setEvWinPoints(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-mono bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
+                    className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
                 <div>
-                  <label htmlFor="evStatus" className="block text-sm font-medium text-stone-700 dark:text-stone-300 mb-1">
+                  <label htmlFor="evEst" className="block text-sm font-medium mb-1">
+                    Perkiraan Jumlah Jalur Ikut
+                  </label>
+                  <input
+                    id="evEst"
+                    type="number"
+                    min={0}
+                    max={200}
+                    value={evEstimatedJalur}
+                    onChange={(e) => setEvEstimatedJalur(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="evStatus" className="block text-sm font-medium mb-1">
                     Status Iven
                   </label>
                   <select
                     id="evStatus"
                     value={evStatus}
                     onChange={(e) => setEvStatus(e.target.value as EventStatus)}
-                    className="w-full px-3 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:border-[#332424] rounded-lg dark:bg-[#0B0909] dark:text-stone-100 focus:outline-none dark:focus:border-amber-400"
+                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                   >
                     {EVENT_STATUS_OPTIONS.map((st) => (
                       <option key={st} value={st}>
@@ -1657,10 +2612,38 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                     ))}
                   </select>
                 </div>
+                <div>
+                  <label htmlFor="evStream" className="block text-sm font-medium mb-1">
+                    URL Live Streaming (Opsional)
+                  </label>
+                  <input
+                    id="evStream"
+                    type="url"
+                    value={evStreamUrl}
+                    onChange={(e) => setEvStreamUrl(e.target.value)}
+                    placeholder="https://youtube.com/watch?v=..."
+                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="evDesc" className="block text-sm font-medium mb-1">
+                  Keterangan Iven (Opsional)
+                </label>
+                <textarea
+                  id="evDesc"
+                  rows={3}
+                  maxLength={SCHEMA_LIMITS.EVENT_DESC_MAX}
+                  value={evDescription}
+                  onChange={(e) => setEvDescription(e.target.value)}
+                  placeholder="Informasi lokasi gelanggang, jadwal pencabutan undian, dan aturan lomba..."
+                  className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
               </div>
 
               {evError && (
-                <p className="text-sm text-red-800 bg-red-50 border border-red-200 dark:text-red-200 dark:bg-red-950/60 dark:border-red-800/70 rounded-lg p-3">
+                <p className="text-sm text-red-800 bg-red-50 border border-red-200 dark:text-red-200 dark:bg-red-950/60 rounded-lg p-3">
                   {evError}
                 </p>
               )}
@@ -1669,14 +2652,14 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                 <button
                   type="button"
                   onClick={() => setEventModalOpen(false)}
-                  className="px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 dark:border-slate-700 rounded-lg cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={evBusy}
-                  className="px-5 py-2 text-sm font-semibold text-white bg-red-700 hover:bg-red-600 disabled:opacity-50 rounded-lg cursor-pointer"
+                  className="px-5 py-2 text-sm font-semibold bg-theme-primary disabled:opacity-50 rounded-lg cursor-pointer"
                 >
                   {evBusy ? 'Menyimpan...' : 'Simpan Iven'}
                 </button>
@@ -1686,20 +2669,190 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
         </div>
       )}
 
+      {/* EVENT CHAMPIONS PODIUM MODAL (#4) */}
+      {championsTargetEvent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden max-h-[90vh] flex flex-col shadow-2xl">
+            <div className="h-1 bg-theme-stripe shrink-0" />
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                  Kelola Juara Podium Iven
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">{championsTargetEvent.namaIven}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChampionsTargetEvent(null)}
+                className="p-1 text-slate-500 rounded cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveChampions} className="p-6 space-y-4 overflow-y-auto">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  Podium otomatis terisi dari pemenang akhir undian, tersinkron ke Profil Jalur &amp; foto iven, dan bebas diubah Admin.
+                </p>
+                <button
+                  type="button"
+                  disabled={championsAutoLoading || championsBusy}
+                  onClick={() => void handlePullAutoChampions()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-400/70 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${championsAutoLoading ? 'animate-spin' : ''}`} />
+                  <span>{championsAutoLoading ? 'Mengambil...' : 'Ambil Pemenang Terakhir'}</span>
+                </button>
+              </div>
+
+              {championsAutoNotice && (
+                <div className="text-xs text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-lg p-2.5">
+                  {championsAutoNotice}
+                </div>
+              )}
+
+              <div className="space-y-3">
+                {championRows.map((row, idx) => (
+                  <div
+                    key={idx}
+                    className="grid grid-cols-12 gap-2 items-center p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                  >
+                    <div className="col-span-3 sm:col-span-2">
+                      <label className="block text-[11px] text-slate-500 mb-0.5">Juara</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={row.rank}
+                        onChange={(e) => {
+                          const next = [...championRows];
+                          next[idx] = { ...row, rank: Number(e.target.value) || 1 };
+                          setChampionRows(next);
+                        }}
+                        className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded"
+                      />
+                    </div>
+                    <div className="col-span-9 sm:col-span-5">
+                      <label className="block text-[11px] text-slate-500 mb-0.5">Nama Jalur</label>
+                      <select
+                        value={row.jalurId}
+                        onChange={(e) => {
+                          const selectedId = e.target.value;
+                          const jObj = jalurMap.get(selectedId);
+                          const next = [...championRows];
+                          next[idx] = {
+                            ...row,
+                            jalurId: selectedId,
+                            jalurName: jObj?.namaJalur || '',
+                          };
+                          setChampionRows(next);
+                        }}
+                        className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded"
+                      >
+                        <option value="">-- Pilih Jalur --</option>
+                        {jalurList.map((j) => (
+                          <option key={j.id} value={j.id}>
+                            {j.namaJalur} ({j.desaAsal})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="col-span-10 sm:col-span-4">
+                      <label className="block text-[11px] text-slate-500 mb-0.5">
+                        Keterangan / Hadiah
+                      </label>
+                      <input
+                        type="text"
+                        value={row.hadiah || ''}
+                        onChange={(e) => {
+                          const next = [...championRows];
+                          next[idx] = { ...row, hadiah: e.target.value };
+                          setChampionRows(next);
+                        }}
+                        placeholder="Piala / Tonggol..."
+                        className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded"
+                      />
+                    </div>
+                    <div className="col-span-2 sm:col-span-1 flex justify-end pt-4">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setChampionRows((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setChampionRows((prev) => [
+                      ...prev,
+                      { rank: prev.length + 1, jalurId: '', jalurName: '', hadiah: '' },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-theme-primary bg-theme-soft border rounded-lg cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Tambah Peringkat Juara</span>
+                </button>
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={championsMarkFinished}
+                    onChange={(e) => setChampionsMarkFinished(e.target.checked)}
+                    className="w-4 h-4 rounded"
+                  />
+                  <span>Tandai iven berstatus Selesai</span>
+                </label>
+              </div>
+
+              {championsError && (
+                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                  {championsError}
+                </p>
+              )}
+
+              <div className="pt-2 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setChampionsTargetEvent(null)}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 dark:border-slate-700 rounded-lg cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={championsBusy}
+                  className="px-5 py-2 text-sm font-semibold bg-theme-primary disabled:opacity-50 rounded-lg cursor-pointer"
+                >
+                  {championsBusy ? 'Menyimpan...' : 'Simpan Juara'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* DELETE EVENT MODAL */}
       {deleteEventTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-6 space-y-4 shadow-2xl">
-            <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">Hapus Iven?</h2>
-            <p className="text-sm text-stone-700 dark:text-stone-300">
-              Iven <span className="font-semibold text-red-700 dark:text-amber-300">&quot;{deleteEventTarget.namaIven}&quot;</span> beserta
-              seluruh putaran dan hasil hilirnya akan dihapus permanen. Poin jalur akan dihitung ulang.
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-2xl">
+            <h2 className="font-display text-base font-bold">Hapus Iven?</h2>
+            <p className="text-sm text-slate-700 dark:text-slate-300">
+              Iven <span className="font-semibold text-theme-primary">&quot;{deleteEventTarget.namaIven}&quot;</span> beserta seluruh putaran dan hilirnya akan dihapus permanen.
             </p>
             <div className="flex items-center justify-end gap-3">
               <button
                 type="button"
                 onClick={() => setDeleteEventTarget(null)}
-                className="px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg cursor-pointer"
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 rounded-lg cursor-pointer"
               >
                 Batal
               </button>
@@ -1718,17 +2871,17 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
 
       {/* JALUR CREATE/EDIT MODAL */}
       {jalurModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-xs">
-          <div className="w-full max-w-lg bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden max-h-[90vh] flex flex-col shadow-2xl">
-            <div className="h-0.5 bg-gradient-to-r from-red-700 via-amber-400 to-red-700 shrink-0" />
-            <div className="px-6 py-4 border-b border-stone-200 dark:border-[#2A1D1D] flex items-center justify-between shrink-0">
-              <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden max-h-[90vh] flex flex-col shadow-2xl">
+            <div className="h-1 bg-theme-stripe shrink-0" />
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
+              <h2 className="font-display text-base font-bold">
                 {editingJalur ? 'Edit Profil & Foto Jalur' : 'Tambah Jalur Baru'}
               </h2>
               <button
                 type="button"
                 onClick={() => setJalurModalOpen(false)}
-                className="p-1 text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 rounded cursor-pointer"
+                className="p-1 text-slate-500 rounded cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1740,11 +2893,9 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                 onChange={setJFotoUrl}
                 fallbackPreview={DEFAULT_JALUR_IMAGE}
                 aspectClass="aspect-[4/3]"
-                helperText="Foto utama yang tampil di profil jalur, kartu unggulan, dan bagan hilir."
               />
-
               <div>
-                <label htmlFor="jNama" className="block text-sm font-medium text-stone-700 dark:text-stone-300 mb-1">
+                <label htmlFor="jNama" className="block text-sm font-medium mb-1">
                   Nama Jalur
                 </label>
                 <input
@@ -1754,14 +2905,12 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                   maxLength={SCHEMA_LIMITS.JALUR_NAME_MAX}
                   value={jNama}
                   onChange={(e) => setJNama(e.target.value)}
-                  placeholder="Contoh: Siposan Rimbo"
-                  className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400 placeholder:text-stone-500"
+                  className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
               </div>
-
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label htmlFor="jDesa" className="block text-sm font-medium text-stone-700 dark:text-stone-300 mb-1">
+                  <label htmlFor="jDesa" className="block text-sm font-medium mb-1">
                     Desa Asal
                   </label>
                   <input
@@ -1771,12 +2920,11 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                     maxLength={SCHEMA_LIMITS.DESA_MAX}
                     value={jDesa}
                     onChange={(e) => setJDesa(e.target.value)}
-                    placeholder="Contoh: Pauh Angit"
-                    className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400 placeholder:text-stone-500"
+                    className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
                 <div>
-                  <label htmlFor="jKec" className="block text-sm font-medium text-stone-700 dark:text-stone-300 mb-1">
+                  <label htmlFor="jKec" className="block text-sm font-medium mb-1">
                     Kecamatan Asal
                   </label>
                   <input
@@ -1786,14 +2934,12 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                     maxLength={SCHEMA_LIMITS.KECAMATAN_MAX}
                     value={jKec}
                     onChange={(e) => setJKec(e.target.value)}
-                    placeholder="Contoh: Pangean"
-                    className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400 placeholder:text-stone-500"
+                    className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
               </div>
-
               <div>
-                <label htmlFor="jKab" className="block text-sm font-medium text-stone-700 dark:text-stone-300 mb-1">
+                <label htmlFor="jKab" className="block text-sm font-medium mb-1">
                   Kabupaten Asal
                 </label>
                 <input
@@ -1803,13 +2949,11 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                   maxLength={SCHEMA_LIMITS.KABUPATEN_MAX}
                   value={jKab}
                   onChange={(e) => setJKab(e.target.value)}
-                  placeholder="Contoh: Kuantan Singingi"
-                  className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400 placeholder:text-stone-500"
+                  className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
               </div>
-
               <div>
-                <label htmlFor="jAlamatSingkat" className="block text-sm font-medium text-stone-700 dark:text-stone-300 mb-1">
+                <label htmlFor="jAlamatSingkat" className="block text-sm font-medium mb-1">
                   Alamat Singkatan (Ekspor PDF)
                 </label>
                 <input
@@ -1819,33 +2963,179 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                   value={jAlamatSingkat}
                   onChange={(e) => setJAlamatSingkat(e.target.value)}
                   placeholder="Contoh: Pauh Angit, Pangean"
-                  className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400 placeholder:text-stone-500"
+                  className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
-                <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
-                  Singkatan alamat yang ditampilkan pada kolom alamat saat ekspor PDF undian. Jika dikosongkan, otomatis memakai Desa &amp; Kecamatan.
-                </p>
               </div>
-
               {jError && (
-                <p className="text-sm text-red-800 bg-red-50 border border-red-200 dark:text-red-200 dark:bg-red-950/60 dark:border-red-800/70 rounded-lg p-3">
+                <p className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg p-3">
                   {jError}
                 </p>
               )}
-
               <div className="pt-2 flex items-center justify-end gap-3">
                 <button
                   type="button"
                   onClick={() => setJalurModalOpen(false)}
-                  className="px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 rounded-lg cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={jBusy}
-                  className="px-5 py-2 text-sm font-semibold text-white bg-red-700 hover:bg-red-600 disabled:opacity-50 rounded-lg cursor-pointer"
+                  className="px-5 py-2 text-sm font-semibold bg-theme-primary disabled:opacity-50 rounded-lg cursor-pointer"
                 >
                   {jBusy ? 'Menyimpan...' : 'Simpan Jalur'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* TUKANG / PERSONEL JALUR MODAL (#3) */}
+      {tukangTargetJalur && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden max-h-[90vh] flex flex-col shadow-2xl">
+            <div className="h-1 bg-theme-stripe shrink-0" />
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h2 className="font-display text-base font-bold truncate">
+                  {portalSettings.tukangSectionTitle || 'Daftar Nama Tukang'}
+                </h2>
+                <p className="text-xs text-slate-500 truncate">{tukangTargetJalur.namaJalur}</p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTukangTargetJalur(null);
+                    setActiveTab('appearance');
+                  }}
+                  className="px-2.5 py-1 text-[11px] font-semibold rounded-md bg-theme-soft text-theme-primary border cursor-pointer"
+                >
+                  Ubah Judul &amp; Kategori
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTukangTargetJalur(null)}
+                  className="p-1 text-slate-500 rounded cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+            <form onSubmit={handleSaveTukang} className="p-6 space-y-4 overflow-y-auto">
+              {/* Quick Add Global Category */}
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+                <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  Tambah Kategori Peran Baru (otomatis tersedia untuk semua jalur):
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={quickNewCategory}
+                    onChange={(e) => setQuickNewCategory(e.target.value)}
+                    placeholder="Contoh: Togak Luan, Tukang Onjai..."
+                    className="flex-1 px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    disabled={quickCatBusy || !quickNewCategory.trim()}
+                    onClick={() => void handleQuickAddTukangCategory()}
+                    className="px-3 py-1.5 text-xs font-bold rounded-lg bg-amber-500 text-slate-950 disabled:opacity-40 cursor-pointer shrink-0"
+                  >
+                    {quickCatBusy ? '...' : '+ Tambah'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                {tukangRows.map((row, idx) => {
+                  const hasCustomValue =
+                    row.peran.trim().length > 0 &&
+                    !activeTukangCategories.some(
+                      (c) => c.toLowerCase() === row.peran.trim().toLowerCase()
+                    );
+                  return (
+                    <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                      <input
+                        type="text"
+                        value={row.nama}
+                        onChange={(e) => {
+                          const next = [...tukangRows];
+                          next[idx] = { ...row, nama: e.target.value };
+                          setTukangRows(next);
+                        }}
+                        placeholder={`Nama lengkap ${portalSettings.tukangUnitLabel || 'tukang'}...`}
+                        className="col-span-6 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                      <select
+                        value={row.peran}
+                        onChange={(e) => {
+                          const next = [...tukangRows];
+                          next[idx] = { ...row, peran: e.target.value };
+                          setTukangRows(next);
+                        }}
+                        className="col-span-5 px-2.5 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      >
+                        {hasCustomValue && <option value={row.peran}>{row.peran}</option>}
+                        {activeTukangCategories.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTukangRows((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="col-span-1 p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setTukangRows((prev) => [
+                    ...prev,
+                    { nama: '', peran: activeTukangCategories[0] || 'Togak Luan' },
+                  ])
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-theme-primary bg-theme-soft border rounded-lg cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Tambah {portalSettings.tukangUnitLabel || 'Tukang'}</span>
+              </button>
+
+              {tukangError && (
+                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                  {tukangError}
+                </p>
+              )}
+
+              <div className="pt-2 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setTukangTargetJalur(null)}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 rounded-lg cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={tukangBusy}
+                  className="px-5 py-2 text-sm font-semibold bg-theme-primary disabled:opacity-50 rounded-lg cursor-pointer"
+                >
+                  {tukangBusy
+                    ? 'Menyimpan...'
+                    : `Simpan ${portalSettings.tukangSectionTitle || 'Daftar Nama Tukang'}`}
                 </button>
               </div>
             </form>
@@ -1857,25 +3147,26 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
       {aiImportOpen && (
         <AiJalurImportModal
           existingNames={existingJalurNames}
-          onImported={() => {}}
+          onImported={() => {
+            void refreshPublicPortal();
+          }}
           onClose={() => setAiImportOpen(false)}
         />
       )}
 
       {/* DELETE JALUR MODAL */}
       {deleteJalurTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-6 space-y-4 shadow-2xl">
-            <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">Hapus Jalur?</h2>
-            <p className="text-sm text-stone-700 dark:text-stone-300">
-              Data jalur <span className="font-semibold text-red-700 dark:text-amber-300">&quot;{deleteJalurTarget.namaJalur}&quot;</span> akan
-              dihapus dari daftar master.
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-2xl">
+            <h2 className="font-display text-base font-bold">Hapus Jalur?</h2>
+            <p className="text-sm text-slate-700 dark:text-slate-300">
+              Data jalur <span className="font-semibold text-theme-primary">&quot;{deleteJalurTarget.namaJalur}&quot;</span> akan dihapus dari daftar master.
             </p>
             <div className="flex items-center justify-end gap-3">
               <button
                 type="button"
                 onClick={() => setDeleteJalurTarget(null)}
-                className="px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg cursor-pointer"
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 rounded-lg cursor-pointer"
               >
                 Batal
               </button>
@@ -1892,82 +3183,108 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
         </div>
       )}
 
-      {/* RESET USER PASSWORD MODAL */}
-      {resetPassTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden shadow-2xl">
-            <div className="h-0.5 bg-gradient-to-r from-red-700 via-amber-400 to-red-700" />
-            <div className="px-6 py-4 border-b border-stone-200 dark:border-[#2A1D1D] flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <KeyRound className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">
-                  Reset Kata Sandi Pengguna
-                </h2>
-              </div>
+      {/* EDIT USER PHOTO MODAL (#1) */}
+      {photoEditTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-base font-bold">Foto Profil Pengguna</h2>
               <button
                 type="button"
-                onClick={() => setResetPassTarget(null)}
-                className="p-1 text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 rounded cursor-pointer"
+                onClick={() => setPhotoEditTarget(null)}
+                className="p-1 text-slate-500 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleConfirmResetPassword} className="p-6 space-y-4">
-              <div className="p-3 bg-[#FAF7F4] dark:bg-[#0E0B0B] border border-stone-200 dark:border-[#2A1D1D] rounded-lg">
-                <p className="text-sm font-semibold text-stone-900 dark:text-stone-100">{resetPassTarget.displayName}</p>
-                <p className="text-xs text-stone-600 dark:text-stone-400">{resetPassTarget.email}</p>
-              </div>
-
-              <p className="text-xs text-stone-600 dark:text-stone-400 leading-relaxed">
-                Sistem akan mengirimkan tautan pengaturan ulang kata sandi langsung ke alamat email pengguna di atas. Pengguna dapat membuka email tersebut untuk membuat kata sandi baru.
-              </p>
-
-              {resetPassError && (
-                <p className="text-xs text-red-800 bg-red-50 border border-red-200 dark:text-red-200 dark:bg-red-950/60 dark:border-red-800/70 rounded-lg p-3">
-                  {resetPassError}
-                </p>
-              )}
-
-              <div className="flex items-center justify-end gap-3 pt-2">
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Atur foto profil untuk <strong>{photoEditTarget.displayName}</strong>. Secara bawaan akun baru kosong hingga ditambahkan admin.
+            </p>
+            <ImagePickerField
+              label="Foto Profil (Opsional)"
+              value={photoEditUrl}
+              onChange={setPhotoEditUrl}
+              aspectClass="aspect-square max-w-[180px]"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <button
+                type="button"
+                disabled={userActionBusy}
+                onClick={() => void handleSaveUserPhoto('')}
+                className="px-3 py-2 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 dark:text-red-300 dark:bg-red-950/60 rounded-lg cursor-pointer"
+              >
+                Kosongkan Foto
+              </button>
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setResetPassTarget(null)}
-                  className="px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg cursor-pointer"
+                  onClick={() => setPhotoEditTarget(null)}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 rounded-lg cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
-                  type="submit"
+                  type="button"
                   disabled={userActionBusy}
-                  className="px-4 py-2 text-sm font-semibold text-neutral-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 rounded-lg cursor-pointer"
+                  onClick={() => void handleSaveUserPhoto(photoEditUrl)}
+                  className="px-4 py-2 text-xs font-semibold bg-theme-primary rounded-lg cursor-pointer"
                 >
-                  {userActionBusy ? 'Mengirim...' : 'Kirim Tautan Reset Sandi'}
+                  {userActionBusy ? 'Menyimpan...' : 'Simpan Foto'}
                 </button>
               </div>
-            </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE USER MODAL (#10) */}
+      {deleteUserTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-2xl">
+            <h2 className="font-display text-base font-bold text-red-700 dark:text-red-400">
+              Hapus Akun Pengguna?
+            </h2>
+            <p className="text-sm text-slate-700 dark:text-slate-300">
+              Akun <span className="font-semibold">{deleteUserTarget.displayName}</span> ({deleteUserTarget.email}) beserta data prediksi dan saran terkait akan dihapus permanen.
+            </p>
+            <div className="flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setDeleteUserTarget(null)}
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 rounded-lg cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={userActionBusy}
+                onClick={() => void handleDeleteUser()}
+                className="px-4 py-2 text-sm font-semibold text-white bg-red-700 hover:bg-red-600 disabled:opacity-50 rounded-lg cursor-pointer"
+              >
+                {userActionBusy ? 'Menghapus...' : 'Ya, Hapus Akun'}
+              </button>
+            </div>
           </div>
         </div>
       )}
 
       {/* CONFIRM ROLE CHANGE MODAL */}
       {confirmRoleTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-6 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-2xl">
             <div className="flex items-start gap-3">
-              <ShieldAlert className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <ShieldAlert className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
               <div>
-                <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">
+                <h2 className="font-display text-base font-bold">
                   {confirmRoleTarget.role === 'admin'
                     ? 'Cabut Hak Akses Admin?'
                     : 'Promosikan Menjadi Admin?'}
                 </h2>
-                <p className="mt-1 text-sm text-stone-700 dark:text-stone-300">
-                  Akun <span className="font-medium text-red-700 dark:text-amber-300">{confirmRoleTarget.email}</span> akan
-                  diubah perannya menjadi{' '}
-                  <span className="font-semibold text-stone-900 dark:text-stone-100">
+                <p className="mt-1 text-sm text-slate-700 dark:text-slate-300">
+                  Akun <span className="font-medium text-theme-primary">{confirmRoleTarget.email}</span> akan diubah perannya menjadi{' '}
+                  <span className="font-semibold">
                     {confirmRoleTarget.role === 'admin' ? 'Pengguna' : 'Administrator'}
-                  </span>
-                  .
+                  </span>.
                 </p>
               </div>
             </div>
@@ -1975,7 +3292,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
               <button
                 type="button"
                 onClick={() => setConfirmRoleTarget(null)}
-                className="px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg cursor-pointer"
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 rounded-lg cursor-pointer"
               >
                 Batal
               </button>
@@ -1983,7 +3300,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                 type="button"
                 disabled={userActionBusy}
                 onClick={() => void handleConfirmRoleChange()}
-                className="px-4 py-2 text-sm font-semibold text-white bg-red-700 hover:bg-red-600 disabled:opacity-50 rounded-lg cursor-pointer"
+                className="px-4 py-2 text-sm font-semibold bg-theme-primary disabled:opacity-50 rounded-lg cursor-pointer"
               >
                 {userActionBusy ? 'Memproses...' : 'Konfirmasi'}
               </button>
@@ -1994,14 +3311,14 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
 
       {/* CONFIRM STATUS CHANGE MODAL */}
       {confirmStatusTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-6 space-y-4 shadow-2xl">
-            <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-2xl">
+            <h2 className="font-display text-base font-bold">
               {confirmStatusTarget.status === 'active'
                 ? 'Tangguhkan Akun?'
                 : 'Aktifkan Kembali Akun?'}
             </h2>
-            <p className="text-sm text-stone-700 dark:text-stone-300">
+            <p className="text-sm text-slate-700 dark:text-slate-300">
               {confirmStatusTarget.status === 'active'
                 ? `Akun ${confirmStatusTarget.email} akan ditangguhkan.`
                 : `Akun ${confirmStatusTarget.email} akan diaktifkan kembali.`}
@@ -2010,7 +3327,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
               <button
                 type="button"
                 onClick={() => setConfirmStatusTarget(null)}
-                className="px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg cursor-pointer"
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 rounded-lg cursor-pointer"
               >
                 Batal
               </button>
@@ -2033,12 +3350,10 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
 
       {/* EDIT DEPARTMENT MODAL */}
       {deptEditTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-6 space-y-4 shadow-2xl">
-            <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">
-              Atur Asal / Unit Pengguna
-            </h2>
-            <p className="text-xs font-medium text-red-700 dark:text-amber-300">{deptEditTarget.displayName}</p>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-2xl">
+            <h2 className="font-display text-base font-bold">Atur Asal / Unit Pengguna</h2>
+            <p className="text-xs font-medium text-theme-primary">{deptEditTarget.displayName}</p>
             <form onSubmit={handleSaveDepartment} className="space-y-4">
               <input
                 type="text"
@@ -2046,20 +3361,20 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                 value={deptValue}
                 onChange={(e) => setDeptValue(e.target.value)}
                 placeholder="Kecamatan / desa / instansi..."
-                className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400 placeholder:text-stone-500"
+                className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
               />
               <div className="flex items-center justify-end gap-3">
                 <button
                   type="button"
                   onClick={() => setDeptEditTarget(null)}
-                  className="px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 rounded-lg cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={userActionBusy}
-                  className="px-4 py-2 text-sm font-semibold text-white bg-red-700 hover:bg-red-600 disabled:opacity-50 rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-sm font-semibold bg-theme-primary disabled:opacity-50 rounded-lg cursor-pointer"
                 >
                   {userActionBusy ? 'Menyimpan...' : 'Simpan'}
                 </button>
@@ -2069,26 +3384,192 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
         </div>
       )}
 
-      {/* CREATE ANNOUNCEMENT MODAL */}
-      {annModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-xs">
-          <div className="w-full max-w-lg bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden shadow-2xl">
-            <div className="h-0.5 bg-gradient-to-r from-red-700 via-amber-400 to-red-700" />
-            <div className="px-6 py-4 border-b border-stone-200 dark:border-[#2A1D1D] flex items-center justify-between">
-              <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">
-                Terbitkan Pengumuman Baru
+      {/* DELETE SUGGESTION MODAL */}
+      {deleteSuggestionTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-2xl">
+            <h2 className="font-display text-base font-bold">Hapus Saran?</h2>
+            <p className="text-sm text-slate-700 dark:text-slate-300">
+              Saran &quot;{deleteSuggestionTarget.subject}&quot; akan dihapus permanen.
+            </p>
+            <div className="flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setDeleteSuggestionTarget(null)}
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 rounded-lg cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={inboxBusyId === deleteSuggestionTarget.id}
+                onClick={() => void handleDeleteSuggestion()}
+                className="px-4 py-2 text-sm font-semibold text-white bg-red-700 hover:bg-red-600 rounded-lg cursor-pointer"
+              >
+                Hapus
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ARTICLE CREATE/EDIT MODAL */}
+      {articleModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden max-h-[90vh] flex flex-col shadow-2xl">
+            <div className="h-1 bg-theme-stripe shrink-0" />
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
+              <h2 className="font-display text-base font-bold">
+                {editingArticle ? 'Edit Artikel Media' : 'Tulis Artikel Media'}
               </h2>
               <button
                 type="button"
+                onClick={() => setArticleModalOpen(false)}
+                className="p-1 text-slate-500 rounded cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveArticle} className="p-6 space-y-4 overflow-y-auto">
+              <ImagePickerField
+                label="Gambar Sampul Artikel"
+                value={artImageUrl}
+                onChange={setArtImageUrl}
+                fallbackPreview={DEFAULT_EVENT_IMAGE}
+                aspectClass="aspect-[16/9]"
+              />
+              <div>
+                <label className="block text-sm font-medium mb-1">Judul Artikel</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={SCHEMA_LIMITS.ARTICLE_TITLE_MAX}
+                  value={artTitle}
+                  onChange={(e) => setArtTitle(e.target.value)}
+                  className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-medium mb-1">Kategori</label>
+                  <select
+                    value={artCategory}
+                    onChange={(e) => setArtCategory(e.target.value as ArticleCategory)}
+                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  >
+                    {ARTICLE_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-end pb-2">
+                  <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={artPublished}
+                      onChange={(e) => setArtPublished(e.target.checked)}
+                      className="w-4 h-4 rounded"
+                    />
+                    <span>Langsung tayangkan</span>
+                  </label>
+                </div>
+              </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">Ringkasan Singkat</label>
+                <input
+                  type="text"
+                  maxLength={SCHEMA_LIMITS.ARTICLE_SUMMARY_MAX}
+                  value={artSummary}
+                  onChange={(e) => setArtSummary(e.target.value)}
+                  className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">Isi Artikel</label>
+                <textarea
+                  rows={6}
+                  required
+                  maxLength={SCHEMA_LIMITS.ARTICLE_CONTENT_MAX}
+                  value={artContent}
+                  onChange={(e) => setArtContent(e.target.value)}
+                  className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+              {artError && (
+                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-3">
+                  {artError}
+                </p>
+              )}
+              <div className="pt-2 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setArticleModalOpen(false)}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 rounded-lg cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={artBusy}
+                  className="px-5 py-2 text-sm font-semibold bg-theme-primary disabled:opacity-50 rounded-lg cursor-pointer"
+                >
+                  {artBusy ? 'Menyimpan...' : 'Simpan Artikel'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE ARTICLE MODAL */}
+      {deleteArticleTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-2xl">
+            <h2 className="font-display text-base font-bold">Hapus Artikel?</h2>
+            <p className="text-sm text-slate-700 dark:text-slate-300">
+              Artikel &quot;{deleteArticleTarget.title}&quot; akan dihapus permanen.
+            </p>
+            <div className="flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setDeleteArticleTarget(null)}
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 rounded-lg cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={artBusy}
+                onClick={() => void handleDeleteArticle()}
+                className="px-4 py-2 text-sm font-semibold text-white bg-red-700 hover:bg-red-600 rounded-lg cursor-pointer"
+              >
+                Hapus
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CREATE ANNOUNCEMENT MODAL */}
+      {annModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-2xl">
+            <div className="h-1 bg-theme-stripe" />
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h2 className="font-display text-base font-bold">Terbitkan Pengumuman Baru</h2>
+              <button
+                type="button"
                 onClick={() => setAnnModalOpen(false)}
-                className="p-1 text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 rounded cursor-pointer"
+                className="p-1 text-slate-500 rounded cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
             <form onSubmit={handleCreateAnnouncement} className="p-6 space-y-4">
               <div>
-                <label htmlFor="annTitle" className="block text-sm font-medium text-stone-700 dark:text-stone-300 mb-1">
+                <label htmlFor="annTitle" className="block text-sm font-medium mb-1">
                   Judul Pengumuman
                 </label>
                 <input
@@ -2098,20 +3579,20 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                   maxLength={SCHEMA_LIMITS.ANNOUNCEMENT_TITLE_MAX}
                   value={annTitle}
                   onChange={(e) => setAnnTitle(e.target.value)}
-                  className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
+                  className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label htmlFor="annCategory" className="block text-sm font-medium text-stone-700 dark:text-stone-300 mb-1">
+                  <label htmlFor="annCategory" className="block text-sm font-medium mb-1">
                     Kategori
                   </label>
                   <select
                     id="annCategory"
                     value={annCategory}
                     onChange={(e) => setAnnCategory(e.target.value as AnnouncementCategory)}
-                    className="w-full px-3 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:border-[#332424] rounded-lg dark:bg-[#0B0909] dark:text-stone-100 focus:outline-none dark:focus:border-amber-400"
+                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                   >
                     {ANNOUNCEMENT_CATEGORIES.map((c) => (
                       <option key={c} value={c}>
@@ -2121,12 +3602,12 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                   </select>
                 </div>
                 <div className="flex items-end pb-2">
-                  <label className="inline-flex items-center gap-2 text-sm text-stone-700 dark:text-stone-300 cursor-pointer">
+                  <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
                     <input
                       type="checkbox"
                       checked={annPublished}
                       onChange={(e) => setAnnPublished(e.target.checked)}
-                      className="w-4 h-4 rounded border-stone-300 dark:border-[#332424] bg-[#FAF7F4] dark:bg-[#0B0909] accent-red-700 dark:accent-amber-400"
+                      className="w-4 h-4 rounded"
                     />
                     <span>Langsung tayangkan</span>
                   </label>
@@ -2141,12 +3622,12 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                   value={annContent}
                   onChange={(e) => setAnnContent(e.target.value)}
                   placeholder="Isi pengumuman..."
-                  className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400 placeholder:text-stone-500"
+                  className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
               </div>
 
               {annError && (
-                <p className="text-sm text-red-800 bg-red-50 border border-red-200 dark:text-red-200 dark:bg-red-950/60 dark:border-red-800/70 rounded-lg p-3">
+                <p className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg p-3">
                   {annError}
                 </p>
               )}
@@ -2155,14 +3636,14 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                 <button
                   type="button"
                   onClick={() => setAnnModalOpen(false)}
-                  className="px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 rounded-lg cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={annBusy}
-                  className="px-5 py-2 text-sm font-semibold text-white bg-red-700 hover:bg-red-600 disabled:opacity-50 rounded-lg cursor-pointer"
+                  className="px-5 py-2 text-sm font-semibold bg-theme-primary disabled:opacity-50 rounded-lg cursor-pointer"
                 >
                   {annBusy ? 'Menyimpan...' : 'Simpan Pengumuman'}
                 </button>
@@ -2174,18 +3655,17 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
 
       {/* DELETE ANNOUNCEMENT MODAL */}
       {deleteAnnTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-6 space-y-4 shadow-2xl">
-            <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">Hapus Pengumuman?</h2>
-            <p className="text-sm text-stone-700 dark:text-stone-300">
-              Pengumuman <span className="font-semibold text-red-700 dark:text-amber-300">&quot;{deleteAnnTarget.title}&quot;</span> akan
-              dihapus permanen.
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-2xl">
+            <h2 className="font-display text-base font-bold">Hapus Pengumuman?</h2>
+            <p className="text-sm text-slate-700 dark:text-slate-300">
+              Pengumuman <span className="font-semibold text-theme-primary">&quot;{deleteAnnTarget.title}&quot;</span> akan dihapus permanen.
             </p>
             <div className="flex items-center justify-end gap-3">
               <button
                 type="button"
                 onClick={() => setDeleteAnnTarget(null)}
-                className="px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg cursor-pointer"
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 rounded-lg cursor-pointer"
               >
                 Batal
               </button>

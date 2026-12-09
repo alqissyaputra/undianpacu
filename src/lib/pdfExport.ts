@@ -174,7 +174,6 @@ interface PdfLayoutPreset {
 }
 
 const PDF_LAYOUT_PRESETS: PdfLayoutPreset[] = [
-  // 1. Spacious A4 Landscape
   {
     orientation: 'landscape',
     marginX: 12,
@@ -192,7 +191,6 @@ const PDF_LAYOUT_PRESETS: PdfLayoutPreset[] = [
     centerColWidth: 20,
     nameRatio: 0.62,
   },
-  // 2. Medium A4 Landscape
   {
     orientation: 'landscape',
     marginX: 10,
@@ -210,7 +208,6 @@ const PDF_LAYOUT_PRESETS: PdfLayoutPreset[] = [
     centerColWidth: 18,
     nameRatio: 0.62,
   },
-  // 3. Balanced A4 Portrait
   {
     orientation: 'portrait',
     marginX: 9,
@@ -228,7 +225,6 @@ const PDF_LAYOUT_PRESETS: PdfLayoutPreset[] = [
     centerColWidth: 15,
     nameRatio: 0.61,
   },
-  // 4. Compact A4 Portrait
   {
     orientation: 'portrait',
     marginX: 8,
@@ -246,7 +242,6 @@ const PDF_LAYOUT_PRESETS: PdfLayoutPreset[] = [
     centerColWidth: 14,
     nameRatio: 0.61,
   },
-  // 5. Dense A4 Portrait (~45 rows)
   {
     orientation: 'portrait',
     marginX: 7,
@@ -264,7 +259,6 @@ const PDF_LAYOUT_PRESETS: PdfLayoutPreset[] = [
     centerColWidth: 13,
     nameRatio: 0.61,
   },
-  // 6. Ultra-dense A4 Portrait (~60+ rows on 1 page)
   {
     orientation: 'portrait',
     marginX: 6,
@@ -288,36 +282,30 @@ type PdfTableRowMeta =
   | { kind: 'group'; label: string }
   | { kind: 'match'; match: PacuMatch };
 
-function drawWinnerHalfBorder(
-  doc: jsPDF,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  side: 'left-half' | 'right-half',
-  lineWidth: number
-): void {
-  const inset = 0.35;
-  const topY = y + inset;
-  const bottomY = y + height - inset;
-
-  doc.saveGraphicsState();
-  doc.setDrawColor(22, 163, 74);
-  doc.setLineWidth(lineWidth);
-
-  if (side === 'left-half') {
-    const leftX = x + inset;
-    doc.line(leftX, topY, x + width, topY);
-    doc.line(leftX, bottomY, x + width, bottomY);
-    doc.line(leftX, topY, leftX, bottomY);
-  } else {
-    const rightX = x + width - inset;
-    doc.line(x, topY, rightX, topY);
-    doc.line(x, bottomY, rightX, bottomY);
-    doc.line(rightX, topY, rightX, bottomY);
-  }
-
-  doc.restoreGraphicsState();
+function filterAndSortExportMatches(
+  rounds: PacuRound[],
+  matches: PacuMatch[],
+  scope: PdfExportScope,
+  selectedRoundNum: number,
+  selectedDayNum: number
+): PacuMatch[] {
+  const roundMap = new Map(rounds.map((r) => [r.roundNumber, r]));
+  return matches
+    .filter((m) => {
+      if (scope === 'round') return m.roundNumber === selectedRoundNum;
+      if (scope === 'day') {
+        const dayNo = roundMap.get(m.roundNumber)?.dayNumber || 1;
+        return dayNo === selectedDayNum;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const dayA = roundMap.get(a.roundNumber)?.dayNumber || 1;
+      const dayB = roundMap.get(b.roundNumber)?.dayNumber || 1;
+      if (dayA !== dayB) return dayA - dayB;
+      if (a.roundNumber !== b.roundNumber) return a.roundNumber - b.roundNumber;
+      return a.matchOrder - b.matchOrder;
+    });
 }
 
 function buildPdfWithPreset(
@@ -334,11 +322,11 @@ function buildPdfWithPreset(
   const roundMap = new Map(rounds.map((r) => [r.roundNumber, r]));
   const selectedRoundObj = roundMap.get(selectedRoundNum);
 
-  const primaryRgb = hexToRgb(wm.exportPrimaryColor, [153, 27, 27]);
+  const primaryRgb = hexToRgb(wm.exportPrimaryColor, [30, 58, 138]);
   const primaryDarkRgb = darkenRgb(primaryRgb, 0.8);
   const primarySoftRgb = mixWithWhite(primaryRgb, 0.93);
   const primaryBorderRgb = mixWithWhite(primaryRgb, 0.35);
-  const accentRgb = hexToRgb(wm.exportAccentColor, [245, 158, 11]);
+  const accentRgb = hexToRgb(wm.exportAccentColor, [217, 119, 6]);
 
   const doc = new jsPDF({
     orientation: preset.orientation,
@@ -355,13 +343,11 @@ function buildPdfWithPreset(
   const addrColWidth = sideTotalWidth - nameColWidth;
   const centerX = pageWidth / 2;
 
-  // Top primary & accent bar
   doc.setFillColor(...primaryRgb);
   doc.rect(0, 0, pageWidth, 2.8, 'F');
   doc.setFillColor(...accentRgb);
   doc.rect(0, 2.8, pageWidth, 0.9, 'F');
 
-  // Centered Kop Surat
   let cursorY = 8.0;
   const kopHeaderLine = (wm.kopHeaderLine || '').trim();
   const mainTitle = (wm.kopTitle || '').trim() || `DAFTAR ADUAN PACU — ${event.namaIven.toUpperCase()}`;
@@ -399,7 +385,7 @@ function buildPdfWithPreset(
   }
 
   const dateLabel = formatEventDateRange(event.tanggalMulai, event.tanggalSelesai);
-  const metaLine = `Lokasi: ${event.lokasi}   |   Jadwal: ${dateLabel}`;
+  const metaLine = `Lokasi: ${event.lokasi}   |   Jadwal: ${dateLabel}   |   Status: ${event.status}`;
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(preset.metaFontSize);
   doc.setTextColor(82, 82, 91);
@@ -430,7 +416,6 @@ function buildPdfWithPreset(
   doc.text(scopeTitle, centerX, cursorY, { align: 'center' });
   cursorY += 2.2;
 
-  // Classic Kop double divider
   doc.setDrawColor(...primaryRgb);
   doc.setLineWidth(0.65);
   doc.line(marginX, cursorY, pageWidth - marginX, cursorY);
@@ -440,7 +425,6 @@ function buildPdfWithPreset(
 
   const tableStartY = cursorY + 3.2;
 
-  // Build rows with optional round/day group separator rows when multi-round or multi-day
   const showGroupRows = scope !== 'round' && (uniqueRoundNums.length > 1 || scope === 'all');
   const rowMeta: PdfTableRowMeta[] = [];
   const tableBody: RowInput[] = [];
@@ -495,6 +479,10 @@ function buildPdfWithPreset(
     tableBody.push([kiriName, kiriAddr, String(m.matchOrder), kananName, kananAddr]);
   }
 
+  // Requirement #21: Winner cells highlight via bold crisp GREEN TEXT (no green border boxes)
+  const WINNER_GREEN_TEXT: RgbTuple = [21, 128, 61];
+  const WINNER_GREEN_MUTED: RgbTuple = [22, 163, 74];
+
   autoTable(doc, {
     startY: tableStartY,
     margin: { left: marginX, right: marginX, bottom: preset.bottomMargin },
@@ -521,7 +509,7 @@ function buildPdfWithPreset(
       fontSize: preset.nameFontSize,
       cellPadding: preset.cellPadding,
       textColor: [24, 24, 27],
-      lineColor: [200, 196, 192],
+      lineColor: [203, 213, 225],
       lineWidth: 0.22,
       valign: 'middle',
       overflow: 'linebreak',
@@ -574,65 +562,18 @@ function buildPdfWithPreset(
         match.winnerSide === 'kiri' || (match.winnerSide === 'bay' && Boolean(match.jalurKiriId));
       const kananWon = match.winnerSide === 'kanan';
 
-      if ((data.column.index === 0 || data.column.index === 1) && kiriWon) {
-        data.cell.styles.fillColor = [240, 253, 244];
-        data.cell.styles.textColor = [20, 83, 45];
-      } else if ((data.column.index === 3 || data.column.index === 4) && kananWon) {
-        data.cell.styles.fillColor = [240, 253, 244];
-        data.cell.styles.textColor = [20, 83, 45];
-      }
-    },
-    didDrawCell: (data) => {
-      if (data.section !== 'body') return;
-      const meta = rowMeta[data.row.index];
-      if (!meta || meta.kind !== 'match') return;
-      const { match } = meta;
-
-      const kiriWon =
-        match.winnerSide === 'kiri' || (match.winnerSide === 'bay' && Boolean(match.jalurKiriId));
-      const kananWon = match.winnerSide === 'kanan';
-      const winLineWidth = preset.cellPadding < 1.5 ? 0.65 : 0.9;
-
-      if (kiriWon && data.column.index === 0) {
-        drawWinnerHalfBorder(
-          doc,
-          data.cell.x,
-          data.cell.y,
-          data.cell.width,
-          data.cell.height,
-          'left-half',
-          winLineWidth
-        );
-      } else if (kiriWon && data.column.index === 1) {
-        drawWinnerHalfBorder(
-          doc,
-          data.cell.x,
-          data.cell.y,
-          data.cell.width,
-          data.cell.height,
-          'right-half',
-          winLineWidth
-        );
-      } else if (kananWon && data.column.index === 3) {
-        drawWinnerHalfBorder(
-          doc,
-          data.cell.x,
-          data.cell.y,
-          data.cell.width,
-          data.cell.height,
-          'left-half',
-          winLineWidth
-        );
-      } else if (kananWon && data.column.index === 4) {
-        drawWinnerHalfBorder(
-          doc,
-          data.cell.x,
-          data.cell.y,
-          data.cell.width,
-          data.cell.height,
-          'right-half',
-          winLineWidth
-        );
+      if (data.column.index === 0 && kiriWon) {
+        data.cell.styles.textColor = WINNER_GREEN_TEXT;
+        data.cell.styles.fontStyle = 'bold';
+      } else if (data.column.index === 1 && kiriWon) {
+        data.cell.styles.textColor = WINNER_GREEN_MUTED;
+        data.cell.styles.fontStyle = 'bold';
+      } else if (data.column.index === 3 && kananWon) {
+        data.cell.styles.textColor = WINNER_GREEN_TEXT;
+        data.cell.styles.fontStyle = 'bold';
+      } else if (data.column.index === 4 && kananWon) {
+        data.cell.styles.textColor = WINNER_GREEN_MUTED;
+        data.cell.styles.fontStyle = 'bold';
       }
     },
   });
@@ -654,11 +595,11 @@ function buildPdfWithPreset(
     doc.setFontSize(7.2);
     doc.setTextColor(113, 113, 122);
     doc.text(
-      `Undian Pacu · ${event.namaIven} · Dicetak ${printedAt}`,
+      `Undian Pacu · ${event.namaIven} · Pemenang ditandai teks hijau`,
       marginX,
       pageHeight - 4.8
     );
-    doc.text(`Halaman ${page} dari ${totalPages}`, pageWidth - marginX, pageHeight - 4.8, {
+    doc.text(`Dicetak ${printedAt} · Hal ${page}/${totalPages}`, pageWidth - marginX, pageHeight - 4.8, {
       align: 'right',
     });
 
@@ -680,24 +621,13 @@ export function exportAduanPacuPdf({
 }: ExportAduanPacuPdfOptions): void {
   const wm = watermarkConfig || DEFAULT_PDF_WATERMARK_CONFIG;
   const jalurMap = new Map(allJalur.map((j) => [j.id, j]));
-  const roundMap = new Map(rounds.map((r) => [r.roundNumber, r]));
-
-  const filteredMatches = matches
-    .filter((m) => {
-      if (scope === 'round') return m.roundNumber === selectedRoundNum;
-      if (scope === 'day') {
-        const dayNo = roundMap.get(m.roundNumber)?.dayNumber || 1;
-        return dayNo === selectedDayNum;
-      }
-      return true;
-    })
-    .sort((a, b) => {
-      const dayA = roundMap.get(a.roundNumber)?.dayNumber || 1;
-      const dayB = roundMap.get(b.roundNumber)?.dayNumber || 1;
-      if (dayA !== dayB) return dayA - dayB;
-      if (a.roundNumber !== b.roundNumber) return a.roundNumber - b.roundNumber;
-      return a.matchOrder - b.matchOrder;
-    });
+  const filteredMatches = filterAndSortExportMatches(
+    rounds,
+    matches,
+    scope,
+    selectedRoundNum,
+    selectedDayNum
+  );
 
   let chosenDoc: jsPDF | null = null;
   for (const preset of PDF_LAYOUT_PRESETS) {
@@ -739,4 +669,407 @@ export function exportAduanPacuPdf({
       wm
     )
   ).save(filename);
+}
+
+// --- PNG Image Export (Requirement #21) ---
+
+export function exportAduanPacuImage({
+  event,
+  rounds,
+  matches,
+  allJalur,
+  scope,
+  selectedRoundNum,
+  selectedDayNum = 1,
+  watermarkConfig,
+}: ExportAduanPacuPdfOptions): void {
+  if (typeof document === 'undefined') return;
+
+  const wm = watermarkConfig || DEFAULT_PDF_WATERMARK_CONFIG;
+  const jalurMap = new Map(allJalur.map((j) => [j.id, j]));
+  const roundMap = new Map(rounds.map((r) => [r.roundNumber, r]));
+  const filteredMatches = filterAndSortExportMatches(
+    rounds,
+    matches,
+    scope,
+    selectedRoundNum,
+    selectedDayNum
+  );
+
+  const primaryHex = wm.exportPrimaryColor || '#1E3A8A';
+  const accentHex = wm.exportAccentColor || '#D97706';
+
+  const rowHeight = 46;
+  const groupHeight = 34;
+  const headerHeight = 165;
+  const tableHeaderHeight = 58;
+  const footerHeight = 46;
+  const width = 1280;
+  const padX = 40;
+
+  let lastRound = -1;
+  const showGroups = scope !== 'round';
+  const rows: Array<{ type: 'group'; label: string } | { type: 'match'; m: PacuMatch }> = [];
+  for (const m of filteredMatches) {
+    if (showGroups && m.roundNumber !== lastRound) {
+      lastRound = m.roundNumber;
+      const r = roundMap.get(m.roundNumber);
+      rows.push({
+        type: 'group',
+        label: `Hari ke-${r?.dayNumber || 1} · Putaran ke-${m.roundNumber}${r?.roundName ? ` (${r.roundName})` : ''}`,
+      });
+    }
+    rows.push({ type: 'match', m });
+  }
+
+  const bodyHeight =
+    rows.length === 0
+      ? rowHeight
+      : rows.reduce((sum, item) => sum + (item.type === 'group' ? groupHeight : rowHeight), 0);
+  const height = headerHeight + tableHeaderHeight + bodyHeight + footerHeight + 24;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, width, height);
+
+  // Top bars
+  ctx.fillStyle = primaryHex;
+  ctx.fillRect(0, 0, width, 10);
+  ctx.fillStyle = accentHex;
+  ctx.fillRect(0, 10, width, 4);
+
+  // Header
+  ctx.textAlign = 'center';
+  ctx.fillStyle = primaryHex;
+  ctx.font = 'bold 16px sans-serif';
+  ctx.fillText((wm.kopHeaderLine || 'PANITIA PELAKSANA FESTIVAL PACU JALUR').toUpperCase(), width / 2, 46);
+
+  ctx.fillStyle = '#0F172A';
+  ctx.font = 'bold 26px sans-serif';
+  ctx.fillText(
+    (wm.kopTitle || `DAFTAR ADUAN PACU — ${event.namaIven}`).toUpperCase().slice(0, 76),
+    width / 2,
+    80
+  );
+
+  ctx.fillStyle = '#475569';
+  ctx.font = '15px sans-serif';
+  ctx.fillText(
+    `Lokasi: ${event.lokasi}  |  Jadwal: ${formatEventDateRange(event.tanggalMulai, event.tanggalSelesai)}  |  Status: ${event.status}`,
+    width / 2,
+    108
+  );
+
+  const selectedRoundObj = roundMap.get(selectedRoundNum);
+  const scopeLabel =
+    scope === 'round'
+      ? `Hari ke-${selectedRoundObj?.dayNumber || 1} · Putaran ke-${selectedRoundNum} (${selectedRoundObj?.roundName || ''})`
+      : scope === 'day'
+      ? `Hari ke-${selectedDayNum} · ${filteredMatches.length} Hilir`
+      : `Seluruh Hari & Putaran · ${filteredMatches.length} Hilir`;
+  ctx.fillStyle = primaryHex;
+  ctx.font = 'bold 16px sans-serif';
+  ctx.fillText(scopeLabel, width / 2, 134);
+
+  ctx.strokeStyle = primaryHex;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(padX, 150);
+  ctx.lineTo(width - padX, 150);
+  ctx.stroke();
+
+  const tableWidth = width - padX * 2;
+  const centerW = 84;
+  const sideW = (tableWidth - centerW) / 2;
+  const nameW = sideW * 0.6;
+  const addrW = sideW - nameW;
+
+  let y = headerHeight;
+
+  // Table header
+  ctx.fillStyle = primaryHex;
+  ctx.fillRect(padX, y, sideW, 28);
+  ctx.fillRect(padX + sideW, y, centerW, tableHeaderHeight);
+  ctx.fillRect(padX + sideW + centerW, y, sideW, 28);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('JALAN KIRI', padX + sideW / 2, y + 19);
+  ctx.fillText('HILIR', padX + sideW + centerW / 2, y + 34);
+  ctx.fillText('JALAN KANAN', padX + sideW + centerW + sideW / 2, y + 19);
+
+  ctx.fillStyle = '#0F172A';
+  ctx.fillRect(padX, y + 28, sideW, 30);
+  ctx.fillRect(padX + sideW + centerW, y + 28, sideW, 30);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('Nama Jalur', padX + 12, y + 47);
+  ctx.fillText('Alamat', padX + nameW + 10, y + 47);
+  ctx.fillText('Nama Jalur', padX + sideW + centerW + 12, y + 47);
+  ctx.fillText('Alamat', padX + sideW + centerW + nameW + 10, y + 47);
+
+  y += tableHeaderHeight;
+
+  if (rows.length === 0) {
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.strokeRect(padX, y, tableWidth, rowHeight);
+    ctx.fillStyle = '#64748B';
+    ctx.textAlign = 'center';
+    ctx.font = '14px sans-serif';
+    ctx.fillText('Belum ada daftar aduan pacu.', width / 2, y + 28);
+    y += rowHeight;
+  } else {
+    for (const item of rows) {
+      if (item.type === 'group') {
+        ctx.fillStyle = '#F1F5F9';
+        ctx.fillRect(padX, y, tableWidth, groupHeight);
+        ctx.strokeStyle = '#CBD5E1';
+        ctx.strokeRect(padX, y, tableWidth, groupHeight);
+        ctx.fillStyle = primaryHex;
+        ctx.font = 'bold 13px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(item.label, padX + 12, y + 22);
+        y += groupHeight;
+        continue;
+      }
+
+      const { m } = item;
+      const kiriWon = m.winnerSide === 'kiri' || (m.winnerSide === 'bay' && Boolean(m.jalurKiriId));
+      const kananWon = m.winnerSide === 'kanan';
+
+      // Row background
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(padX, y, tableWidth, rowHeight);
+      ctx.fillStyle = '#F8FAFC';
+      ctx.fillRect(padX + sideW, y, centerW, rowHeight);
+
+      // Grid lines
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(padX, y, nameW, rowHeight);
+      ctx.strokeRect(padX + nameW, y, addrW, rowHeight);
+      ctx.strokeRect(padX + sideW, y, centerW, rowHeight);
+      ctx.strokeRect(padX + sideW + centerW, y, nameW, rowHeight);
+      ctx.strokeRect(padX + sideW + centerW + nameW, y, addrW, rowHeight);
+
+      const kiriName = !m.jalurKiriId ? 'Belum Cabut Undi' : m.jalurKiriName;
+      const kiriAddr = !m.jalurKiriId
+        ? '-'
+        : resolveShortAddress(m.jalurKiriId, m.jalurKiriAsal, jalurMap);
+      const kananName = m.isBay
+        ? 'BAY (Tanpa Lawan)'
+        : !m.jalurKananId
+        ? 'Belum Cabut Undi'
+        : m.jalurKananName;
+      const kananAddr =
+        m.isBay || !m.jalurKananId
+          ? '-'
+          : resolveShortAddress(m.jalurKananId, m.jalurKananAsal, jalurMap);
+
+      // Left cell text (green text if kiri won!)
+      ctx.textAlign = 'left';
+      ctx.fillStyle = kiriWon ? '#15803D' : '#0F172A';
+      ctx.font = 'bold 14px sans-serif';
+      ctx.fillText(kiriName.slice(0, 32), padX + 12, y + 28);
+
+      ctx.fillStyle = kiriWon ? '#16A34A' : '#475569';
+      ctx.font = kiriWon ? 'bold 12px sans-serif' : '12px sans-serif';
+      ctx.fillText(kiriAddr.slice(0, 26), padX + nameW + 10, y + 28);
+
+      // Center hilir number
+      ctx.textAlign = 'center';
+      ctx.fillStyle = primaryHex;
+      ctx.font = 'bold 17px sans-serif';
+      ctx.fillText(String(m.matchOrder), padX + sideW + centerW / 2, y + 29);
+
+      // Right cell text (green text if kanan won!)
+      ctx.textAlign = 'left';
+      ctx.fillStyle = kananWon ? '#15803D' : m.isBay ? '#B45309' : '#0F172A';
+      ctx.font = 'bold 14px sans-serif';
+      ctx.fillText(kananName.slice(0, 32), padX + sideW + centerW + 12, y + 28);
+
+      ctx.fillStyle = kananWon ? '#16A34A' : '#475569';
+      ctx.font = kananWon ? 'bold 12px sans-serif' : '12px sans-serif';
+      ctx.fillText(kananAddr.slice(0, 26), padX + sideW + centerW + nameW + 10, y + 28);
+
+      y += rowHeight;
+    }
+  }
+
+  // Watermark overlay on image
+  if (wm.enabled && wm.text.trim()) {
+    ctx.save();
+    ctx.globalAlpha = Math.min(0.35, Math.max(0.06, wm.opacity));
+    ctx.translate(width / 2, height / 2);
+    ctx.rotate((wm.angle * Math.PI) / 180);
+    ctx.fillStyle = '#B91C1C';
+    ctx.font = 'bold 54px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(wm.text, 0, 0);
+    ctx.restore();
+  }
+
+  // Footer
+  ctx.fillStyle = '#64748B';
+  ctx.font = '12px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(`Undian Pacu · ${event.namaIven} · Pemenang ditandai teks hijau`, padX, height - 18);
+  ctx.textAlign = 'right';
+  ctx.fillText(new Date().toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }), width - padX, height - 18);
+
+  const link = document.createElement('a');
+  const suffix =
+    scope === 'round'
+      ? `putaran-${selectedRoundNum}`
+      : scope === 'day'
+      ? `hari-${selectedDayNum}`
+      : 'semua-hari';
+  link.download = `aduan-pacu-${sanitizePdfFilename(event.namaIven)}-${suffix}.png`;
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+}
+
+// --- Admin Import Hasil Undian Parser (Requirement #21) ---
+
+export interface ImportedDrawRow {
+  matchOrder: number;
+  kiriId: string;
+  kiriName: string;
+  kananId: string;
+  kananName: string;
+  isBay: boolean;
+  winnerSide: 'kiri' | 'kanan' | 'bay' | 'none';
+  keterangan: string;
+}
+
+export function parseDrawImportText(rawText: string, allJalur: Jalur[]): ImportedDrawRow[] {
+  const trimmed = rawText.trim();
+  if (!trimmed) return [];
+
+  const lookupJalur = (nameOrId: string): Jalur | undefined => {
+    const clean = nameOrId.trim().toLowerCase();
+    if (!clean || clean === 'bay' || clean === '-') return undefined;
+    return (
+      allJalur.find((j) => j.id.toLowerCase() === clean) ||
+      allJalur.find((j) => j.namaJalur.toLowerCase() === clean) ||
+      allJalur.find((j) => j.namaJalur.toLowerCase().includes(clean))
+    );
+  };
+
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Array<Record<string, unknown>>;
+      if (Array.isArray(parsed)) {
+        return parsed.map((row, idx) => {
+          const kiriRaw = String(row.kiriId || row.jalurKiriName || row.kiri || '');
+          const kananRaw = String(row.kananId || row.jalurKananName || row.kanan || '');
+          const kiriJ = lookupJalur(kiriRaw);
+          const kananJ = lookupJalur(kananRaw);
+          const isBay = Boolean(row.isBay) || /^bay$/i.test(kananRaw.trim());
+          const rawWinner = String(row.winnerSide || row.menang || 'none').toLowerCase();
+          const winnerSide: 'kiri' | 'kanan' | 'bay' | 'none' =
+            isBay ? 'bay' : rawWinner === 'kiri' ? 'kiri' : rawWinner === 'kanan' ? 'kanan' : 'none';
+          return {
+            matchOrder: Number(row.matchOrder || row.hilir) || idx + 1,
+            kiriId: kiriJ?.id || '',
+            kiriName: kiriJ?.namaJalur || kiriRaw,
+            kananId: isBay ? '' : kananJ?.id || '',
+            kananName: isBay ? 'BAY' : kananJ?.namaJalur || kananRaw,
+            isBay,
+            winnerSide,
+            keterangan: String(row.keterangan || ''),
+          };
+        });
+      }
+    } catch {
+      // Fallback to line parsing
+    }
+  }
+
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length >= 2 && !/^hilir[\s,;|]+/i.test(l));
+
+  const results: ImportedDrawRow[] = [];
+  lines.forEach((line, idx) => {
+    // Supported formats:
+    // "1 | Tuah Keramat vs Siposan Rimbo | kiri | Final"
+    // "1. Tuah Keramat vs BAY"
+    // "Tuah Keramat, Siposan Rimbo, kiri"
+    const vsSplit = line.split(/\s+vs\.?\s+/i);
+    let order = idx + 1;
+    let kiriRaw = '';
+    let kananRaw = '';
+    let winnerRaw = '';
+    let noteRaw = '';
+
+    if (vsSplit.length === 2) {
+      const leftPart = vsSplit[0].trim();
+      const orderMatch = leftPart.match(/^(\d+)\s*[.):|\-]\s*(.+)$/);
+      if (orderMatch) {
+        order = parseInt(orderMatch[1], 10) || idx + 1;
+        kiriRaw = orderMatch[2].trim();
+      } else {
+        kiriRaw = leftPart;
+      }
+
+      const rightPieces = vsSplit[1].split(/[|;]/).map((s) => s.trim());
+      kananRaw = rightPieces[0] || '';
+      winnerRaw = (rightPieces[1] || '').toLowerCase();
+      noteRaw = rightPieces.slice(2).join(' ');
+    } else {
+      const cols = line.split(/[|;,\t]+/).map((s) => s.trim());
+      if (cols.length >= 2 && /^\d+$/.test(cols[0])) {
+        order = parseInt(cols[0], 10) || idx + 1;
+        kiriRaw = cols[1] || '';
+        kananRaw = cols[2] || '';
+        winnerRaw = (cols[3] || '').toLowerCase();
+        noteRaw = cols.slice(4).join(' ');
+      } else {
+        kiriRaw = cols[0] || '';
+        kananRaw = cols[1] || '';
+        winnerRaw = (cols[2] || '').toLowerCase();
+        noteRaw = cols.slice(3).join(' ');
+      }
+    }
+
+    const kiriJ = lookupJalur(kiriRaw);
+    const kananJ = lookupJalur(kananRaw);
+    const isBay = /^bay/i.test(kananRaw.trim());
+    let winnerSide: 'kiri' | 'kanan' | 'bay' | 'none' = isBay ? 'bay' : 'none';
+    if (!isBay) {
+      if (winnerRaw.includes('kiri') || (kiriJ && winnerRaw.includes(kiriJ.namaJalur.toLowerCase()))) {
+        winnerSide = 'kiri';
+      } else if (
+        winnerRaw.includes('kanan') ||
+        (kananJ && winnerRaw.includes(kananJ.namaJalur.toLowerCase()))
+      ) {
+        winnerSide = 'kanan';
+      }
+    }
+
+    if (kiriRaw || kananRaw) {
+      results.push({
+        matchOrder: order,
+        kiriId: kiriJ?.id || '',
+        kiriName: kiriJ?.namaJalur || kiriRaw,
+        kananId: isBay ? '' : kananJ?.id || '',
+        kananName: isBay ? 'BAY' : kananJ?.namaJalur || kananRaw,
+        isBay,
+        winnerSide,
+        keterangan: noteRaw,
+      });
+    }
+  });
+
+  return results;
 }

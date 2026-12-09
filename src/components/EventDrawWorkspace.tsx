@@ -4,36 +4,51 @@ import {
   ArrowLeftRight,
   ArrowRight,
   Award,
+  BarChart3,
+  Calendar,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Crown,
   Download,
+  FileSpreadsheet,
+  GripVertical,
   Hash,
+  Image as ImageIcon,
+  Info,
   Layers,
   LayoutGrid,
+  MapPin,
   MessageSquareText,
   Pencil,
   Plus,
+  Printer,
+  Radio,
   RotateCcw,
   Search,
+  Shuffle,
   Stamp,
   Swords,
   Table2,
   Trash2,
+  Trophy,
+  Upload,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
+  adminImportEventDraw,
+  adminUpdateEventDetails,
   assignMatchOpponent,
   createManualMatch,
   createNextRound,
   crownEventChampion,
   deletePacuMatch,
   fetchEventDraw,
+  fetchPublicEventDraw,
   renamePacuRound,
   setMatchRacing,
   setMatchWinner,
@@ -41,22 +56,43 @@ import {
   updateEventParticipants,
   updateMatchLanes,
   updateMatchNote,
+  updateMatchType,
   updateRoundJalurSlots,
 } from '../lib/apiService';
-import { exportAduanPacuPdf, PdfExportScope } from '../lib/pdfExport';
 import { formatEventDateRange } from '../lib/format';
+import { computeAutoPodiumFromMatches } from '../lib/podiumUtils';
+import {
+  exportAduanPacuImage,
+  exportAduanPacuPdf,
+  ImportedDrawRow,
+  parseDrawImportText,
+  PdfExportScope,
+} from '../lib/pdfExport';
 import { SCHEMA_LIMITS } from '../lib/validation';
 import {
   DEFAULT_PDF_WATERMARK_CONFIG,
+  DEFAULT_PORTAL_SETTINGS,
+  EventBookingSlot,
+  EventGalleryItem,
   Jalur,
+  MatchType,
   PacuEvent,
   PacuMatch,
   PacuRound,
   PdfWatermarkConfig,
 } from '../types/models';
+import { ImagePickerField } from './ImagePickerField';
 import { DEFAULT_EVENT_IMAGE, DEFAULT_JALUR_IMAGE, SafeMediaImage } from './SafeMediaImage';
 import { EventStatusLabel } from './StatusText';
 import { WatermarkSettingsModal } from './WatermarkSettingsModal';
+
+export type EventWorkspaceTab =
+  | 'info'
+  | 'peserta'
+  | 'undian'
+  | 'statistik'
+  | 'prestasi'
+  | 'cetak';
 
 interface EventDrawWorkspaceProps {
   event: PacuEvent;
@@ -64,10 +100,13 @@ interface EventDrawWorkspaceProps {
   isAdminMode: boolean;
   onBack: () => void;
   initialRoundNumber?: number | null;
+  initialSubTab?: EventWorkspaceTab;
   highlightedMatchId?: string | null;
   h2hPair?: [string, string] | null;
   onInspectHeadToHead?: (jalurAId: string, jalurBId: string) => void;
+  onOpenJalurProfile?: (jalurId: string) => void;
   onEditEvent?: () => void;
+  onManageChampions?: () => void;
 }
 
 export function EventDrawWorkspace({
@@ -76,50 +115,73 @@ export function EventDrawWorkspace({
   isAdminMode,
   onBack,
   initialRoundNumber,
+  initialSubTab,
   highlightedMatchId,
   h2hPair,
   onInspectHeadToHead,
+  onOpenJalurProfile,
   onEditEvent,
+  onManageChampions,
 }: EventDrawWorkspaceProps) {
-  const { user, authReady, syncVersion } = useAuth();
+  const { user, authReady, isApproved, syncVersion, publicPortal } = useAuth();
+  const portalSettings = publicPortal?.portalSettings || DEFAULT_PORTAL_SETTINGS;
   const uid = user?.uid;
 
   const [rounds, setRounds] = useState<PacuRound[]>([]);
   const [matches, setMatches] = useState<PacuMatch[]>([]);
   const [loading, setLoading] = useState(true);
   const loadedEventRef = useRef<string | null>(null);
-  const [subTab, setSubTab] = useState<'bagan' | 'peserta'>('bagan');
+  const [subTab, setSubTab] = useState<EventWorkspaceTab>(initialSubTab || 'undian');
   const [selectedRoundNum, setSelectedRoundNum] = useState<number>(
     initialRoundNumber || event.currentRound || 1
   );
 
-  // Edit Round (Hari ke, Putaran ke, Nama Putaran) state
+  // Edit Round (Hari ke, Putaran ke, Nama Putaran)
   const [editingRoundId, setEditingRoundId] = useState<string | null>(null);
   const [roundDayDraft, setRoundDayDraft] = useState('1');
   const [roundNumberDraft, setRoundNumberDraft] = useState('1');
   const [roundNameDraft, setRoundNameDraft] = useState('');
   const [roundError, setRoundError] = useState<string | null>(null);
 
-  // Add Round Modal state
+  // Add Round Modal
   const [addRoundModalOpen, setAddRoundModalOpen] = useState(false);
   const [newRoundDay, setNewRoundDay] = useState('1');
   const [newRoundNum, setNewRoundNum] = useState('2');
   const [newRoundName, setNewRoundName] = useState('');
   const [addRoundError, setAddRoundError] = useState<string | null>(null);
 
-  // Participant selection state (Admin)
+  // Participant, Estimated Count & Booking Slots (Admin)
   const [selectedParticipantIds, setSelectedParticipantIds] = useState<string[]>(
     event.participantIds || []
   );
   const [participantSearch, setParticipantSearch] = useState('');
   const [savingParticipants, setSavingParticipants] = useState(false);
   const [participantsSavedMsg, setParticipantsSavedMsg] = useState(false);
+  const [estimatedDraft, setEstimatedDraft] = useState(
+    String(event.estimatedJalurCount || event.participantIds?.length || 16)
+  );
+  const [bookingSlotsDraft, setBookingSlotsDraft] = useState<EventBookingSlot[]>(
+    event.bookingSlots || []
+  );
+  const [newBookingLabel, setNewBookingLabel] = useState('');
+  const [newBookingNote, setNewBookingNote] = useState('');
+
+  // Event Gallery & Description (Info Event Tab)
+  const [eventGalleryDraft, setEventGalleryDraft] = useState<EventGalleryItem[]>(
+    event.eventGallery || []
+  );
+  const [newGalleryUrl, setNewGalleryUrl] = useState('');
+  const [newGalleryCaption, setNewGalleryCaption] = useState('');
+  const [savingDetails, setSavingDetails] = useState(false);
+  const [detailsMsg, setDetailsMsg] = useState<string | null>(null);
+  const [galleryLightbox, setGalleryLightbox] = useState<EventGalleryItem | null>(null);
 
   // Draw / action busy & error state
   const [busyAction, setBusyAction] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
 
-  // Aduan Pacu View Mode, PDF Export & Watermark Settings
+  // Aduan Pacu View Mode, PDF/PNG Export & Import Draw
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
   const [pdfScopeValue, setPdfScopeValue] = useState<string>('round');
   const [showPrevRoundWinners, setShowPrevRoundWinners] = useState(false);
@@ -128,11 +190,22 @@ export function EventDrawWorkspace({
   );
   const [watermarkModalOpen, setWatermarkModalOpen] = useState(false);
 
+  // Drag & Drop + Multi-checkbox Pool Assignment (#16)
+  const [draggedJalurId, setDraggedJalurId] = useState<string | null>(null);
+  const [checkedPoolIds, setCheckedPoolIds] = useState<string[]>([]);
+  const [poolSearch, setPoolSearch] = useState('');
+  const [showPoolPanel, setShowPoolPanel] = useState(true);
+
+  // Import Hasil Undian (#21)
+  const [importText, setImportText] = useState('');
+  const [parsedImportRows, setParsedImportRows] = useState<ImportedDrawRow[]>([]);
+  const [importingDraw, setImportingDraw] = useState(false);
+
   // Jumlah Jalur & Auto Hilir Slots Modal
   const [slotsModalOpen, setSlotsModalOpen] = useState(false);
   const [slotsJalurCount, setSlotsJalurCount] = useState('8');
 
-  // Unified Non-Sequential Edit Table Slot / Undian Hilir Modal
+  // Edit Match Lanes Modal
   const [editMatchTarget, setEditMatchTarget] = useState<PacuMatch | null>(null);
   const [editMatchFocusSide, setEditMatchFocusSide] = useState<'kiri' | 'kanan'>('kiri');
   const [editMatchOrder, setEditMatchOrder] = useState('1');
@@ -141,43 +214,58 @@ export function EventDrawWorkspace({
   const [editKiriSearch, setEditKiriSearch] = useState('');
   const [editKananSearch, setEditKananSearch] = useState('');
 
-  // Manual match modal (also supports non-sequential Hilir ke- & optional empty side)
+  // Manual Match Modal
   const [manualModalOpen, setManualModalOpen] = useState(false);
   const [manualMatchOrder, setManualMatchOrder] = useState('1');
   const [manualKiriId, setManualKiriId] = useState('');
-  const [manualKananChoice, setManualKananChoice] = useState(''); // '' = Belum Cabut Undi, '__BAY__' = BAY, else jalurId
+  const [manualKananChoice, setManualKananChoice] = useState('');
   const [manualKiriSearch, setManualKiriSearch] = useState('');
   const [manualKananSearch, setManualKananSearch] = useState('');
+  const [manualMatchType, setManualMatchType] = useState<MatchType>('regular');
   const [manualNote, setManualNote] = useState('');
 
-  // Assign opponent ("Cabut Undi") modal for waiting / BAY matches
+  // Assign Opponent Modal
   const [assignTargetMatch, setAssignTargetMatch] = useState<PacuMatch | null>(null);
   const [assignKananId, setAssignKananId] = useState('');
   const [assignKananSearch, setAssignKananSearch] = useState('');
 
-  // Inline match note ("Keterangan Tambahan") editor
+  // Inline match note editor
   const [editingNoteMatchId, setEditingNoteMatchId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
 
   useEffect(() => {
     setSelectedParticipantIds(event.participantIds || []);
-  }, [event.id, event.participantIds]);
+    setEstimatedDraft(String(event.estimatedJalurCount || event.participantIds?.length || 16));
+    setBookingSlotsDraft(event.bookingSlots || []);
+    setEventGalleryDraft(event.eventGallery || []);
+  }, [
+    event.id,
+    event.participantIds,
+    event.estimatedJalurCount,
+    event.bookingSlots,
+    event.eventGallery,
+  ]);
 
   useEffect(() => {
     if (initialRoundNumber && initialRoundNumber >= 1) {
-      setSubTab('bagan');
+      setSubTab('undian');
       setSelectedRoundNum(initialRoundNumber);
     }
   }, [initialRoundNumber, event.id]);
 
   useEffect(() => {
-    if (!authReady || !uid) return;
+    if (!authReady) return;
     let cancelled = false;
     if (loadedEventRef.current !== event.id) {
       setLoading(true);
     }
 
-    fetchEventDraw(event.id)
+    const loader =
+      user && isApproved
+        ? fetchEventDraw(event.id)
+        : fetchPublicEventDraw(event.id);
+
+    loader
       .then((res) => {
         if (cancelled) return;
         loadedEventRef.current = event.id;
@@ -205,12 +293,9 @@ export function EventDrawWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [authReady, uid, event.id, syncVersion, initialRoundNumber]);
+  }, [authReady, user, isApproved, event.id, syncVersion, initialRoundNumber]);
 
-  const jalurById = useMemo(
-    () => new Map(allJalur.map((j) => [j.id, j])),
-    [allJalur]
-  );
+  const jalurById = useMemo(() => new Map(allJalur.map((j) => [j.id, j])), [allJalur]);
 
   const participatingJalur = useMemo(() => {
     const idSet = new Set(event.participantIds || []);
@@ -223,7 +308,10 @@ export function EventDrawWorkspace({
   );
 
   const currentRoundMatches = useMemo(
-    () => matches.filter((m) => m.roundNumber === selectedRoundNum),
+    () =>
+      matches
+        .filter((m) => m.roundNumber === selectedRoundNum)
+        .sort((a, b) => a.matchOrder - b.matchOrder),
     [matches, selectedRoundNum]
   );
 
@@ -250,7 +338,7 @@ export function EventDrawWorkspace({
     [matches]
   );
 
-  // Detect any Head-to-Head pair meeting in this event's Bagan
+  // H2H meeting detection
   const h2hMeetingsInEvent = useMemo(() => {
     if (!h2hPair || !h2hPair[0] || !h2hPair[1]) return [];
     const [aId, bId] = h2hPair;
@@ -265,12 +353,9 @@ export function EventDrawWorkspace({
     if (currentRoundMatches.length === 0) return [];
     const allResolved = currentRoundMatches.every((m) => m.winnerSide !== 'none');
     if (!allResolved) return [];
-    const winnerIds = currentRoundMatches
-      .map((m) => m.winnerJalurId)
-      .filter((id) => Boolean(id));
-    const jalurMap = new Map(allJalur.map((j) => [j.id, j]));
-    return winnerIds.map((id) => jalurMap.get(id)).filter((j): j is Jalur => Boolean(j));
-  }, [currentRoundMatches, allJalur]);
+    const winnerIds = currentRoundMatches.map((m) => m.winnerJalurId).filter(Boolean);
+    return winnerIds.map((id) => jalurById.get(id)).filter((j): j is Jalur => Boolean(j));
+  }, [currentRoundMatches, jalurById]);
 
   const existingNextRound = useMemo(
     () => rounds.find((r) => r.roundNumber === selectedRoundNum + 1),
@@ -291,7 +376,6 @@ export function EventDrawWorkspace({
     return ids;
   }, [currentRoundMatches]);
 
-  // Jalur waiting alone ("Belum Cabut Undi") in the current round
   const waitingSoloJalurIdsInRound = useMemo(() => {
     const ids = new Set<string>();
     currentRoundMatches.forEach((m) => {
@@ -305,7 +389,12 @@ export function EventDrawWorkspace({
   const previousRoundWinnerDetails = useMemo(() => {
     if (selectedRoundNum <= 1) return [];
     const prevMatches = matches
-      .filter((m) => m.roundNumber === selectedRoundNum - 1 && m.winnerSide !== 'none' && Boolean(m.winnerJalurId))
+      .filter(
+        (m) =>
+          m.roundNumber === selectedRoundNum - 1 &&
+          m.winnerSide !== 'none' &&
+          Boolean(m.winnerJalurId)
+      )
       .sort((a, b) => a.matchOrder - b.matchOrder);
     const seen = new Set<string>();
     const list: {
@@ -337,6 +426,27 @@ export function EventDrawWorkspace({
     return previousRoundWinnerDetails.map((item) => item.jalur);
   }, [selectedRoundNum, participatingJalur, previousRoundWinnerDetails]);
 
+  // #16: Restrict Draw Pool strictly to registered Jalur (Round 1) or previous-round winners (Round 2+)
+  const eligiblePoolForRound = useMemo(() => {
+    if (selectedRoundNum > 1) {
+      return previousRoundWinners;
+    }
+    return participatingJalur;
+  }, [selectedRoundNum, previousRoundWinners, participatingJalur]);
+
+  const availablePoolToDraw = useMemo(() => {
+    const q = poolSearch.trim().toLowerCase();
+    return eligiblePoolForRound.filter((j) => {
+      if (scheduledJalurIdsInRound.has(j.id)) return false;
+      if (!q) return true;
+      return (
+        j.namaJalur.toLowerCase().includes(q) ||
+        j.desaAsal.toLowerCase().includes(q) ||
+        j.kecamatanAsal.toLowerCase().includes(q)
+      );
+    });
+  }, [eligiblePoolForRound, scheduledJalurIdsInRound, poolSearch]);
+
   const primaryModalPool = useMemo(() => {
     if (selectedRoundNum > 1 && previousRoundWinners.length > 0) {
       return previousRoundWinners;
@@ -351,6 +461,174 @@ export function EventDrawWorkspace({
     return base.filter((j) => !primaryIds.has(j.id));
   }, [selectedRoundNum, previousRoundWinners, participatingJalur, allJalur]);
 
+  // #16: Detect Final Segitiga & BAY Runner-up Playoff (Perebutan Juara 2)
+  const finalSegitigaPlayoffCandidate = useMemo(() => {
+    if (selectedRoundNum < 2) return null;
+    const prevMatches = matches.filter((m) => m.roundNumber === selectedRoundNum - 1);
+    const prevRacing = prevMatches.find(
+      (m) => !m.isBay && (m.winnerSide === 'kiri' || m.winnerSide === 'kanan')
+    );
+    const prevBay = prevMatches.find((m) => m.isBay && Boolean(m.jalurKiriId));
+    const isPrevTriFinal =
+      prevMatches.length === 2 && Boolean(prevRacing) && Boolean(prevBay);
+    if (!isPrevTriFinal || !prevRacing || !prevBay) return null;
+
+    // In current round: look for a decided final match where the BAY team lost
+    const decidedFinal = currentRoundMatches.find(
+      (m) =>
+        !m.isBay &&
+        m.matchType !== 'perebutan_juara_2' &&
+        (m.winnerSide === 'kiri' || m.winnerSide === 'kanan')
+    );
+    if (!decidedFinal) return null;
+
+    const alreadyCreated = currentRoundMatches.some(
+      (m) => m.matchType === 'perebutan_juara_2'
+    );
+    if (alreadyCreated) return null;
+
+    const finalLoserId =
+      decidedFinal.winnerSide === 'kiri' ? decidedFinal.jalurKananId : decidedFinal.jalurKiriId;
+    const bayTeamId = prevBay.jalurKiriId;
+    if (finalLoserId !== bayTeamId) return null;
+
+    const triLoserId =
+      prevRacing.winnerSide === 'kiri' ? prevRacing.jalurKananId : prevRacing.jalurKiriId;
+    if (!triLoserId || triLoserId === finalLoserId) return null;
+
+    return {
+      bayTeam: jalurById.get(finalLoserId) || null,
+      triLoser: jalurById.get(triLoserId) || null,
+    };
+  }, [selectedRoundNum, matches, currentRoundMatches, jalurById]);
+
+  // Semifinal (4 Jalur) -> Auto-create Perebutan Juara 3 & 4 + Final fallback check
+  const semifinalFollowupCandidate = useMemo(() => {
+    const mainMatches = currentRoundMatches.filter(
+      (m) =>
+        !m.isBay &&
+        m.matchType !== 'perebutan_juara_2' &&
+        m.matchType !== 'perebutan_juara_3_4' &&
+        m.matchType !== 'perebutan_juara_3_4_cabut_undi'
+    );
+    if (mainMatches.length !== 2) return null;
+    const allDecided = mainMatches.every(
+      (m) =>
+        (m.winnerSide === 'kiri' || m.winnerSide === 'kanan') &&
+        Boolean(m.jalurKiriId) &&
+        Boolean(m.jalurKananId)
+    );
+    if (!allDecided) return null;
+
+    const nextMatches = matches.filter((m) => m.roundNumber === selectedRoundNum + 1);
+    const hasThirdPlace = nextMatches.some(
+      (m) =>
+        m.matchType === 'perebutan_juara_3_4' ||
+        m.matchType === 'perebutan_juara_3_4_cabut_undi'
+    );
+    if (hasThirdPlace) return null;
+
+    const winners = mainMatches
+      .map((m) => (m.winnerSide === 'kiri' ? m.jalurKiriId : m.jalurKananId))
+      .filter(Boolean);
+    const losers = mainMatches
+      .map((m) => (m.winnerSide === 'kiri' ? m.jalurKananId : m.jalurKiriId))
+      .filter(Boolean);
+    if (winners.length !== 2 || losers.length !== 2) return null;
+
+    return {
+      winnerA: jalurById.get(winners[0]) || null,
+      winnerB: jalurById.get(winners[1]) || null,
+      loserA: jalurById.get(losers[0]) || null,
+      loserB: jalurById.get(losers[1]) || null,
+    };
+  }, [currentRoundMatches, matches, selectedRoundNum, jalurById]);
+
+  const isFinalSegitigaRound = useMemo(() => {
+    if (eligiblePoolForRound.length === 3 || currentRoundObj?.targetJalurCount === 3) return true;
+    const name = (currentRoundObj?.roundName || '').toLowerCase();
+    return name.includes('segitiga');
+  }, [eligiblePoolForRound.length, currentRoundObj]);
+
+  const isSemifinalRound = useMemo(() => {
+    if (isFinalSegitigaRound) return false;
+    if (eligiblePoolForRound.length === 4 || currentRoundObj?.targetJalurCount === 4) return true;
+    const name = (currentRoundObj?.roundName || '').toLowerCase();
+    return name.includes('semifinal');
+  }, [isFinalSegitigaRound, eligiblePoolForRound.length, currentRoundObj]);
+
+  // Lane Statistics ("Statistik Jalan" tab #19) — excludes draw-only Perebutan Juara 3 & 4
+  const laneStats = useMemo(() => {
+    const isCabutUndiOnly = (m: PacuMatch) => m.matchType === 'perebutan_juara_3_4_cabut_undi';
+    const decided = matches.filter(
+      (m) =>
+        !m.isBay &&
+        !isCabutUndiOnly(m) &&
+        (m.winnerSide === 'kiri' || m.winnerSide === 'kanan')
+    );
+    const kiriWins = decided.filter((m) => m.winnerSide === 'kiri').length;
+    const kananWins = decided.filter((m) => m.winnerSide === 'kanan').length;
+    const totalDecided = decided.length;
+    const bayCount = matches.filter((m) => m.isBay).length;
+    const pendingCount = matches.filter(
+      (m) => !m.isBay && !isCabutUndiOnly(m) && m.winnerSide === 'none'
+    ).length;
+
+    const byRound = rounds.map((r) => {
+      const rm = matches.filter((m) => m.roundNumber === r.roundNumber);
+      const rDecided = rm.filter(
+        (m) =>
+          !m.isBay &&
+          !isCabutUndiOnly(m) &&
+          (m.winnerSide === 'kiri' || m.winnerSide === 'kanan')
+      );
+      return {
+        round: r,
+        total: rm.length,
+        kiri: rDecided.filter((m) => m.winnerSide === 'kiri').length,
+        kanan: rDecided.filter((m) => m.winnerSide === 'kanan').length,
+        bay: rm.filter((m) => m.isBay).length,
+      };
+    });
+
+    return {
+      kiriWins,
+      kananWins,
+      totalDecided,
+      kiriPct: totalDecided > 0 ? Math.round((kiriWins / totalDecided) * 100) : 0,
+      kananPct: totalDecided > 0 ? Math.round((kananWins / totalDecided) * 100) : 0,
+      bayCount,
+      pendingCount,
+      byRound,
+    };
+  }, [matches, rounds]);
+
+  // Ranked Champions list ("Prestasi" tab #19 & auto podium from final match winners)
+  const autoPodium = useMemo(
+    () => computeAutoPodiumFromMatches(matches, event.champions || []),
+    [matches, event.champions]
+  );
+
+  const rankedChampions = useMemo(() => {
+    if (event.champions && event.champions.length > 0) {
+      return [...event.champions].sort((a, b) => a.rank - b.rank);
+    }
+    if (autoPodium.isFinalConcluded && autoPodium.podium.length > 0) {
+      return autoPodium.podium;
+    }
+    if (event.championJalurId) {
+      return [
+        {
+          rank: 1,
+          jalurId: event.championJalurId,
+          jalurName: event.championJalurName,
+          hadiah: 'Juara I',
+        },
+      ];
+    }
+    return [];
+  }, [event.champions, autoPodium, event.championJalurId, event.championJalurName]);
+
   const filteredMasterJalur = useMemo(() => {
     const q = participantSearch.trim().toLowerCase();
     if (!q) return allJalur;
@@ -363,6 +641,8 @@ export function EventDrawWorkspace({
     );
   }, [allJalur, participantSearch]);
 
+  // --- Handlers ---
+
   const handleToggleParticipant = (jalurId: string) => {
     setParticipantsSavedMsg(false);
     setSelectedParticipantIds((prev) =>
@@ -370,15 +650,51 @@ export function EventDrawWorkspace({
     );
   };
 
-  const handleSaveParticipants = async () => {
+  const handleSaveParticipantsAndBooking = async () => {
     if (!uid) return;
     setSavingParticipants(true);
     setParticipantsSavedMsg(false);
+    setActionError(null);
     try {
       await updateEventParticipants(event.id, selectedParticipantIds);
+      const est = Number(estimatedDraft);
+      await adminUpdateEventDetails(event.id, {
+        estimatedJalurCount: Number.isFinite(est) && est >= 0 ? est : selectedParticipantIds.length,
+        bookingSlots: bookingSlotsDraft,
+      });
       setParticipantsSavedMsg(true);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Gagal menyimpan peserta & booking.');
     } finally {
       setSavingParticipants(false);
+    }
+  };
+
+  const handleAddBookingSlot = () => {
+    if (!newBookingLabel.trim()) return;
+    setBookingSlotsDraft((prev) => [
+      ...prev,
+      {
+        id: `bk_${Date.now()}`,
+        label: newBookingLabel.trim(),
+        catatan: newBookingNote.trim(),
+      },
+    ]);
+    setNewBookingLabel('');
+    setNewBookingNote('');
+  };
+
+  const handleSaveEventGallery = async (nextGallery: EventGalleryItem[]) => {
+    setSavingDetails(true);
+    setDetailsMsg(null);
+    try {
+      await adminUpdateEventDetails(event.id, { eventGallery: nextGallery });
+      setEventGalleryDraft(nextGallery);
+      setDetailsMsg('Galeri iven berhasil diperbarui.');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Gagal memperbarui galeri iven.');
+    } finally {
+      setSavingDetails(false);
     }
   };
 
@@ -392,8 +708,12 @@ export function EventDrawWorkspace({
 
     const defaultNextName =
       roundWinners.length === 2
-        ? 'Putaran Final'
-        : roundWinners.length > 0 && roundWinners.length <= 4
+        ? semifinalFollowupCandidate
+          ? 'Final & Juara 3-4'
+          : 'Putaran Final'
+        : roundWinners.length === 3
+        ? 'Final Segitiga'
+        : roundWinners.length === 4
         ? 'Semifinal'
         : `Putaran ${nextNum}`;
     const defaultDay = currentRoundObj?.dayNumber || 1;
@@ -401,10 +721,244 @@ export function EventDrawWorkspace({
     setBusyAction(true);
     setActionError(null);
     try {
-      await createNextRound(event.id, nextNum, defaultNextName, defaultDay);
+      const newRoundId = await createNextRound(event.id, nextNum, defaultNextName, defaultDay);
+      if (roundWinners.length === 3 && newRoundId) {
+        await updateRoundJalurSlots(newRoundId, 3);
+        setActionNotice('Putaran Final Segitiga (2 Berlawan + 1 BAY) berhasil disiapkan.');
+      } else if (semifinalFollowupCandidate?.loserA && semifinalFollowupCandidate?.loserB && newRoundId) {
+        await createManualMatch({
+          eventId: event.id,
+          roundId: newRoundId,
+          roundNumber: nextNum,
+          matchOrder: 1,
+          kiriId: semifinalFollowupCandidate.loserA.id,
+          kananId: semifinalFollowupCandidate.loserB.id,
+          isBay: false,
+          matchType: 'perebutan_juara_3_4',
+          keterangan: 'Perebutan Juara 3 & 4 (Kalah Semifinal)',
+        });
+        if (semifinalFollowupCandidate.winnerA && semifinalFollowupCandidate.winnerB) {
+          await createManualMatch({
+            eventId: event.id,
+            roundId: newRoundId,
+            roundNumber: nextNum,
+            matchOrder: 2,
+            kiriId: semifinalFollowupCandidate.winnerA.id,
+            kananId: semifinalFollowupCandidate.winnerB.id,
+            isBay: false,
+            matchType: 'regular',
+            keterangan: 'Final Juara 1 & 2',
+          });
+        }
+        setActionNotice('Hilir Perebutan Juara 3 & 4 serta Final otomatis dibuat.');
+      }
       setSelectedRoundNum(nextNum);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Gagal membuat putaran berikutnya.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleGenerateSemifinalFollowup = async () => {
+    if (
+      !semifinalFollowupCandidate?.loserA ||
+      !semifinalFollowupCandidate?.loserB ||
+      !semifinalFollowupCandidate?.winnerA ||
+      !semifinalFollowupCandidate?.winnerB
+    ) {
+      return;
+    }
+    setBusyAction(true);
+    setActionError(null);
+    try {
+      const nextNum = selectedRoundNum + 1;
+      let targetRoundId = existingNextRound?.id || '';
+      if (!targetRoundId) {
+        targetRoundId = await createNextRound(
+          event.id,
+          nextNum,
+          'Final & Juara 3-4',
+          currentRoundObj?.dayNumber || 1
+        );
+      }
+      const nextMatches = matches.filter((m) => m.roundNumber === nextNum);
+      let nextOrder =
+        nextMatches.length > 0 ? Math.max(...nextMatches.map((m) => m.matchOrder)) + 1 : 1;
+
+      await createManualMatch({
+        eventId: event.id,
+        roundId: targetRoundId,
+        roundNumber: nextNum,
+        matchOrder: nextOrder,
+        kiriId: semifinalFollowupCandidate.loserA.id,
+        kananId: semifinalFollowupCandidate.loserB.id,
+        isBay: false,
+        matchType: 'perebutan_juara_3_4',
+        keterangan: 'Perebutan Juara 3 & 4 (Kalah Semifinal)',
+      });
+      nextOrder += 1;
+
+      const alreadyHasMainFinal = nextMatches.some(
+        (m) =>
+          !m.isBay &&
+          m.matchType !== 'perebutan_juara_3_4' &&
+          m.matchType !== 'perebutan_juara_3_4_cabut_undi' &&
+          ((m.jalurKiriId === semifinalFollowupCandidate.winnerA?.id &&
+            m.jalurKananId === semifinalFollowupCandidate.winnerB?.id) ||
+            (m.jalurKiriId === semifinalFollowupCandidate.winnerB?.id &&
+              m.jalurKananId === semifinalFollowupCandidate.winnerA?.id))
+      );
+      if (!alreadyHasMainFinal) {
+        await createManualMatch({
+          eventId: event.id,
+          roundId: targetRoundId,
+          roundNumber: nextNum,
+          matchOrder: nextOrder,
+          kiriId: semifinalFollowupCandidate.winnerA.id,
+          kananId: semifinalFollowupCandidate.winnerB.id,
+          isBay: false,
+          matchType: 'regular',
+          keterangan: 'Final Juara 1 & 2',
+        });
+      }
+      setSelectedRoundNum(nextNum);
+      setActionNotice('Hilir Perebutan Juara 3 & 4 serta Final berhasil dibuat.');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Gagal membuat hilir Perebutan Juara 3 & 4.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleToggleCabutUndi = async (match: PacuMatch) => {
+    const nextType: MatchType =
+      match.matchType === 'perebutan_juara_3_4_cabut_undi'
+        ? 'perebutan_juara_3_4'
+        : 'perebutan_juara_3_4_cabut_undi';
+    setBusyAction(true);
+    setActionError(null);
+    try {
+      await updateMatchType(match.id, nextType);
+      setActionNotice(
+        nextType === 'perebutan_juara_3_4_cabut_undi'
+          ? `Hilir #${match.matchOrder} ditandai Tidak Hilir (Hanya Cabut Undi).`
+          : `Hilir #${match.matchOrder} dikembalikan ke mode Pacu Hilir Juara 3 & 4.`
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Gagal mengubah mode cabut undi.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleAcakCabutUndi = async (match: PacuMatch) => {
+    if (!match.jalurKiriId || !match.jalurKananId) return;
+    const chosenSide: 'kiri' | 'kanan' = Math.random() < 0.5 ? 'kiri' : 'kanan';
+    const winnerName = chosenSide === 'kiri' ? match.jalurKiriName : match.jalurKananName;
+    await handleSetWinner(match.id, chosenSide);
+    setActionNotice(`Hasil Cabut Undi Hilir #${match.matchOrder}: ${winnerName} meraih Juara 3.`);
+  };
+
+  const handleGeneratePerebutanJuara2 = async () => {
+    if (!currentRoundObj || !finalSegitigaPlayoffCandidate?.bayTeam || !finalSegitigaPlayoffCandidate?.triLoser) {
+      return;
+    }
+    setBusyAction(true);
+    setActionError(null);
+    try {
+      const nextOrder =
+        (currentRoundMatches.length > 0
+          ? Math.max(...currentRoundMatches.map((m) => m.matchOrder))
+          : 0) + 1;
+      await createManualMatch({
+        eventId: event.id,
+        roundId: currentRoundObj.id,
+        roundNumber: selectedRoundNum,
+        matchOrder: nextOrder,
+        kiriId: finalSegitigaPlayoffCandidate.bayTeam.id,
+        kananId: finalSegitigaPlayoffCandidate.triLoser.id,
+        isBay: false,
+        matchType: 'perebutan_juara_2',
+        keterangan: 'Perebutan Juara 2 (Tim BAY Kalah Final vs Kalah Final Segitiga)',
+      });
+      setActionNotice('Hilir Perebutan Juara 2 berhasil dibuat otomatis.');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Gagal membuat laga Perebutan Juara 2.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleDropJalurIntoLane = async (
+    match: PacuMatch,
+    side: 'kiri' | 'kanan',
+    jalurId: string
+  ) => {
+    if (!isAdminMode || !jalurId) return;
+    if (match.winnerSide === 'kiri' || match.winnerSide === 'kanan') return;
+    const nextKiri = side === 'kiri' ? jalurId : match.jalurKiriId;
+    const nextKanan = side === 'kanan' ? jalurId : match.jalurKananId;
+    if (nextKiri && nextKanan && nextKiri === nextKanan) {
+      setActionError('Jalan Kiri dan Jalan Kanan tidak boleh jalur yang sama.');
+      return;
+    }
+    setBusyAction(true);
+    setActionError(null);
+    try {
+      await updateMatchLanes(match.id, {
+        kiriId: nextKiri,
+        kananId: nextKanan,
+        isBay: false,
+        matchOrder: match.matchOrder,
+      });
+      setCheckedPoolIds((prev) => prev.filter((id) => id !== jalurId));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Gagal menaruh jalur ke hilir.');
+    } finally {
+      setBusyAction(false);
+      setDraggedJalurId(null);
+    }
+  };
+
+  // Multi-checkbox Quick Fill into open Hilir table slots (#16)
+  const handleQuickAssignCheckedPool = async () => {
+    if (!isAdminMode || checkedPoolIds.length === 0) return;
+    const queue = checkedPoolIds.filter((id) => !scheduledJalurIdsInRound.has(id));
+    if (queue.length === 0) return;
+
+    setBusyAction(true);
+    setActionError(null);
+    try {
+      let cursor = 0;
+      for (const m of currentRoundMatches) {
+        if (cursor >= queue.length) break;
+        if (m.winnerSide === 'kiri' || m.winnerSide === 'kanan') continue;
+        let nextKiri = m.jalurKiriId;
+        let nextKanan = m.isBay ? '' : m.jalurKananId;
+        let changed = false;
+
+        if (!nextKiri && cursor < queue.length) {
+          nextKiri = queue[cursor++];
+          changed = true;
+        }
+        if (!m.isBay && !nextKanan && cursor < queue.length && queue[cursor] !== nextKiri) {
+          nextKanan = queue[cursor++];
+          changed = true;
+        }
+        if (changed) {
+          await updateMatchLanes(m.id, {
+            kiriId: nextKiri,
+            kananId: nextKanan,
+            isBay: m.isBay,
+            matchOrder: m.matchOrder,
+          });
+        }
+      }
+      setCheckedPoolIds([]);
+      setActionNotice(`${cursor} jalur berhasil dimasukkan ke tabel hilir.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Gagal mengisi hilir otomatis.');
     } finally {
       setBusyAction(false);
     }
@@ -458,6 +1012,7 @@ export function EventDrawWorkspace({
     setActionError(null);
     try {
       await crownEventChampion(event.id, champ.id, champ.namaJalur);
+      setActionNotice(`${champ.namaJalur} ditetapkan sebagai Juara 1.`);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Gagal menetapkan juara iven.');
     } finally {
@@ -499,8 +1054,8 @@ export function EventDrawWorkspace({
       currentRoundObj?.targetJalurCount ||
       (selectedRoundNum > 1 && previousRoundWinners.length > 0
         ? previousRoundWinners.length
-        : participatingJalur.length) ||
-      (currentRoundMatches.length > 0 ? currentRoundMatches.length * 2 : 8);
+        : participatingJalur.length || event.estimatedJalurCount) ||
+      8;
     setSlotsJalurCount(String(suggestedCount));
     setActionError(null);
     setSlotsModalOpen(true);
@@ -526,10 +1081,7 @@ export function EventDrawWorkspace({
     }
   };
 
-  const handleOpenEditMatchModal = (
-    match: PacuMatch,
-    focusSide: 'kiri' | 'kanan' = 'kiri'
-  ) => {
+  const handleOpenEditMatchModal = (match: PacuMatch, focusSide: 'kiri' | 'kanan' = 'kiri') => {
     setEditMatchTarget(match);
     setEditMatchFocusSide(focusSide);
     setEditMatchOrder(String(match.matchOrder));
@@ -572,7 +1124,7 @@ export function EventDrawWorkspace({
     }
   };
 
-  const handleDownloadPdf = () => {
+  const resolveScopeArgs = (): { scope: PdfExportScope; selectedDayNum: number; count: number } => {
     let scope: PdfExportScope = 'round';
     let selectedDayNum = currentRoundObj?.dayNumber || 1;
     if (pdfScopeValue === 'all') {
@@ -580,20 +1132,21 @@ export function EventDrawWorkspace({
     } else if (pdfScopeValue.startsWith('day:')) {
       scope = 'day';
       const parsedDay = Number(pdfScopeValue.slice(4));
-      if (Number.isFinite(parsedDay) && parsedDay >= 1) {
-        selectedDayNum = parsedDay;
-      }
+      if (Number.isFinite(parsedDay) && parsedDay >= 1) selectedDayNum = parsedDay;
     }
-
     const roundDayMap = new Map(rounds.map((r) => [r.roundNumber, r.dayNumber || 1]));
-    const scopeMatches = matches.filter((m) => {
+    const count = matches.filter((m) => {
       if (scope === 'round') return m.roundNumber === selectedRoundNum;
       if (scope === 'day') return (roundDayMap.get(m.roundNumber) || 1) === selectedDayNum;
       return true;
-    });
+    }).length;
+    return { scope, selectedDayNum, count };
+  };
 
-    if (scopeMatches.length === 0) {
-      setActionError('Belum ada data hilir aduan pacu pada cakupan yang dipilih untuk dicetak ke PDF.');
+  const handleDownloadPdf = () => {
+    const { scope, selectedDayNum, count } = resolveScopeArgs();
+    if (count === 0) {
+      setActionError('Belum ada data hilir pada cakupan yang dipilih untuk dicetak.');
       return;
     }
     setActionError(null);
@@ -609,6 +1162,65 @@ export function EventDrawWorkspace({
     });
   };
 
+  const handleDownloadImage = () => {
+    const { scope, selectedDayNum, count } = resolveScopeArgs();
+    if (count === 0) {
+      setActionError('Belum ada data hilir pada cakupan yang dipilih untuk diekspor ke gambar.');
+      return;
+    }
+    setActionError(null);
+    exportAduanPacuImage({
+      event,
+      rounds,
+      matches,
+      allJalur,
+      scope,
+      selectedRoundNum,
+      selectedDayNum,
+      watermarkConfig,
+    });
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const text = await file.text();
+    setImportText(text);
+    setParsedImportRows(parseDrawImportText(text, allJalur));
+  };
+
+  const handleConfirmImportDraw = async () => {
+    if (!currentRoundObj || parsedImportRows.length === 0) return;
+    setImportingDraw(true);
+    setActionError(null);
+    setActionNotice(null);
+    try {
+      const res = await adminImportEventDraw(
+        event.id,
+        currentRoundObj.id,
+        parsedImportRows.map((r) => ({
+          matchOrder: r.matchOrder,
+          kiriId: r.kiriId,
+          kiriName: r.kiriName,
+          kananId: r.kananId,
+          kananName: r.kananName,
+          isBay: r.isBay,
+          winnerSide: r.winnerSide,
+          keterangan: r.keterangan,
+        }))
+      );
+      setImportText('');
+      setParsedImportRows([]);
+      setActionNotice(`${res.importedCount} baris undian berhasil diimpor ke Putaran ${selectedRoundNum}.`);
+      setSubTab('undian');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Gagal mengimpor hasil undian.');
+    } finally {
+      setImportingDraw(false);
+    }
+  };
+
   const handleOpenManualModal = (preselectedKiriId?: string) => {
     const unpaired = primaryModalPool.filter((j) => !scheduledJalurIdsInRound.has(j.id));
     const defaultPool = unpaired.length > 0 ? unpaired : primaryModalPool;
@@ -617,15 +1229,14 @@ export function EventDrawWorkspace({
 
     const usedOrders = new Set(currentRoundMatches.map((m) => m.matchOrder));
     let suggestedOrder = 1;
-    while (usedOrders.has(suggestedOrder)) {
-      suggestedOrder += 1;
-    }
+    while (usedOrders.has(suggestedOrder)) suggestedOrder += 1;
 
     setManualMatchOrder(String(suggestedOrder));
     setManualKiriId(chosenKiriId);
     setManualKananChoice(defaultKanan?.id || '');
     setManualKiriSearch('');
     setManualKananSearch('');
+    setManualMatchType(isFinalSegitigaRound ? 'final_segitiga' : 'regular');
     setManualNote('');
     setActionError(null);
     setManualModalOpen(true);
@@ -650,6 +1261,8 @@ export function EventDrawWorkspace({
       return;
     }
 
+    const resolvedMatchType: MatchType = isBayChoice ? 'regular' : manualMatchType;
+
     setBusyAction(true);
     setActionError(null);
     try {
@@ -661,6 +1274,7 @@ export function EventDrawWorkspace({
         kiriId: kiri?.id || '',
         kananId: kanan?.id || '',
         isBay: isBayChoice,
+        matchType: resolvedMatchType,
         keterangan: manualNote.trim(),
       });
       setManualModalOpen(false);
@@ -669,27 +1283,6 @@ export function EventDrawWorkspace({
     } finally {
       setBusyAction(false);
     }
-  };
-
-  const handleOpenAssignOpponentModal = (match: PacuMatch) => {
-    const candidateWaiting = allJalur.find(
-      (j) => j.id !== match.jalurKiriId && waitingSoloJalurIdsInRound.has(j.id)
-    );
-    const candidateOther = allJalur.find(
-      (j) =>
-        j.id !== match.jalurKiriId &&
-        !scheduledJalurIdsInRound.has(j.id) &&
-        (participatingJalur.length === 0 || participatingJalur.some((p) => p.id === j.id))
-    );
-    setAssignTargetMatch(match);
-    setAssignKananSearch('');
-    setAssignKananId(
-      candidateWaiting?.id ||
-        candidateOther?.id ||
-        allJalur.find((j) => j.id !== match.jalurKiriId)?.id ||
-        ''
-    );
-    setActionError(null);
   };
 
   const handleConfirmAssignOpponent = async (e: React.FormEvent) => {
@@ -727,9 +1320,7 @@ export function EventDrawWorkspace({
     setBusyAction(true);
     setActionError(null);
     if (side !== 'none') {
-      setMatches((prev) =>
-        prev.map((m) => (m.id === matchId ? { ...m, isRacing: false } : m))
-      );
+      setMatches((prev) => prev.map((m) => (m.id === matchId ? { ...m, isRacing: false } : m)));
     }
     try {
       await setMatchWinner(matchId, side);
@@ -743,9 +1334,7 @@ export function EventDrawWorkspace({
   const handleToggleRacing = async (matchId: string, nextRacing: boolean) => {
     setBusyAction(true);
     setActionError(null);
-    setMatches((prev) =>
-      prev.map((m) => (m.id === matchId ? { ...m, isRacing: nextRacing } : m))
-    );
+    setMatches((prev) => prev.map((m) => (m.id === matchId ? { ...m, isRacing: nextRacing } : m)));
     try {
       await setMatchRacing(matchId, nextRacing);
     } catch (err) {
@@ -771,7 +1360,6 @@ export function EventDrawWorkspace({
     }
   };
 
-  // Pool of opponents for "Cabut Undi / Pilih Lawan" modal
   const assignOpponentPools = useMemo(() => {
     if (!assignTargetMatch) {
       return { waiting: [] as Jalur[], otherParticipants: [] as Jalur[], rest: [] as Jalur[] };
@@ -792,11 +1380,25 @@ export function EventDrawWorkspace({
     return { waiting, otherParticipants, rest };
   }, [assignTargetMatch, allJalur, waitingSoloJalurIdsInRound, participatingJalur]);
 
+  // 6 Sub-buttons below Event Banner (#19) — Dynamic labels editable by Admin
+  const SUB_TABS: { id: EventWorkspaceTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: 'info', label: portalSettings.eventTabInfoLabel || 'a. Info Event', icon: Info },
+    {
+      id: 'peserta',
+      label: `${portalSettings.eventTabPesertaLabel || 'b. Peserta'} (${participatingJalur.length})`,
+      icon: Users,
+    },
+    { id: 'undian', label: portalSettings.eventTabUndianLabel || 'c. Undian', icon: Swords },
+    { id: 'statistik', label: portalSettings.eventTabStatistikLabel || 'd. Statistik Jalan', icon: BarChart3 },
+    { id: 'prestasi', label: portalSettings.eventTabPrestasiLabel || 'e. Prestasi', icon: Trophy },
+    { id: 'cetak', label: portalSettings.eventTabCetakLabel || 'f. Cetak Undian', icon: Printer },
+  ];
+
   return (
     <div className="space-y-6">
-      {/* Back & Visual Event Banner Header */}
-      <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden shadow-xs dark:shadow-none">
-        <div className="relative h-52 sm:h-64 bg-black overflow-hidden">
+      {/* Top Banner + 6 Sub-Buttons (#19) */}
+      <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
+        <div className="relative h-52 sm:h-64 bg-slate-950 overflow-hidden">
           <SafeMediaImage
             src={event.fotoUrl}
             fallbackSrc={DEFAULT_EVENT_IMAGE}
@@ -804,151 +1406,566 @@ export function EventDrawWorkspace({
             variant="event"
             className="w-full h-full object-cover"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#0B0909] via-[#140A0A]/65 to-black/35" />
+          <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/60 to-black/30" />
 
-          <div className="absolute inset-0 p-5 sm:p-6 flex flex-col justify-between">
-            <div>
+          <div className="absolute inset-0 p-4 sm:p-6 flex flex-col justify-between">
+            <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={onBack}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-stone-100 bg-black/65 hover:bg-black/85 border border-amber-500/30 rounded-lg transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-black/65 hover:bg-black/85 border border-white/20 rounded-lg transition-colors cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5 text-amber-400" />
-                <span>Kembali ke Daftar Iven</span>
+                <span>Kembali</span>
               </button>
+
+              {event.streamUrl && (
+                <a
+                  href={event.streamUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-red-600/90 hover:bg-red-500 rounded-lg"
+                >
+                  <Radio className="w-3.5 h-3.5 animate-pulse" />
+                  <span>Live Stream</span>
+                </a>
+              )}
             </div>
 
-            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
               <div>
-                <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
                   <EventStatusLabel status={event.status} light />
-                  <span className="text-stone-400" aria-hidden="true">·</span>
+                  <span className="text-slate-400" aria-hidden="true">·</span>
                   <span className="font-mono font-semibold text-amber-300 tabular-nums">
                     +{event.winPoints} poin/menang
                   </span>
                 </div>
-                <h1 className="mt-1.5 font-display text-2xl sm:text-3xl font-bold text-white tracking-tight">
+                <h1 className="mt-1 font-display text-xl sm:text-3xl font-extrabold text-white tracking-tight">
                   {event.namaIven}
                 </h1>
-                <p className="mt-1 text-xs sm:text-sm text-stone-200 flex flex-wrap items-center gap-x-2 gap-y-1">
+                <p className="mt-1 text-xs sm:text-sm text-slate-200 flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span>
                     {event.lokasi} · {formatEventDateRange(event.tanggalMulai, event.tanggalSelesai)} ·{' '}
-                    <span className="font-mono tabular-nums text-amber-200">{participatingJalur.length} jalur peserta</span>
+                    <span className="font-mono tabular-nums text-amber-300">
+                      {participatingJalur.length} terdaftar
+                      {event.estimatedJalurCount ? ` / perkiraan ${event.estimatedJalurCount} jalur` : ''}
+                    </span>
                   </span>
                   {isAdminMode && onEditEvent && (
                     <button
                       type="button"
                       onClick={onEditEvent}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-amber-200 bg-black/60 hover:bg-black/80 border border-amber-400/45 rounded transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-amber-200 bg-black/60 hover:bg-black/80 border border-amber-400/45 rounded cursor-pointer"
                     >
                       <Pencil className="w-3 h-3" />
-                      <span>Ubah Jadwal / Info</span>
+                      <span>Ubah Info Iven</span>
                     </button>
                   )}
                 </p>
               </div>
 
               {event.championJalurName && (
-                <div className="px-4 py-2.5 bg-black/80 border border-amber-400/55 rounded-lg flex items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => event.championJalurId && onOpenJalurProfile?.(event.championJalurId)}
+                  className="px-4 py-2 bg-black/80 border border-amber-400/55 rounded-xl flex items-center gap-2.5 shrink-0 text-left hover:border-amber-300 cursor-pointer"
+                >
                   <Crown className="w-5 h-5 text-amber-400 shrink-0" />
                   <div>
-                    <p className="text-xs text-amber-300 font-medium">Juara Iven</p>
-                    <p className="text-sm font-bold text-white">{event.championJalurName}</p>
+                    <p className="text-[11px] text-amber-300 font-medium">Juara 1 Iven</p>
+                    <p className="text-sm font-bold text-white hover:underline">{event.championJalurName}</p>
                   </div>
-                </div>
+                </button>
               )}
             </div>
           </div>
         </div>
 
-        {/* Sub-Tabs */}
-        <div className="px-5 sm:px-6 py-3.5 bg-[#FAF7F4] dark:bg-[#110D0D] border-t border-stone-200 dark:border-[#2A1D1D] flex items-center justify-between gap-4">
-          <div className="flex items-center gap-1 p-1 bg-stone-100 dark:bg-[#0B0909] border border-stone-200 dark:border-[#2A1D1D] rounded-lg w-fit">
-            <button
-              type="button"
-              onClick={() => setSubTab('bagan')}
-              className={`px-4 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                subTab === 'bagan'
-                  ? 'bg-red-700 text-white'
-                  : 'text-stone-600 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100'
-              }`}
-            >
-              Bagan &amp; Putaran Hilir
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('peserta')}
-              className={`px-4 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                subTab === 'peserta'
-                  ? 'bg-red-700 text-white'
-                  : 'text-stone-600 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100'
-              }`}
-            >
-              Peserta Jalur ({participatingJalur.length})
-            </button>
+        {/* 6 Sub-Buttons Bar (#19) — Mobile scrollable without clipping (#8) */}
+        <div className="px-4 sm:px-6 py-3 bg-slate-50 dark:bg-slate-900/70 border-t border-slate-200 dark:border-slate-800 overflow-x-auto">
+          <div className="flex items-center gap-1.5 min-w-max">
+            {SUB_TABS.map((tab) => {
+              const Icon = tab.icon;
+              const active = subTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSubTab(tab.id)}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? 'bg-theme-primary shadow-xs'
+                      : 'bg-white dark:bg-[#0F172A] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
 
-      {/* BAGAN & PUTARAN TAB */}
-      {subTab === 'bagan' && (
-        <div className="space-y-5">
-          {/* Automatic Head-to-Head Meeting Detection Banner inside Bagan */}
-          {h2hMeetingsInEvent.length > 0 && h2hPair && (
-            <div className="bg-gradient-to-r from-red-50 via-white to-amber-50 dark:from-red-950/80 dark:via-[#1C1111] dark:to-amber-950/50 border border-amber-400 dark:border-amber-400/60 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 text-xs font-semibold text-amber-800 dark:text-amber-300">
-                  <Swords className="w-4 h-4 shrink-0" />
-                  <span>Pertemuan Head to Head Pilihan Anda Terdeteksi di Bagan Ini</span>
-                </div>
-                <p className="text-sm font-bold text-stone-900 dark:text-white">
-                  {jalurById.get(h2hPair[0])?.namaJalur || 'Jalur A'} vs{' '}
-                  {jalurById.get(h2hPair[1])?.namaJalur || 'Jalur B'}
-                </p>
-                <p className="text-xs text-stone-700 dark:text-stone-300 font-mono tabular-nums">
-                  {h2hMeetingsInEvent
-                    .map((m) => {
-                      const r = rounds.find((rnd) => rnd.roundNumber === m.roundNumber);
-                      return `Hari ke-${r?.dayNumber || 1} · Putaran ke-${m.roundNumber} · Hilir ke-${m.matchOrder}`;
-                    })
-                    .join(' | ')}
+      {/* Global Action Banners */}
+      {actionError && (
+        <div className="p-3.5 text-xs text-red-800 bg-red-50 border border-red-200 dark:text-red-200 dark:bg-red-950/60 dark:border-red-800/70 rounded-xl flex items-center justify-between gap-3">
+          <span>{actionError}</span>
+          <button type="button" onClick={() => setActionError(null)} className="cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+      {actionNotice && (
+        <div className="p-3.5 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 dark:text-emerald-200 dark:bg-emerald-950/60 dark:border-emerald-800/70 rounded-xl flex items-center justify-between gap-3">
+          <span>{actionNotice}</span>
+          <button type="button" onClick={() => setActionNotice(null)} className="cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* ==================== A. INFO EVENT TAB ==================== */}
+      {subTab === 'info' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            {[
+              { label: 'Jalur Terdaftar', value: participatingJalur.length },
+              { label: 'Perkiraan Jalur', value: event.estimatedJalurCount || participatingJalur.length },
+              { label: 'Jumlah Hari', value: availableDays.length || 1 },
+              { label: 'Jumlah Hilir', value: matches.length },
+            ].map((item) => (
+              <div
+                key={item.label}
+                className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-4"
+              >
+                <p className="text-xs text-slate-500 dark:text-slate-400">{item.label}</p>
+                <p className="mt-1 font-display text-2xl font-extrabold text-theme-primary tabular-nums">
+                  {item.value}
                 </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+            ))}
+          </div>
+
+          <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-3">
+            <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+              Keterangan &amp; Informasi Iven
+            </h2>
+            <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+              {event.description?.trim() ||
+                `Perlombaan Pacu Jalur resmi ${event.namaIven} bertempat di ${event.lokasi} pada tanggal ${formatEventDateRange(
+                  event.tanggalMulai,
+                  event.tanggalSelesai
+                )}. Menggunakan sistem gugur Jalan Kiri vs Jalan Kanan serta Final Segitiga apabila tersisa 3 jalur.`}
+            </p>
+            <div className="pt-2 flex flex-wrap items-center gap-4 text-xs text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-theme-accent" />
+                {event.lokasi}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-theme-accent" />
+                {formatEventDateRange(event.tanggalMulai, event.tanggalSelesai)}
+              </span>
+              <span>
+                Booking Belum Bernama: {bookingSlotsDraft.length} slot
+              </span>
+            </div>
+          </div>
+
+          {/* Galeri Iven */}
+          <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <ImageIcon className="w-5 h-5 text-theme-accent" />
+                <span>Galeri Iven ({eventGalleryDraft.length})</span>
+              </h2>
+            </div>
+
+            {isAdminMode && (
+              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 space-y-3">
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  Tambah Foto Galeri Iven (Admin)
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+                  <ImagePickerField
+                    label="Foto Dokumentasi Iven"
+                    value={newGalleryUrl}
+                    onChange={setNewGalleryUrl}
+                  />
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Keterangan Foto
+                      </label>
+                      <input
+                        type="text"
+                        value={newGalleryCaption}
+                        onChange={(e) => setNewGalleryCaption(e.target.value)}
+                        placeholder="Contoh: Pembukaan di Tepian..."
+                        className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={savingDetails || !newGalleryUrl.trim()}
+                      onClick={() => {
+                        const next = [
+                          ...eventGalleryDraft,
+                          {
+                            id: `eg_${Date.now()}`,
+                            imageUrl: newGalleryUrl.trim(),
+                            caption: newGalleryCaption.trim() || event.namaIven,
+                          },
+                        ];
+                        void handleSaveEventGallery(next);
+                        setNewGalleryUrl('');
+                        setNewGalleryCaption('');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg bg-theme-primary disabled:opacity-50 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Tambahkan ke Galeri Iven</span>
+                    </button>
+                  </div>
+                </div>
+                {detailsMsg && <p className="text-xs text-emerald-600 dark:text-emerald-400">{detailsMsg}</p>}
+              </div>
+            )}
+
+            {eventGalleryDraft.length === 0 ? (
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 py-4">
+                Belum ada foto tambahan pada galeri iven ini.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {eventGalleryDraft.map((item) => (
+                  <div
+                    key={item.id}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-slate-50 dark:bg-slate-900/60"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setGalleryLightbox(item)}
+                      className="w-full aspect-[16/10] bg-black overflow-hidden block cursor-pointer"
+                    >
+                      <img
+                        src={item.imageUrl}
+                        alt={item.caption}
+                        className="w-full h-full object-cover hover:scale-105 transition-transform"
+                      />
+                    </button>
+                    <div className="p-3 flex items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-700 dark:text-slate-200 truncate">{item.caption}</span>
+                      {isAdminMode && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleSaveEventGallery(
+                              eventGalleryDraft.filter((g) => g.id !== item.id)
+                            )
+                          }
+                          className="text-red-600 hover:text-red-700 shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== B. PESERTA & BOOKING SLOTS TAB ==================== */}
+      {subTab === 'peserta' && (
+        <div className="space-y-6">
+          {/* Recap Summary */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Perkiraan Jalur Ikut</p>
+              <p className="mt-1 font-display text-2xl font-extrabold text-theme-primary tabular-nums">
+                {event.estimatedJalurCount || participatingJalur.length} Jalur
+              </p>
+            </div>
+            <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Sudah Terdaftar (Ada Nama)</p>
+              <p className="mt-1 font-display text-2xl font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                {participatingJalur.length} Jalur
+              </p>
+            </div>
+            <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Booking Belum Ada Nama Jalur</p>
+              <p className="mt-1 font-display text-2xl font-extrabold text-amber-600 dark:text-amber-400 tabular-nums">
+                {bookingSlotsDraft.length} Slot
+              </p>
+            </div>
+          </div>
+
+          {isAdminMode ? (
+            <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-6">
+              {/* Perkiraan & Simpan */}
+              <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
+                <div className="flex flex-wrap items-end gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Perkiraan Jumlah Jalur yang Ikut
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={250}
+                      value={estimatedDraft}
+                      onChange={(e) => setEstimatedDraft(e.target.value)}
+                      className="w-36 px-3 py-2 text-sm font-mono font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                    />
+                  </div>
+                  <div className="text-xs text-slate-600 dark:text-slate-400">
+                    Terceklis:{' '}
+                    <strong className="text-theme-primary">{selectedParticipantIds.length}</strong> jalur ·
+                    Booking:{' '}
+                    <strong className="text-amber-600 dark:text-amber-400">{bookingSlotsDraft.length}</strong>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  {participantsSavedMsg && (
+                    <span className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold">
+                      Tersimpan
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={savingParticipants}
+                    onClick={() => void handleSaveParticipantsAndBooking()}
+                    className="px-4 py-2 text-xs font-bold rounded-lg bg-theme-primary disabled:opacity-50 cursor-pointer"
+                  >
+                    {savingParticipants ? 'Menyimpan...' : 'Simpan Peserta, Perkiraan & Booking'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Multi-Checkbox Participant Picker (#16) */}
+              <div className="space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                      Pilih Jalur Peserta (Bisa Ceklis Langsung Banyak)
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Hanya jalur yang diceklis di sini yang akan muncul pada daftar undian Putaran 1.
+                    </p>
+                  </div>
+                  <div className="relative w-full sm:w-64">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={participantSearch}
+                      onChange={(e) => setParticipantSearch(e.target.value)}
+                      placeholder="Cari jalur atau desa..."
+                      className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-96 overflow-y-auto p-1">
+                  {filteredMasterJalur.map((j) => {
+                    const checked = selectedParticipantIds.includes(j.id);
+                    return (
+                      <label
+                        key={j.id}
+                        className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-theme-soft border-amber-500/70'
+                            : 'bg-slate-50 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800 hover:border-slate-400'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => handleToggleParticipant(j.id)}
+                          className="mt-0.5 accent-[var(--theme-primary)] w-4 h-4 shrink-0 cursor-pointer"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                            {j.namaJalur}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {j.desaAsal}, {j.kecamatanAsal}
+                          </p>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Booking Slots without Jalur Name (#19b) */}
+              <div className="pt-5 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Daftar Booking Slot (Belum Ada Nama Jalur)
+                </h3>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={newBookingLabel}
+                    onChange={(e) => setNewBookingLabel(e.target.value)}
+                    placeholder="Label booking (misal: Utusan Kec. Cerenti #1)"
+                    className="flex-1 px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                  />
+                  <input
+                    type="text"
+                    value={newBookingNote}
+                    onChange={(e) => setNewBookingNote(e.target.value)}
+                    placeholder="Catatan (opsional)"
+                    className="sm:w-56 px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddBookingSlot}
+                    className="px-4 py-2 text-xs font-bold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer shrink-0"
+                  >
+                    + Tambah Booking
+                  </button>
+                </div>
+                {bookingSlotsDraft.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {bookingSlotsDraft.map((bk, idx) => (
+                      <div
+                        key={bk.id}
+                        className="p-3 rounded-lg border border-dashed border-amber-400/70 bg-amber-50/40 dark:bg-amber-950/15 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-900 dark:text-white truncate">
+                            #{idx + 1} · {bk.label}
+                          </p>
+                          {bk.catatan && (
+                            <p className="text-[11px] text-slate-500 truncate">{bk.catatan}</p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setBookingSlotsDraft((prev) => prev.filter((item) => item.id !== bk.id))
+                          }
+                          className="text-red-600 hover:text-red-700 shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            /* Public/User View of Registered Participants + Booking Slots */
+            <div className="space-y-6">
+              <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+                <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                  Jalur Terdaftar di Iven Ini ({participatingJalur.length})
+                </h2>
+                {participatingJalur.length === 0 ? (
+                  <p className="text-xs sm:text-sm text-slate-500">
+                    Belum ada jalur peserta yang didaftarkan oleh panitia.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {participatingJalur.map((j, idx) => (
+                      <button
+                        key={j.id}
+                        type="button"
+                        onClick={() => onOpenJalurProfile?.(j.id)}
+                        className="flex items-center gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 hover:border-amber-500/60 text-left transition-colors cursor-pointer"
+                      >
+                        <span className="font-mono text-xs font-bold text-theme-accent w-6 shrink-0 tabular-nums">
+                          {idx + 1}.
+                        </span>
+                        <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-slate-900">
+                          <SafeMediaImage
+                            src={j.fotoUrl}
+                            fallbackSrc={DEFAULT_JALUR_IMAGE}
+                            alt={j.namaJalur}
+                            variant="jalur"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate hover:underline">
+                            {j.namaJalur}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {j.desaAsal}, {j.kecamatanAsal}
+                          </p>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {bookingSlotsDraft.length > 0 && (
+                <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-3">
+                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                    Booking Slot (Menunggu Nama Jalur) ({bookingSlotsDraft.length})
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {bookingSlotsDraft.map((bk, idx) => (
+                      <div
+                        key={bk.id}
+                        className="p-3 rounded-xl border border-dashed border-amber-400/70 bg-amber-50/40 dark:bg-amber-950/15 text-xs"
+                      >
+                        <p className="font-bold text-slate-900 dark:text-white">
+                          Slot #{idx + 1} · {bk.label}
+                        </p>
+                        {bk.catatan && (
+                          <p className="text-slate-500 dark:text-slate-400 mt-0.5">{bk.catatan}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== C. UNDIAN TAB (#16 DRAG & DROP + MULTI-CHECKBOX + FINAL SEGITIGA) ==================== */}
+      {subTab === 'undian' && (
+        <div className="space-y-5">
+          {/* H2H Alert inside Draw */}
+          {h2hMeetingsInEvent.length > 0 && h2hPair && (
+            <div className="bg-theme-soft border border-amber-400/70 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold text-theme-accent flex items-center gap-1.5">
+                  <Swords className="w-4 h-4" />
+                  <span>Pertemuan Head to Head Terdeteksi</span>
+                </p>
+                <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
+                  {jalurById.get(h2hPair[0])?.namaJalur} vs {jalurById.get(h2hPair[1])?.namaJalur}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
                 {h2hMeetingsInEvent.map((m) => (
                   <button
                     key={m.id}
                     type="button"
                     onClick={() => setSelectedRoundNum(m.roundNumber)}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                      selectedRoundNum === m.roundNumber
-                        ? 'bg-amber-400 text-neutral-950'
-                        : 'bg-white text-amber-800 border border-amber-400 hover:bg-amber-50 dark:bg-[#1B1414] dark:text-amber-300 dark:border-amber-500/40 dark:hover:bg-[#261C1C]'
-                    }`}
+                    className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-400 text-slate-950 cursor-pointer"
                   >
-                    Buka Putaran ke-{m.roundNumber} · Hilir ke-{m.matchOrder}
+                    Buka Putaran {m.roundNumber} · Hilir #{m.matchOrder}
                   </button>
                 ))}
               </div>
             </div>
           )}
 
-          {actionError && (
-            <div className="p-3.5 text-xs text-red-800 bg-red-50 border border-red-200 dark:text-red-200 dark:bg-red-950/60 dark:border-red-800/70 rounded-xl flex items-center justify-between gap-3">
-              <span>{actionError}</span>
-              <button
-                type="button"
-                onClick={() => setActionError(null)}
-                className="text-red-700 hover:text-red-900 dark:text-red-300 dark:hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-
-          {/* Round Navigation & Hari / Putaran Editor */}
-          <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-5 space-y-4">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          {/* Round Bar & View Controls */}
+          <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 {rounds.map((r) => {
                   const active = r.roundNumber === selectedRoundNum;
@@ -957,17 +1974,17 @@ export function EventDrawWorkspace({
                       key={r.id}
                       type="button"
                       onClick={() => setSelectedRoundNum(r.roundNumber)}
-                      className={`px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                      className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
                         active
-                          ? 'bg-red-700 text-white border-red-600'
-                          : 'bg-[#FAF7F4] text-stone-700 border-stone-300 hover:border-red-400 hover:text-red-700 dark:bg-[#0B0909] dark:text-stone-300 dark:border-[#2D2020] dark:hover:border-amber-500/40 dark:hover:text-amber-200'
+                          ? 'bg-theme-primary border-transparent'
+                          : 'bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
                       }`}
                     >
-                      <span className="font-mono tabular-nums">
-                        Hari ke-{r.dayNumber || 1} · Putaran ke-{r.roundNumber}
+                      <span className="tabular-nums">
+                        Hari {r.dayNumber || 1} · Put. {r.roundNumber}
                       </span>
                       {r.roundName && r.roundName !== `Putaran ${r.roundNumber}` && (
-                        <span className="ml-1.5 opacity-90">({r.roundName})</span>
+                        <span className="ml-1 opacity-90">({r.roundName})</span>
                       )}
                     </button>
                   );
@@ -975,9 +1992,8 @@ export function EventDrawWorkspace({
                 {isAdminMode && (
                   <button
                     type="button"
-                    disabled={busyAction}
                     onClick={handleOpenAddRoundModal}
-                    className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-stone-700 bg-[#FAF7F4] hover:border-red-500 hover:text-red-700 border border-dashed border-stone-300 dark:text-stone-300 dark:bg-[#0B0909] dark:hover:border-amber-400/50 dark:hover:text-amber-300 dark:border-[#3B2A2A] rounded-lg transition-colors whitespace-nowrap disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold rounded-lg border border-dashed border-slate-300 dark:border-slate-700 hover:border-amber-500 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Putaran Baru</span>
@@ -986,15 +2002,14 @@ export function EventDrawWorkspace({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {/* View Mode Toggle: Tabel | Kartu */}
-                <div className="inline-flex items-center p-1 bg-stone-100 dark:bg-[#0B0909] border border-stone-200 dark:border-[#2A1D1D] rounded-lg">
+                <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
                   <button
                     type="button"
                     onClick={() => setViewMode('table')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
                       viewMode === 'table'
-                        ? 'bg-red-700 text-white'
-                        : 'text-stone-600 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100'
+                        ? 'bg-theme-primary'
+                        : 'text-slate-600 dark:text-slate-400'
                     }`}
                   >
                     <Table2 className="w-3.5 h-3.5" />
@@ -1003,10 +2018,10 @@ export function EventDrawWorkspace({
                   <button
                     type="button"
                     onClick={() => setViewMode('cards')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
                       viewMode === 'cards'
-                        ? 'bg-red-700 text-white'
-                        : 'text-stone-600 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100'
+                        ? 'bg-theme-primary'
+                        : 'text-slate-600 dark:text-slate-400'
                     }`}
                   >
                     <LayoutGrid className="w-3.5 h-3.5" />
@@ -1014,31 +2029,14 @@ export function EventDrawWorkspace({
                   </button>
                 </div>
 
-                {/* PDF Download Controls */}
-                <div className="inline-flex items-center rounded-lg border border-stone-300 dark:border-[#332424] bg-[#FAF7F4] dark:bg-[#0B0909] overflow-hidden">
-                  <select
-                    aria-label="Cakupan PDF"
-                    value={pdfScopeValue}
-                    onChange={(e) => setPdfScopeValue(e.target.value)}
-                    className="px-2.5 py-2 text-xs font-medium bg-transparent text-stone-700 dark:text-stone-300 focus:outline-none cursor-pointer"
-                  >
-                    <option value="round">Putaran Ini (Put. {selectedRoundNum})</option>
-                    {availableDays.map((dayNum) => (
-                      <option key={dayNum} value={`day:${dayNum}`}>
-                        Hari ke-{dayNum} (Semua Putaran)
-                      </option>
-                    ))}
-                    <option value="all">Semua Hari (Seluruh Iven)</option>
-                  </select>
-                  <button
-                    type="button"
-                    onClick={handleDownloadPdf}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Download PDF</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('cetak')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-theme-accent" />
+                  <span>PDF / PNG</span>
+                </button>
 
                 {isAdminMode && currentRoundObj && (
                   <>
@@ -1046,107 +2044,88 @@ export function EventDrawWorkspace({
                       type="button"
                       disabled={busyAction}
                       onClick={handleOpenSlotsModal}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-stone-800 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-100 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 cursor-pointer"
                     >
-                      <Hash className="w-3.5 h-3.5 text-red-700 dark:text-amber-400" />
+                      <Hash className="w-3.5 h-3.5 text-theme-accent" />
                       <span>Atur Jumlah Jalur</span>
                     </button>
                     <button
                       type="button"
-                      disabled={busyAction || allJalur.length === 0}
+                      disabled={busyAction}
                       onClick={() => handleOpenManualModal()}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-neutral-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>Tambah Hilir</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setWatermarkModalOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 dark:text-amber-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      title="Atur kop surat tengah atas, warna ekspor, dan watermark PDF"
-                    >
-                      <Stamp className="w-3.5 h-3.5" />
-                      <span>Setting Kop &amp; PDF</span>
                     </button>
                   </>
                 )}
               </div>
             </div>
 
-            {/* Selected Round Header + Editable Hari ke / Putaran ke / Nama */}
+            {/* Selected Round Meta + Next Round / Final Segitiga / Crown Champion */}
             {currentRoundObj && (
-              <div className="pt-4 border-t border-stone-200 dark:border-[#221818] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2.5">
                   {editingRoundId === currentRoundObj.id ? (
-                    <div className="space-y-2 w-full">
+                    <div className="space-y-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        <label className="text-xs text-stone-600 dark:text-stone-400">
-                          Hari ke-:
-                          <input
-                            type="number"
-                            min={1}
-                            max={SCHEMA_LIMITS.DAY_NUMBER_MAX}
-                            value={roundDayDraft}
-                            onChange={(e) => setRoundDayDraft(e.target.value)}
-                            className="ml-1.5 w-16 px-2.5 py-1.5 text-sm font-mono bg-[#FAF7F4] text-stone-900 border border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-amber-400 rounded-md focus:outline-none"
-                          />
-                        </label>
-                        <label className="text-xs text-stone-600 dark:text-stone-400">
-                          Putaran ke-:
-                          <input
-                            type="number"
-                            min={1}
-                            max={20}
-                            value={roundNumberDraft}
-                            onChange={(e) => setRoundNumberDraft(e.target.value)}
-                            className="ml-1.5 w-16 px-2.5 py-1.5 text-sm font-mono bg-[#FAF7F4] text-stone-900 border border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-amber-400 rounded-md focus:outline-none"
-                          />
-                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={30}
+                          value={roundDayDraft}
+                          onChange={(e) => setRoundDayDraft(e.target.value)}
+                          className="w-16 px-2 py-1 text-xs font-mono border rounded bg-slate-50 dark:bg-slate-900"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          max={20}
+                          value={roundNumberDraft}
+                          onChange={(e) => setRoundNumberDraft(e.target.value)}
+                          className="w-16 px-2 py-1 text-xs font-mono border rounded bg-slate-50 dark:bg-slate-900"
+                        />
                         <input
                           type="text"
-                          maxLength={SCHEMA_LIMITS.ROUND_NAME_MAX}
                           value={roundNameDraft}
                           onChange={(e) => setRoundNameDraft(e.target.value)}
-                          placeholder="Nama putaran"
-                          className="px-3 py-1.5 text-sm bg-[#FAF7F4] text-stone-900 border border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-amber-400 rounded-md focus:outline-none"
+                          className="px-2.5 py-1 text-xs border rounded bg-slate-50 dark:bg-slate-900"
                         />
                         <button
                           type="button"
-                          disabled={busyAction}
                           onClick={() => void handleSaveRoundMeta(currentRoundObj.id)}
-                          className="p-1.5 text-neutral-950 bg-amber-400 hover:bg-amber-300 rounded-md cursor-pointer"
-                          title="Simpan hari dan putaran"
+                          className="p-1.5 rounded bg-amber-400 text-slate-950 cursor-pointer"
                         >
-                          <Check className="w-4 h-4" />
+                          <Check className="w-3.5 h-3.5" />
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            setEditingRoundId(null);
-                            setRoundError(null);
-                          }}
-                          className="p-1.5 text-stone-600 hover:text-stone-900 bg-stone-100 border border-stone-200 dark:text-stone-400 dark:hover:text-stone-100 dark:bg-[#1B1414] dark:border-transparent rounded-md cursor-pointer"
+                          onClick={() => setEditingRoundId(null)}
+                          className="p-1.5 rounded border cursor-pointer"
                         >
-                          <X className="w-4 h-4" />
+                          <X className="w-3.5 h-3.5" />
                         </button>
                       </div>
-                      {roundError && <p className="text-xs text-red-700 dark:text-red-300">{roundError}</p>}
+                      {roundError && <p className="text-xs text-red-600">{roundError}</p>}
                     </div>
                   ) : (
                     <>
-                      <h2 className="font-display text-lg font-bold text-red-700 dark:text-amber-300 tabular-nums">
+                      <h2 className="font-display text-base sm:text-lg font-bold text-theme-primary tabular-nums">
                         Hari ke-{currentRoundObj.dayNumber || 1} · Putaran ke-{currentRoundObj.roundNumber}
                         {currentRoundObj.roundName &&
                         currentRoundObj.roundName !== `Putaran ${currentRoundObj.roundNumber}`
                           ? ` — ${currentRoundObj.roundName}`
                           : ''}
                       </h2>
-                      {(currentRoundObj.targetJalurCount || currentRoundMatches.length > 0) && (
-                        <span className="text-xs font-mono text-stone-600 dark:text-stone-400 tabular-nums">
-                          {currentRoundObj.targetJalurCount
-                            ? `· ${currentRoundObj.targetJalurCount} Jalur → ${Math.ceil(currentRoundObj.targetJalurCount / 2)} Hilir${currentRoundObj.targetJalurCount % 2 === 1 ? ' (1 BAY)' : ''}`
-                            : `· ${currentRoundMatches.length} Hilir`}
+                      {isFinalSegitigaRound && (
+                        <span className="px-2 py-0.5 text-[11px] font-bold rounded bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40">
+                          Final Segitiga (3 Jalur · 2 Berlawan + 1 BAY)
+                        </span>
+                      )}
+                      {isSemifinalRound && (
+                        <span className="px-2 py-0.5 text-[11px] font-bold rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/35">
+                          Semifinal (4 Jalur · Otomatis Final &amp; Juara 3-4)
                         </span>
                       )}
                       {isAdminMode && (
@@ -1159,31 +2138,67 @@ export function EventDrawWorkspace({
                             setRoundNameDraft(currentRoundObj.roundName);
                             setRoundError(null);
                           }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-stone-700 hover:text-red-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:hover:text-amber-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#2D2020] rounded-md transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium border rounded bg-slate-50 dark:bg-slate-900 cursor-pointer"
                         >
                           <Pencil className="w-3 h-3" />
-                          <span>Atur Hari / Putaran</span>
+                          <span>Edit</span>
                         </button>
                       )}
                     </>
                   )}
                 </div>
 
-                {/* Next Round / Crown Champion Actions */}
-                {isAdminMode && currentRoundMatches.length > 0 && (
-                  <div className="flex items-center gap-2">
+                {isAdminMode && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {semifinalFollowupCandidate?.loserA && semifinalFollowupCandidate?.loserB && (
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => void handleGenerateSemifinalFollowup()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-sky-700 hover:bg-sky-600 rounded-lg cursor-pointer"
+                      >
+                        <Trophy className="w-3.5 h-3.5" />
+                        <span>
+                          Buat Final &amp; Perebutan Juara 3-4 (
+                          {semifinalFollowupCandidate.loserA.namaJalur} vs{' '}
+                          {semifinalFollowupCandidate.loserB.namaJalur})
+                        </span>
+                      </button>
+                    )}
+
+                    {finalSegitigaPlayoffCandidate?.bayTeam && finalSegitigaPlayoffCandidate?.triLoser && (
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => void handleGeneratePerebutanJuara2()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer"
+                      >
+                        <Swords className="w-3.5 h-3.5" />
+                        <span>
+                          Buat Perebutan Juara 2 ({finalSegitigaPlayoffCandidate.bayTeam.namaJalur} vs{' '}
+                          {finalSegitigaPlayoffCandidate.triLoser.namaJalur})
+                        </span>
+                      </button>
+                    )}
+
                     {roundWinners.length >= 2 && (
                       <button
                         type="button"
                         disabled={busyAction}
                         onClick={() => void handleCreateNextRound()}
-                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 rounded-lg cursor-pointer"
                       >
                         <ArrowRight className="w-3.5 h-3.5" />
                         <span>
                           {existingNextRound
-                            ? `Buka Putaran ke-${existingNextRound.roundNumber} (${roundWinners.length} Jalur Lolos)`
-                            : `Buat Putaran Berikutnya (${roundWinners.length} Jalur Lolos)`}
+                            ? `Buka Putaran ${existingNextRound.roundNumber} (${roundWinners.length} Lolos)`
+                            : roundWinners.length === 3
+                            ? 'Buat Final Segitiga (2 Berlawan + 1 BAY)'
+                            : roundWinners.length === 4
+                            ? 'Buat Putaran Semifinal (4 Jalur)'
+                            : semifinalFollowupCandidate
+                            ? 'Buat Final & Juara 3-4'
+                            : `Buat Putaran Berikutnya (${roundWinners.length} Lolos)`}
                         </span>
                       </button>
                     )}
@@ -1193,10 +2208,10 @@ export function EventDrawWorkspace({
                         type="button"
                         disabled={busyAction}
                         onClick={() => void handleCrownChampion()}
-                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-neutral-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer"
                       >
                         <Crown className="w-3.5 h-3.5" />
-                        <span>Tetapkan {roundWinners[0].namaJalur} sebagai Juara Iven</span>
+                        <span>Tetapkan {roundWinners[0].namaJalur} Juara 1</span>
                       </button>
                     )}
                   </div>
@@ -1205,109 +2220,104 @@ export function EventDrawWorkspace({
             )}
           </div>
 
-          {/* Keterangan Yang Menang Putaran Sebelumnya (default minimized) */}
-          {selectedRoundNum > 1 && (
-            <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setShowPrevRoundWinners((prev) => !prev)}
-                aria-expanded={showPrevRoundWinners}
-                className="w-full px-4 py-3 sm:px-5 sm:py-3.5 flex flex-wrap items-center justify-between gap-2.5 text-left hover:bg-[#FAF7F4] dark:hover:bg-[#191313] transition-colors cursor-pointer"
-              >
-                <div className="min-w-0 flex-1">
-                  <h3 className="font-display text-sm sm:text-base font-bold text-stone-900 dark:text-stone-100">
-                    Lolos
+          {/* #16: Admin Drag-and-Drop + Multi-Checkbox Pool Drawer (Filtered by Registered / Previous Winners) */}
+          {isAdminMode && (
+            <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-4 py-3 bg-slate-50 dark:bg-slate-900/70 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                    {selectedRoundNum > 1
+                      ? `Daftar Jalur Lolos Putaran ${selectedRoundNum - 1} (${availablePoolToDraw.length} Belum Masuk Tabel)`
+                      : `Daftar Jalur Terdaftar di Iven (${availablePoolToDraw.length} Belum Masuk Tabel)`}
                   </h3>
-                  {showPrevRoundWinners && (
-                    <p className="mt-0.5 text-xs text-stone-600 dark:text-stone-400">
-                      Pemenang putaran sebelumnya
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Seret (Drag &amp; Drop) jalur ke sel Jalan Kiri / Jalan Kanan tabel di bawah, atau ceklis beberapa jalur lalu klik Isi Otomatis.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {checkedPoolIds.length > 0 && currentRoundMatches.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => void handleQuickAssignCheckedPool()}
+                      className="px-3 py-1.5 text-xs font-bold rounded-lg bg-theme-primary cursor-pointer"
+                    >
+                      Masukkan {checkedPoolIds.length} Jalur ke Slot Kosong
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowPoolPanel((p) => !p)}
+                    className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 cursor-pointer"
+                  >
+                    {showPoolPanel ? 'Sembunyikan' : 'Tampilkan'}
+                  </button>
+                </div>
+              </div>
+
+              {showPoolPanel && (
+                <div className="p-4 space-y-3">
+                  <div className="relative max-w-xs">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={poolSearch}
+                      onChange={(e) => setPoolSearch(e.target.value)}
+                      placeholder="Filter jalur siap undi..."
+                      className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                    />
+                  </div>
+
+                  {eligiblePoolForRound.length === 0 ? (
+                    <p className="text-xs text-amber-700 dark:text-amber-300">
+                      {selectedRoundNum > 1
+                        ? `Belum ada pemenang yang diputuskan dari Putaran ke-${selectedRoundNum - 1}.`
+                        : 'Belum ada jalur yang ditandai ikut di tab "b. Peserta".'}
                     </p>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                  {previousRoundWinnerDetails.length > 0 && (
-                    <div className="text-[11px] sm:text-xs font-medium text-stone-700 dark:text-stone-300 tabular-nums">
-                      <span>{previousRoundWinnerDetails.length} Lolos</span>
-                      <span className="mx-1.5 text-stone-400">·</span>
-                      <span className="text-amber-700 dark:text-amber-300 font-semibold">
-                        {previousRoundWinnerDetails.filter((w) => w.scheduledMatchOrder === null).length} Belum
-                      </span>
-                      <span className="mx-1.5 text-stone-400">·</span>
-                      <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
-                        {previousRoundWinnerDetails.filter((w) => w.scheduledMatchOrder !== null).length} Terjadwal
-                      </span>
-                    </div>
-                  )}
-                  <span className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-stone-700 bg-stone-100 border border-stone-300 dark:text-amber-300 dark:bg-[#1B1414] dark:border-[#332424] rounded-md whitespace-nowrap">
-                    {showPrevRoundWinners ? (
-                      <>
-                        <ChevronUp className="w-3.5 h-3.5 shrink-0" />
-                        <span>Minimize</span>
-                      </>
-                    ) : (
-                      <>
-                        <ChevronDown className="w-3.5 h-3.5 shrink-0" />
-                        <span>Perbesar</span>
-                      </>
-                    )}
-                  </span>
-                </div>
-              </button>
-
-              {showPrevRoundWinners && (
-                <div className="px-4 pb-4 pt-3 sm:px-5 sm:pb-5 border-t border-stone-200 dark:border-[#241A1A]">
-                  {previousRoundWinnerDetails.length === 0 ? (
-                    <p className="text-xs text-stone-600 dark:text-stone-400">
-                      Belum ada pemenang yang ditetapkan pada Putaran ke-{selectedRoundNum - 1}.
+                  ) : availablePoolToDraw.length === 0 ? (
+                    <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium">
+                      Seluruh jalur yang memenuhi syarat pada putaran ini sudah masuk ke tabel hilir.
                     </p>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                      {previousRoundWinnerDetails.map((item) => {
-                        const isScheduled = item.scheduledMatchOrder !== null;
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-60 overflow-y-auto">
+                      {availablePoolToDraw.map((j) => {
+                        const checked = checkedPoolIds.includes(j.id);
                         return (
                           <div
-                            key={item.jalur.id}
-                            className={`p-3.5 rounded-lg border flex flex-col justify-between gap-2.5 ${
-                              isScheduled
-                                ? 'bg-[#FAF7F4] border-stone-200 dark:bg-[#0E0B0B] dark:border-[#241A1A]'
-                                : 'bg-amber-50/70 border-amber-300 dark:bg-[#19120D] dark:border-amber-500/40'
+                            key={j.id}
+                            draggable
+                            onDragStart={(e) => {
+                              setDraggedJalurId(j.id);
+                              e.dataTransfer.setData('text/plain', j.id);
+                            }}
+                            className={`flex items-center gap-2 p-2.5 rounded-lg border cursor-grab active:cursor-grabbing transition-colors ${
+                              checked
+                                ? 'bg-theme-soft border-amber-500/70'
+                                : 'bg-slate-50 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 hover:border-amber-400'
                             }`}
                           >
-                            <div className="min-w-0">
-                              <div className="flex items-center justify-between gap-2 text-xs">
-                                <span className="font-mono font-semibold text-red-700 dark:text-amber-300 tabular-nums">
-                                  {item.isBay ? `BAY Hilir ke-${item.sourceMatchOrder}` : `Menang Hilir ke-${item.sourceMatchOrder}`}
-                                </span>
-                                {isScheduled ? (
-                                  <span className="font-medium text-emerald-700 dark:text-emerald-400 tabular-nums">
-                                    Masuk Hilir ke-{item.scheduledMatchOrder}
-                                  </span>
-                                ) : (
-                                  <span className="font-semibold text-amber-800 dark:text-amber-300">
-                                    Belum masuk hilir
-                                  </span>
-                                )}
-                              </div>
-                              <p className="mt-1 text-sm font-bold text-stone-900 dark:text-stone-100 truncate">
-                                {item.jalur.namaJalur}
+                            <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setCheckedPoolIds((prev) =>
+                                  prev.includes(j.id)
+                                    ? prev.filter((id) => id !== j.id)
+                                    : [...prev, j.id]
+                                )
+                              }
+                              className="w-3.5 h-3.5 accent-[var(--theme-primary)] shrink-0 cursor-pointer"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                {j.namaJalur}
                               </p>
-                              <p className="text-xs text-stone-600 dark:text-stone-400 truncate">
-                                {item.jalur.desaAsal}, Kec. {item.jalur.kecamatanAsal}
-                                {item.jalur.kabupatenAsal ? `, ${item.jalur.kabupatenAsal}` : ''}
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                {j.desaAsal}, {j.kecamatanAsal}
                               </p>
                             </div>
-
-                            {isAdminMode && !isScheduled && (
-                              <button
-                                type="button"
-                                onClick={() => handleOpenManualModal(item.jalur.id)}
-                                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-red-700 hover:bg-red-600 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                              >
-                                <Plus className="w-3.5 h-3.5 shrink-0" />
-                                <span>Pasangkan di Hilir</span>
-                              </button>
-                            )}
                           </div>
                         );
                       })}
@@ -1318,213 +2328,235 @@ export function EventDrawWorkspace({
             </div>
           )}
 
-          {/* Live "Sedang Berpacu" Raised Popup (hidup nyala pelan) */}
-          {activeRacingMatches.length > 0 && (
-            <div className="space-y-2.5 sm:space-y-3">
-              {activeRacingMatches.map((liveMatch) => {
-                const liveRound = rounds.find((r) => r.roundNumber === liveMatch.roundNumber);
-                const isOtherRound = liveMatch.roundNumber !== selectedRoundNum;
-                return (
-                  <div
-                    key={`live-popup-${liveMatch.id}`}
-                    className="animate-racing-glow rounded-xl border-2 border-red-600 dark:border-amber-400 bg-gradient-to-r from-amber-50 via-white to-red-50 dark:from-[#26160D] dark:via-[#1F1212] dark:to-[#281212] p-3 sm:p-4 sm:px-5"
-                  >
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 sm:gap-3">
-                      <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0">
-                        <span
-                          className="animate-racing-lamp mt-1 sm:mt-0 w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full bg-red-600 dark:bg-amber-400 shadow-[0_0_12px_rgba(220,38,38,0.85)] dark:shadow-[0_0_12px_rgba(245,158,11,0.95)] shrink-0"
-                          aria-hidden="true"
-                        />
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-red-700 dark:text-amber-300">
-                            <span>Sedang Berpacu</span>
-                            <span className="text-stone-400" aria-hidden="true">·</span>
-                            <span className="font-mono tabular-nums">
-                              H{liveRound?.dayNumber || 1} · P{liveMatch.roundNumber} · Hilir #{liveMatch.matchOrder}
-                            </span>
-                          </div>
-                          <p className="mt-0.5 sm:mt-1 font-jalur text-sm sm:text-lg font-extrabold text-stone-950 dark:text-white leading-snug">
-                            <span className="text-red-700 dark:text-red-400 text-[10px] sm:text-xs font-sans font-bold uppercase mr-1">
-                              Kiri:
-                            </span>
-                            {liveMatch.jalurKiriName}
-                            <span className="mx-1.5 sm:mx-2 text-stone-400 font-sans text-[10px] sm:text-xs font-bold">VS</span>
-                            <span className="text-amber-700 dark:text-amber-400 text-[10px] sm:text-xs font-sans font-bold uppercase mr-1">
-                              Kanan:
-                            </span>
-                            {liveMatch.jalurKananName}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
-                        {isOtherRound && (
-                          <button
-                            type="button"
-                            onClick={() => setSelectedRoundNum(liveMatch.roundNumber)}
-                            className="px-2.5 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-xs font-semibold text-stone-800 bg-white hover:bg-stone-100 border border-stone-300 dark:text-amber-200 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-amber-500/40 rounded-lg cursor-pointer whitespace-nowrap"
-                          >
-                            Buka Putaran {liveMatch.roundNumber}
-                          </button>
-                        )}
-                        {isAdminMode && (
-                          <>
-                            <button
-                              type="button"
-                              disabled={busyAction}
-                              onClick={() => void handleSetWinner(liveMatch.id, 'kiri')}
-                              className="px-2.5 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
-                            >
-                              Menang Kiri
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busyAction}
-                              onClick={() => void handleSetWinner(liveMatch.id, 'kanan')}
-                              className="px-2.5 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
-                            >
-                              Menang Kanan
-                            </button>
-                          </>
-                        )}
-                      </div>
+          {/* Round 2+ Previous Winners Collapsible */}
+          {selectedRoundNum > 1 && previousRoundWinnerDetails.length > 0 && (
+            <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowPrevRoundWinners((p) => !p)}
+                className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-50 dark:hover:bg-slate-900/50 cursor-pointer"
+              >
+                <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                  Daftar Lolos dari Putaran {selectedRoundNum - 1} ({previousRoundWinnerDetails.length})
+                </span>
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-theme-accent">
+                  {showPrevRoundWinners ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                  <span>{showPrevRoundWinners ? 'Tutup' : 'Lihat Daftar'}</span>
+                </span>
+              </button>
+              {showPrevRoundWinners && (
+                <div className="p-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {previousRoundWinnerDetails.map((w) => (
+                    <div
+                      key={w.jalur.id}
+                      className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onOpenJalurProfile?.(w.jalur.id)}
+                        className="font-bold text-slate-900 dark:text-white hover:underline truncate text-left cursor-pointer"
+                      >
+                        {w.jalur.namaJalur}
+                      </button>
+                      <span
+                        className={`shrink-0 font-mono font-semibold ${
+                          w.scheduledMatchOrder
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-amber-600 dark:text-amber-300'
+                        }`}
+                      >
+                        {w.scheduledMatchOrder ? `Hilir #${w.scheduledMatchOrder}` : 'Belum masuk'}
+                      </span>
                     </div>
-                  </div>
-                );
-              })}
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
-          {/* Matches List (Table View & Card View) */}
+          {/* Active Racing Spotlight */}
+          {activeRacingMatches.length > 0 && (
+            <div className="space-y-2.5">
+              {activeRacingMatches.map((liveMatch) => (
+                <div
+                  key={`live-${liveMatch.id}`}
+                  className="animate-racing-glow rounded-xl border-2 border-red-600 dark:border-amber-400 bg-white dark:bg-[#0F172A] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2 text-xs font-bold uppercase text-red-600 dark:text-amber-300">
+                      <span className="animate-racing-lamp w-2.5 h-2.5 rounded-full bg-red-600 dark:bg-amber-400" />
+                      <span>Sedang Berpacu · Putaran {liveMatch.roundNumber} · Hilir #{liveMatch.matchOrder}</span>
+                    </div>
+                    <p className="font-display text-sm sm:text-lg font-extrabold text-slate-900 dark:text-white">
+                      <button
+                        type="button"
+                        onClick={() => onOpenJalurProfile?.(liveMatch.jalurKiriId)}
+                        className="hover:underline cursor-pointer"
+                      >
+                        {liveMatch.jalurKiriName}
+                      </button>
+                      <span className="mx-2 text-xs text-theme-accent">vs</span>
+                      <button
+                        type="button"
+                        onClick={() => onOpenJalurProfile?.(liveMatch.jalurKananId)}
+                        className="hover:underline cursor-pointer"
+                      >
+                        {liveMatch.jalurKananName}
+                      </button>
+                    </p>
+                  </div>
+                  {isAdminMode && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => void handleSetWinner(liveMatch.id, 'kiri')}
+                        className="px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 rounded-lg cursor-pointer"
+                      >
+                        Menang Kiri
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => void handleSetWinner(liveMatch.id, 'kanan')}
+                        className="px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 rounded-lg cursor-pointer"
+                      >
+                        Menang Kanan
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Before pairs drawn: if no matches yet, show registered participants (#16) */}
           {loading ? (
             <div className="space-y-3">
-              <div className="h-24 bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl animate-pulse" />
-              <div className="h-24 bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl animate-pulse" />
+              <div className="h-24 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl animate-pulse" />
+              <div className="h-24 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl animate-pulse" />
             </div>
           ) : currentRoundMatches.length === 0 ? (
-            <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-10 text-center">
-              <Layers className="w-9 h-9 text-stone-400 dark:text-stone-500 mx-auto mb-3" />
-              <p className="text-sm font-semibold text-stone-900 dark:text-stone-100">Belum ada tabel / pasangan hilir di putaran ini</p>
-              <p className="mt-1 text-xs text-stone-600 dark:text-stone-400 max-w-md mx-auto">
-                {isAdminMode
-                  ? participatingJalur.length === 0
-                    ? 'Silakan buka tab Peserta Jalur terlebih dahulu, atau klik "Atur Jumlah Jalur" untuk langsung membuat tabel hilir.'
-                    : selectedRoundNum > 1
-                    ? 'Klik "Atur Jumlah Jalur" untuk membagi slot hilir otomatis (ganjil = 1 BAY) atau klik "Tambah Hilir".'
-                    : 'Klik "Atur Jumlah Jalur" untuk langsung membuat tabel hilir (otomatis dibagi 2, ganjil = 1 BAY) lalu isi tabel secara bebas.'
-                  : 'Panitia sedang menyusun pasangan hilir untuk putaran ini. Hasil akan tampil otomatis secara real-time.'}
-              </p>
-              {isAdminMode && currentRoundObj && (
-                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleOpenSlotsModal}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-600 rounded-lg cursor-pointer"
-                  >
-                    <Hash className="w-3.5 h-3.5" />
-                    <span>Atur Jumlah Jalur &amp; Buat Tabel</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleOpenManualModal()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-neutral-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Tambah Hilir Manual</span>
-                  </button>
+            <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8 space-y-5">
+              <div className="text-center space-y-2">
+                <Layers className="w-8 h-8 text-theme-accent mx-auto" />
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Lawan Belum Ditentukan — {eligiblePoolForRound.length} Jalur Siap Undi
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto">
+                  {isAdminMode
+                    ? 'Klik "Atur Jumlah Jalur" untuk membuat baris tabel hilir otomatis (misal 16 jalur = 8 hilir, 3 jalur Final Segitiga = 1 berpacu + 1 BAY), lalu seret atau pilih jalur ke tabel.'
+                    : 'Berikut nama-nama jalur yang mengikuti putaran ini sebelum cabut undi lawan ditetapkan.'}
+                </p>
+                {isAdminMode && currentRoundObj && (
+                  <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleOpenSlotsModal}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg bg-theme-primary cursor-pointer"
+                    >
+                      <Hash className="w-3.5 h-3.5" />
+                      <span>Atur Jumlah Jalur &amp; Buat Tabel Otomatis</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenManualModal()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Tambah Hilir Manual</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {eligiblePoolForRound.length > 0 && (
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {eligiblePoolForRound.map((j, idx) => (
+                    <button
+                      key={j.id}
+                      type="button"
+                      onClick={() => onOpenJalurProfile?.(j.id)}
+                      className="flex items-center gap-2.5 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-left hover:border-amber-400 cursor-pointer"
+                    >
+                      <span className="font-mono text-xs font-bold text-theme-accent w-5 tabular-nums">
+                        {idx + 1}.
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate hover:underline">
+                          {j.namaJalur}
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          {j.desaAsal}, {j.kecamatanAsal}
+                        </p>
+                      </div>
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
           ) : viewMode === 'table' ? (
-            <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden shadow-xs dark:shadow-none">
-              <div className="h-0.5 bg-gradient-to-r from-red-700 via-amber-400 to-red-700" />
-              {isAdminMode && (
-                <div className="px-4 py-2.5 bg-[#FAF7F4] dark:bg-[#0E0B0B] border-b border-stone-200 dark:border-[#241A1A] flex flex-wrap items-center justify-between gap-2 text-xs text-stone-600 dark:text-stone-400">
-                  <span>
-                    Klik langsung sel <strong className="text-stone-900 dark:text-stone-100">Jalan Kiri</strong>,{' '}
-                    <strong className="text-stone-900 dark:text-stone-100">Jalan Kanan</strong>, atau baris tabel mana saja untuk menentukan jalur pengisi hilir tanpa harus berurutan.
-                  </span>
-                  <span className="font-mono text-red-700 dark:text-amber-300 font-semibold tabular-nums">
-                    {currentRoundMatches.length} Baris Hilir
-                  </span>
-                </div>
-              )}
-              <div className="overflow-x-auto py-1">
-                <table className="w-full table-fixed sm:table-auto text-left border-collapse">
+            /* RESPONSIVE TABLE WITH DRAG & DROP + CLICKABLE PROFILES (#8, #13, #16) */
+            <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <div className="h-1 bg-theme-stripe" />
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse min-w-[640px]">
                   <thead>
-                    <tr className="border-b border-stone-200 dark:border-[#2A1D1D] bg-[#FAF7F4] dark:bg-[#0E0B0B] text-[10px] sm:text-xs font-bold tracking-wide uppercase text-stone-700 dark:text-stone-300">
-                      <th className="py-2.5 px-2 sm:py-3.5 sm:px-4 sm:min-w-[220px]">Jalan Kiri</th>
-                      <th className="w-12 sm:w-auto py-2.5 px-1 sm:py-3.5 sm:px-4 text-center whitespace-nowrap bg-red-50/70 dark:bg-[#170F0F] border-x border-stone-200 dark:border-[#2A1D1D] text-red-800 dark:text-amber-300">
+                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 text-[11px] font-bold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                      <th className="py-3 px-4 w-[35%]">Jalan Kiri</th>
+                      <th className="py-3 px-2 text-center w-16 bg-theme-soft text-theme-primary border-x border-slate-200 dark:border-slate-800">
                         Hilir
                       </th>
-                      <th className="py-2.5 px-2 sm:py-3.5 sm:px-4 sm:min-w-[220px]">Jalan Kanan</th>
-                      <th className="hidden md:table-cell py-3.5 px-4 min-w-[185px]">Status &amp; Keterangan</th>
-                      {isAdminMode && (
-                        <th className="w-24 sm:w-auto py-2.5 px-1.5 sm:py-3.5 sm:px-4 text-right whitespace-nowrap">Aksi</th>
-                      )}
+                      <th className="py-3 px-4 w-[35%]">Jalan Kanan</th>
+                      <th className="py-3 px-4 hidden md:table-cell">Status &amp; Ket</th>
+                      {isAdminMode && <th className="py-3 px-4 text-right">Aksi</th>}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-stone-200 dark:divide-[#221818] text-xs">
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
                     {currentRoundMatches.map((match) => {
                       const hasKiri = Boolean(match.jalurKiriId);
                       const hasKanan = Boolean(match.jalurKananId);
                       const isCurrentlyRacing =
-                        Boolean(match.isRacing) && !match.isBay && hasKiri && hasKanan && match.winnerSide === 'none';
-                      const kiriWon = match.winnerSide === 'kiri' || (match.winnerSide === 'bay' && hasKiri);
+                        Boolean(match.isRacing) &&
+                        !match.isBay &&
+                        hasKiri &&
+                        hasKanan &&
+                        match.winnerSide === 'none';
+                      const kiriWon =
+                        match.winnerSide === 'kiri' || (match.winnerSide === 'bay' && hasKiri);
                       const kananWon = match.winnerSide === 'kanan';
-                      const kiriLost = match.winnerSide === 'kanan';
-                      const kananLost = match.winnerSide === 'kiri';
                       const kiriJalur = hasKiri ? jalurById.get(match.jalurKiriId) : undefined;
                       const kananJalur = hasKanan ? jalurById.get(match.jalurKananId) : undefined;
-                      const matchesSelectedH2H = Boolean(
-                        h2hPair &&
-                          hasKiri &&
-                          hasKanan &&
-                          ((match.jalurKiriId === h2hPair[0] && match.jalurKananId === h2hPair[1]) ||
-                            (match.jalurKiriId === h2hPair[1] && match.jalurKananId === h2hPair[0]))
-                      );
-                      const isHighlighted = highlightedMatchId === match.id || matchesSelectedH2H;
-                      const canEditLanes = isAdminMode && match.winnerSide !== 'kiri' && match.winnerSide !== 'kanan';
+                      const canEditLanes =
+                        isAdminMode && match.winnerSide !== 'kiri' && match.winnerSide !== 'kanan';
 
                       return (
                         <tr
                           key={match.id}
-                          onClick={() => {
-                            if (canEditLanes && editingNoteMatchId !== match.id) {
-                              handleOpenEditMatchModal(match, hasKiri ? 'kanan' : 'kiri');
-                            }
-                          }}
-                          className={`transition-all duration-300 ${
+                          className={`transition-colors ${
                             isCurrentlyRacing
-                              ? `animate-racing-glow relative z-10 bg-gradient-to-r from-amber-50 via-white to-red-50 dark:from-[#26160D] dark:via-[#1F1212] dark:to-[#281212] ring-2 ring-inset ring-red-600 dark:ring-amber-400 ${
-                                  canEditLanes ? 'cursor-pointer' : ''
-                                }`
-                              : isHighlighted
-                              ? 'bg-amber-50/75 dark:bg-amber-950/25'
-                              : canEditLanes
-                              ? 'hover:bg-amber-50/35 dark:hover:bg-[#191313] cursor-pointer'
-                              : 'hover:bg-[#FAF7F4] dark:hover:bg-[#191313]'
+                              ? 'animate-racing-glow bg-amber-50/40 dark:bg-amber-950/15'
+                              : highlightedMatchId === match.id
+                              ? 'bg-amber-50/50 dark:bg-amber-950/10'
+                              : 'hover:bg-slate-50/70 dark:hover:bg-slate-900/40'
                           }`}
                         >
                           {/* Jalan Kiri */}
                           <td
-                            className={`py-2.5 px-2 sm:py-4 sm:px-4 align-middle ${
-                              kiriWon
-                                ? 'bg-amber-50/70 dark:bg-amber-950/15'
-                                : kiriLost
-                                ? 'opacity-60'
-                                : ''
-                            }`}
-                            onClick={(e) => {
-                              if (canEditLanes) {
-                                e.stopPropagation();
-                                handleOpenEditMatchModal(match, 'kiri');
-                              }
+                            onDragOver={(e) => {
+                              if (canEditLanes) e.preventDefault();
                             }}
+                            onDrop={(e) => {
+                              if (!canEditLanes) return;
+                              e.preventDefault();
+                              const id = e.dataTransfer.getData('text/plain') || draggedJalurId;
+                              if (id) void handleDropJalurIntoLane(match, 'kiri', id);
+                            }}
+                            className="py-3 px-4 align-middle"
                           >
                             {hasKiri ? (
-                              <div className="flex items-center gap-2 sm:gap-3 group">
-                                <div className="hidden sm:block w-12 h-12 rounded-lg overflow-hidden border border-stone-200 dark:border-[#3A2828] bg-stone-900 dark:bg-black shrink-0">
+                              <div className="flex items-center gap-2.5">
+                                <div className="hidden sm:block w-10 h-10 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900 shrink-0">
                                   <SafeMediaImage
                                     src={kiriJalur?.fotoUrl}
                                     fallbackSrc={DEFAULT_JALUR_IMAGE}
@@ -1533,85 +2565,82 @@ export function EventDrawWorkspace({
                                   />
                                 </div>
                                 <div className="min-w-0 flex-1">
-                                  <div className="flex flex-wrap items-center gap-1 sm:gap-2 text-[9px] sm:text-[11px] mb-0.5">
-                                    <span className="font-semibold uppercase tracking-wider text-red-700 dark:text-red-400">
+                                  <div className="flex items-center gap-1.5 text-[10px]">
+                                    <span className="font-bold uppercase text-red-600 dark:text-red-400">
                                       Kiri
-                                      <span className="hidden sm:inline"> · Jalan</span>
                                     </span>
                                     {kiriWon && (
                                       <span className="font-bold text-emerald-700 dark:text-emerald-400">
                                         · {match.isBay ? 'BAY' : 'Menang'}
                                       </span>
                                     )}
-                                    {kiriLost && (
-                                      <span className="font-medium text-stone-500 dark:text-stone-400">· Kalah</span>
-                                    )}
                                   </div>
-                                  <p
-                                    className={`font-jalur text-xs sm:text-[21px] font-extrabold tracking-tight leading-tight sm:leading-snug break-words ${
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenJalurProfile?.(match.jalurKiriId)}
+                                    className={`font-display text-sm sm:text-base font-extrabold text-left hover:underline cursor-pointer break-words ${
                                       kiriWon
-                                        ? 'text-emerald-800 dark:text-amber-300'
-                                        : 'text-stone-950 dark:text-white'
+                                        ? 'text-emerald-700 dark:text-emerald-400'
+                                        : 'text-slate-900 dark:text-white'
                                     }`}
                                   >
                                     {match.jalurKiriName}
-                                  </p>
-                                  <p className="text-[10px] sm:text-xs text-stone-600 dark:text-stone-400 truncate mt-0.5">
+                                  </button>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                                     {match.jalurKiriAsal || '-'}
                                   </p>
-                                  {canEditLanes && (
-                                    <span className="hidden sm:inline-block mt-1 text-[11px] font-medium text-red-700 dark:text-amber-300 opacity-0 group-hover:opacity-100 transition-opacity">
-                                      Klik untuk ubah Jalan Kiri
-                                    </span>
-                                  )}
                                 </div>
                               </div>
                             ) : canEditLanes ? (
                               <button
                                 type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleOpenEditMatchModal(match, 'kiri');
-                                }}
-                                className="w-full text-left px-2 py-1.5 sm:px-3.5 sm:py-2.5 rounded-lg border border-dashed border-amber-400/80 bg-amber-50/70 hover:bg-amber-100/80 dark:bg-[#19120D] dark:hover:bg-[#231810] dark:border-amber-500/45 transition-colors cursor-pointer"
+                                onClick={() => handleOpenEditMatchModal(match, 'kiri')}
+                                className="w-full text-left px-3 py-2 rounded-lg border border-dashed border-amber-400 bg-amber-50/50 dark:bg-amber-950/15 text-xs font-semibold text-amber-800 dark:text-amber-300 cursor-pointer"
                               >
-                                <span className="font-jalur text-[11px] sm:text-sm font-bold text-amber-800 dark:text-amber-300 block">
-                                  + Pilih Kiri
-                                </span>
-                                <span className="hidden sm:inline text-[11px] text-stone-600 dark:text-stone-400">
-                                  Belum cabut undi
-                                </span>
+                                + Pilih / Lepas Drag Kiri
                               </button>
                             ) : (
-                              <span className="font-jalur text-xs sm:text-base font-bold italic text-stone-400 dark:text-stone-500">
-                                Belum Cabut Undi
-                              </span>
+                              <span className="italic text-slate-400">Belum Cabut Undi</span>
                             )}
                           </td>
 
-                          {/* CENTER COLUMN: Nomor Hilir + Mini H2H */}
-                          <td
-                            className="py-2 px-1 sm:py-4 sm:px-3 align-middle text-center whitespace-nowrap bg-gradient-to-b from-red-50/85 via-amber-50/45 to-red-50/75 dark:from-[#1B1010] dark:via-[#150E0C] dark:to-[#130C0C] border-x border-stone-200 dark:border-[#2A1D1D]"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <div className="flex flex-col items-center justify-center gap-1">
-                              {isCurrentlyRacing && (
-                                <span
-                                  className="animate-racing-lamp md:hidden w-2 h-2 rounded-full bg-red-600 dark:bg-amber-400"
-                                  title="Sedang Berpacu"
-                                />
+                          {/* Center Hilir + H2H */}
+                          <td className="py-3 px-2 align-middle text-center bg-theme-soft border-x border-slate-200 dark:border-slate-800">
+                            <div className="flex flex-col items-center gap-1">
+                              {match.matchType === 'perebutan_juara_2' && (
+                                <span className="text-[9px] font-bold uppercase text-amber-700 dark:text-amber-300">
+                                  Juara 2
+                                </span>
                               )}
-                              <span className="font-jalur text-xl sm:text-4xl font-extrabold tracking-tight text-red-700 dark:text-amber-300 leading-none tabular-nums">
+                              {match.matchType === 'perebutan_juara_3_4' && (
+                                <span className="text-[9px] font-bold uppercase text-sky-700 dark:text-sky-300">
+                                  Juara 3-4
+                                </span>
+                              )}
+                              {match.matchType === 'perebutan_juara_3_4_cabut_undi' && (
+                                <span className="text-[9px] font-bold uppercase text-purple-700 dark:text-purple-300 leading-tight">
+                                  Juara 3-4
+                                  <br />
+                                  Cabut Undi
+                                </span>
+                              )}
+                              {match.matchType === 'final_segitiga' && (
+                                <span className="text-[9px] font-bold uppercase text-amber-700 dark:text-amber-300">
+                                  Segitiga
+                                </span>
+                              )}
+                              <span className="font-display text-xl sm:text-2xl font-extrabold text-theme-primary tabular-nums">
                                 {match.matchOrder}
                               </span>
                               {onInspectHeadToHead && !match.isBay && hasKiri && hasKanan && (
                                 <button
                                   type="button"
-                                  onClick={() => onInspectHeadToHead(match.jalurKiriId, match.jalurKananId)}
-                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] sm:text-[10px] font-semibold text-amber-800 bg-amber-100/90 hover:bg-amber-200 border border-amber-300 dark:text-amber-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded cursor-pointer"
-                                  title="Head to Head"
+                                  onClick={() =>
+                                    onInspectHeadToHead(match.jalurKiriId, match.jalurKananId)
+                                  }
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-bold bg-amber-100 dark:bg-slate-800 text-amber-800 dark:text-amber-300 rounded cursor-pointer"
                                 >
-                                  <Swords className="w-2.5 h-2.5 shrink-0" />
+                                  <Swords className="w-2.5 h-2.5" />
                                   <span>H2H</span>
                                 </button>
                               )}
@@ -1620,52 +2649,35 @@ export function EventDrawWorkspace({
 
                           {/* Jalan Kanan */}
                           <td
-                            className={`py-2.5 px-2 sm:py-4 sm:px-4 align-middle ${
-                              kananWon
-                                ? 'bg-amber-50/70 dark:bg-amber-950/15'
-                                : kananLost
-                                ? 'opacity-60'
-                                : ''
-                            }`}
-                            onClick={(e) => {
-                              if (canEditLanes) {
-                                e.stopPropagation();
-                                handleOpenEditMatchModal(match, 'kanan');
-                              }
+                            onDragOver={(e) => {
+                              if (canEditLanes) e.preventDefault();
                             }}
+                            onDrop={(e) => {
+                              if (!canEditLanes) return;
+                              e.preventDefault();
+                              const id = e.dataTransfer.getData('text/plain') || draggedJalurId;
+                              if (id) void handleDropJalurIntoLane(match, 'kanan', id);
+                            }}
+                            className="py-3 px-4 align-middle"
                           >
                             {match.isBay ? (
-                              canEditLanes ? (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleOpenEditMatchModal(match, 'kanan');
-                                  }}
-                                  className="w-full text-left px-2 py-1.5 sm:px-3.5 sm:py-2.5 rounded-lg border border-dashed border-stone-300 bg-stone-50 hover:bg-stone-100 dark:bg-[#0E0B0B] dark:hover:bg-[#191313] dark:border-[#382727] transition-colors cursor-pointer"
-                                >
-                                  <span className="font-jalur text-xs sm:text-base font-extrabold text-amber-700 dark:text-amber-300 block">
-                                    BAY
-                                  </span>
-                                  <span className="hidden sm:inline text-[11px] text-stone-600 dark:text-stone-400">
-                                    {hasKiri
-                                      ? 'Klik jika ingin ubah menjadi lawan tanding'
-                                      : 'Pilih jalur penerima BAY di Jalan Kiri'}
-                                  </span>
-                                </button>
-                              ) : (
-                                <div>
-                                  <p className="font-jalur text-xs sm:text-lg font-extrabold text-amber-700 dark:text-amber-300">
-                                    BAY (Tanpa Lawan)
-                                  </p>
-                                  <p className="hidden sm:block text-xs text-stone-500 dark:text-stone-400 mt-0.5">
-                                    {hasKiri ? 'Lolos ke putaran berikutnya' : 'Menunggu jalur penerima BAY'}
-                                  </p>
-                                </div>
-                              )
+                              <div className="space-y-0.5">
+                                <span className="font-display text-sm font-extrabold text-amber-700 dark:text-amber-300">
+                                  BAY (Tanpa Lawan)
+                                </span>
+                                {canEditLanes && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditMatchModal(match, 'kanan')}
+                                    className="block text-[11px] text-theme-primary hover:underline cursor-pointer"
+                                  >
+                                    Ubah / Isi Lawan
+                                  </button>
+                                )}
+                              </div>
                             ) : hasKanan ? (
-                              <div className="flex items-center gap-2 sm:gap-3 group">
-                                <div className="hidden sm:block w-12 h-12 rounded-lg overflow-hidden border border-stone-200 dark:border-[#3A2828] bg-stone-900 dark:bg-black shrink-0">
+                              <div className="flex items-center gap-2.5">
+                                <div className="hidden sm:block w-10 h-10 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900 shrink-0">
                                   <SafeMediaImage
                                     src={kananJalur?.fotoUrl}
                                     fallbackSrc={DEFAULT_JALUR_IMAGE}
@@ -1674,132 +2686,94 @@ export function EventDrawWorkspace({
                                   />
                                 </div>
                                 <div className="min-w-0 flex-1">
-                                  <div className="flex flex-wrap items-center gap-1 sm:gap-2 text-[9px] sm:text-[11px] mb-0.5">
-                                    <span className="font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                                  <div className="flex items-center gap-1.5 text-[10px]">
+                                    <span className="font-bold uppercase text-amber-600 dark:text-amber-400">
                                       Kanan
-                                      <span className="hidden sm:inline"> · Jalan</span>
                                     </span>
                                     {kananWon && (
                                       <span className="font-bold text-emerald-700 dark:text-emerald-400">
                                         · Menang
                                       </span>
                                     )}
-                                    {kananLost && (
-                                      <span className="font-medium text-stone-500 dark:text-stone-400">· Kalah</span>
-                                    )}
                                   </div>
-                                  <p
-                                    className={`font-jalur text-xs sm:text-[21px] font-extrabold tracking-tight leading-tight sm:leading-snug break-words ${
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenJalurProfile?.(match.jalurKananId)}
+                                    className={`font-display text-sm sm:text-base font-extrabold text-left hover:underline cursor-pointer break-words ${
                                       kananWon
-                                        ? 'text-emerald-800 dark:text-amber-300'
-                                        : 'text-stone-950 dark:text-white'
+                                        ? 'text-emerald-700 dark:text-emerald-400'
+                                        : 'text-slate-900 dark:text-white'
                                     }`}
                                   >
                                     {match.jalurKananName}
-                                  </p>
-                                  <p className="text-[10px] sm:text-xs text-stone-600 dark:text-stone-400 truncate mt-0.5">
+                                  </button>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                                     {match.jalurKananAsal || '-'}
                                   </p>
-                                  {canEditLanes && (
-                                    <span className="hidden sm:inline-block mt-1 text-[11px] font-medium text-red-700 dark:text-amber-300 opacity-0 group-hover:opacity-100 transition-opacity">
-                                      Klik untuk ubah Jalan Kanan
-                                    </span>
-                                  )}
                                 </div>
                               </div>
                             ) : canEditLanes ? (
                               <button
                                 type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleOpenEditMatchModal(match, 'kanan');
-                                }}
-                                className="w-full text-left px-2 py-1.5 sm:px-3.5 sm:py-2.5 rounded-lg border border-dashed border-amber-400/80 bg-amber-50/70 hover:bg-amber-100/80 dark:bg-[#19120D] dark:hover:bg-[#231810] dark:border-amber-500/45 transition-colors cursor-pointer"
+                                onClick={() => handleOpenEditMatchModal(match, 'kanan')}
+                                className="w-full text-left px-3 py-2 rounded-lg border border-dashed border-amber-400 bg-amber-50/50 dark:bg-amber-950/15 text-xs font-semibold text-amber-800 dark:text-amber-300 cursor-pointer"
                               >
-                                <span className="font-jalur text-[11px] sm:text-sm font-bold text-amber-800 dark:text-amber-300 block">
-                                  + Pilih Kanan
-                                </span>
-                                <span className="hidden sm:inline text-[11px] text-stone-600 dark:text-stone-400">
-                                  Belum cabut undi
-                                </span>
+                                + Pilih / Lepas Drag Kanan
                               </button>
                             ) : (
-                              <span className="font-jalur text-xs sm:text-base font-bold italic text-amber-700/80 dark:text-amber-300/80">
-                                Belum Cabut Undi
-                              </span>
+                              <span className="italic text-slate-400">Belum Cabut Undi</span>
                             )}
                           </td>
 
-                          {/* Status & Keterangan (Desktop/Tablet only, hidden on mobile) */}
-                          <td
-                            className="hidden md:table-cell py-4 px-4 align-middle space-y-1.5"
-                            onClick={(e) => e.stopPropagation()}
-                          >
+                          {/* Status & Keterangan */}
+                          <td className="py-3 px-4 align-middle hidden md:table-cell">
                             <div>
                               {match.isBay ? (
-                                hasKiri ? (
-                                  <span className="font-semibold text-amber-700 dark:text-amber-300">
-                                    Lolos BAY ({match.jalurKiriName})
+                                <span className="font-semibold text-amber-700 dark:text-amber-300">
+                                  Lolos BAY
+                                </span>
+                              ) : match.matchType === 'perebutan_juara_3_4_cabut_undi' ? (
+                                match.winnerSide !== 'none' ? (
+                                  <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                                    Juara 3 (Undi): {match.winnerJalurName}
                                   </span>
                                 ) : (
-                                  <span className="font-medium text-amber-700 dark:text-amber-300">
-                                    Slot BAY (Menunggu Jalur)
+                                  <span className="font-semibold text-purple-700 dark:text-purple-300">
+                                    Tidak Hilir · Hanya Cabut Undi
                                   </span>
                                 )
-                              ) : !hasKiri || !hasKanan ? (
-                                <span className="font-medium text-amber-700 dark:text-amber-300">
-                                  Belum Cabut Undi
-                                </span>
                               ) : isCurrentlyRacing ? (
-                                <span className="inline-flex items-center gap-1.5 font-bold text-red-700 dark:text-amber-300">
-                                  <span className="animate-racing-lamp w-2.5 h-2.5 rounded-full bg-red-600 dark:bg-amber-400 shadow-[0_0_8px_rgba(220,38,38,0.8)] shrink-0" />
-                                  <span>Sedang Berpacu</span>
+                                <span className="font-bold text-red-600 dark:text-amber-300">
+                                  Sedang Berpacu
                                 </span>
-                              ) : match.winnerSide === 'none' ? (
-                                <span className="text-stone-600 dark:text-stone-400">Menunggu Hasil</span>
+                              ) : match.winnerSide !== 'none' ? (
+                                <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                                  Menang: {match.winnerJalurName}
+                                </span>
                               ) : (
-                                <span className="font-semibold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
-                                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                                  <span>
-                                    {match.winnerSide === 'kiri' ? 'Menang Kiri: ' : 'Menang Kanan: '}
-                                    {match.winnerJalurName}
-                                  </span>
-                                </span>
+                                <span className="text-slate-500">Menunggu Hasil</span>
                               )}
                             </div>
-
                             {editingNoteMatchId === match.id ? (
-                              <div className="space-y-1.5 min-w-[180px]">
+                              <div className="mt-1 flex items-center gap-1">
                                 <input
                                   type="text"
-                                  maxLength={SCHEMA_LIMITS.MATCH_NOTE_MAX}
                                   value={noteDraft}
                                   onChange={(e) => setNoteDraft(e.target.value)}
-                                  placeholder="Catatan hilir..."
-                                  className="w-full px-2.5 py-1 text-xs bg-white text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] dark:focus:border-amber-400 rounded focus:outline-none"
+                                  className="px-2 py-1 text-[11px] border rounded w-36 bg-white dark:bg-slate-900"
                                 />
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    disabled={busyAction}
-                                    onClick={() => void handleSaveMatchNote(match.id)}
-                                    className="px-2.5 py-1 text-[11px] font-semibold text-neutral-950 bg-amber-400 hover:bg-amber-300 rounded cursor-pointer"
-                                  >
-                                    Simpan
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setEditingNoteMatchId(null)}
-                                    className="px-2.5 py-1 text-[11px] text-stone-700 bg-stone-100 dark:text-stone-300 dark:bg-[#1B1414] rounded cursor-pointer"
-                                  >
-                                    Batal
-                                  </button>
-                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSaveMatchNote(match.id)}
+                                  className="px-2 py-1 text-[10px] font-bold bg-amber-400 text-slate-950 rounded cursor-pointer"
+                                >
+                                  OK
+                                </button>
                               </div>
                             ) : (
-                              <div className="flex items-start justify-between gap-2 text-[11px] text-stone-600 dark:text-stone-400">
-                                <span className="truncate max-w-[200px]">
-                                  {match.keterangan ? `Ket: ${match.keterangan}` : 'Tanpa keterangan'}
+                              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 mt-0.5">
+                                <span className="truncate max-w-[160px]">
+                                  {match.keterangan || 'Tanpa catatan'}
                                 </span>
                                 {isAdminMode && (
                                   <button
@@ -1808,113 +2782,131 @@ export function EventDrawWorkspace({
                                       setEditingNoteMatchId(match.id);
                                       setNoteDraft(match.keterangan || '');
                                     }}
-                                    title="Tambah / ubah keterangan"
-                                    className="p-0.5 text-stone-400 hover:text-amber-700 dark:hover:text-amber-300 shrink-0 cursor-pointer"
+                                    className="text-slate-400 hover:text-amber-500 cursor-pointer"
                                   >
-                                    <MessageSquareText className="w-3.5 h-3.5" />
+                                    <MessageSquareText className="w-3 h-3" />
                                   </button>
                                 )}
                               </div>
                             )}
                           </td>
 
-                          {/* Actions (Admin only — H2H moved to center Hilir column!) */}
+                          {/* Admin Actions */}
                           {isAdminMode && (
-                            <td
-                              className="py-2 px-1.5 sm:py-4 sm:px-4 align-middle text-right sm:whitespace-nowrap"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <div className="inline-flex flex-wrap items-center justify-end gap-1 sm:gap-1.5">
+                            <td className="py-3 px-4 align-middle text-right whitespace-nowrap">
+                              <div className="inline-flex flex-wrap items-center justify-end gap-1">
+                                {(match.matchType === 'perebutan_juara_3_4' ||
+                                  match.matchType === 'perebutan_juara_3_4_cabut_undi') &&
+                                  !match.isBay && (
+                                    <button
+                                      type="button"
+                                      disabled={busyAction}
+                                      onClick={() => void handleToggleCabutUndi(match)}
+                                      title="Ubah mode antara Pacu Hilir atau Tidak Hilir (Cabut Undi)"
+                                      className={`px-2 py-1 text-[11px] font-semibold rounded border cursor-pointer ${
+                                        match.matchType === 'perebutan_juara_3_4_cabut_undi'
+                                          ? 'bg-purple-700 text-white border-purple-700'
+                                          : 'border-purple-400 text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/30'
+                                      }`}
+                                    >
+                                      {match.matchType === 'perebutan_juara_3_4_cabut_undi'
+                                        ? 'Mode Pacu Hilir'
+                                        : 'Tidak Hilir (Cabut Undi)'}
+                                    </button>
+                                  )}
                                 {canEditLanes && (
                                   <button
                                     type="button"
-                                    disabled={busyAction}
-                                    onClick={() => handleOpenEditMatchModal(match, hasKiri ? 'kanan' : 'kiri')}
-                                    className="px-2 py-1 text-[10px] sm:text-[11px] font-semibold text-neutral-950 bg-amber-400 hover:bg-amber-300 rounded cursor-pointer"
+                                    onClick={() =>
+                                      handleOpenEditMatchModal(match, hasKiri ? 'kanan' : 'kiri')
+                                    }
+                                    className="px-2 py-1 text-[11px] font-bold rounded bg-amber-400 text-slate-950 cursor-pointer"
                                   >
                                     Pilih
                                   </button>
                                 )}
-
                                 {!match.isBay && hasKiri && hasKanan && (
                                   <>
-                                    {match.winnerSide === 'none' && (
-                                      <label
-                                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 sm:px-2 sm:py-1 text-[10px] sm:text-[11px] font-semibold rounded border cursor-pointer transition-colors ${
-                                          isCurrentlyRacing
-                                            ? 'bg-red-700 text-white border-red-700 dark:bg-amber-400 dark:text-neutral-950 dark:border-amber-400'
-                                            : 'bg-white text-stone-800 border-stone-300 hover:border-red-600 dark:bg-[#1B1414] dark:text-stone-200 dark:border-[#332424] dark:hover:border-amber-400'
-                                        }`}
-                                        title="Tandai hilir ini sedang berpacu"
+                                    {match.matchType === 'perebutan_juara_3_4_cabut_undi' ? (
+                                      <button
+                                        type="button"
+                                        disabled={busyAction}
+                                        onClick={() => void handleAcakCabutUndi(match)}
+                                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold rounded bg-purple-600 hover:bg-purple-500 text-white cursor-pointer"
                                       >
-                                        <input
-                                          type="checkbox"
-                                          disabled={busyAction}
-                                          checked={Boolean(match.isRacing)}
-                                          onChange={(e) => void handleToggleRacing(match.id, e.target.checked)}
-                                          className="w-3 h-3 sm:w-3.5 sm:h-3.5 accent-amber-400 dark:accent-red-700 cursor-pointer"
-                                        />
-                                        <span className="sm:hidden">Pacu</span>
-                                        <span className="hidden sm:inline">Sedang Berpacu</span>
-                                      </label>
+                                        <Shuffle className="w-3 h-3" />
+                                        <span>Acak Undi</span>
+                                      </button>
+                                    ) : (
+                                      match.winnerSide === 'none' && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void handleToggleRacing(match.id, !match.isRacing)
+                                          }
+                                          className={`px-2 py-1 text-[11px] font-semibold rounded border cursor-pointer ${
+                                            isCurrentlyRacing
+                                              ? 'bg-red-600 text-white border-red-600'
+                                              : 'border-slate-300 dark:border-slate-700'
+                                          }`}
+                                        >
+                                          Pacu
+                                        </button>
+                                      )
                                     )}
                                     <button
                                       type="button"
-                                      disabled={busyAction}
                                       onClick={() => void handleSetWinner(match.id, 'kiri')}
-                                      className={`px-1.5 py-0.5 sm:px-2 sm:py-1 text-[10px] sm:text-[11px] font-medium rounded cursor-pointer ${
+                                      className={`px-2 py-1 text-[11px] font-bold rounded cursor-pointer ${
                                         match.winnerSide === 'kiri'
                                           ? 'bg-emerald-700 text-white'
-                                          : 'bg-stone-100 text-stone-800 border border-stone-300 hover:border-emerald-500 dark:bg-[#1B1414] dark:text-stone-200 dark:border-[#332424]'
+                                          : 'bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700'
                                       }`}
                                     >
-                                      M.Kiri
+                                      {match.matchType === 'perebutan_juara_3_4_cabut_undi'
+                                        ? 'Undi Kiri'
+                                        : 'M.Kiri'}
                                     </button>
                                     <button
                                       type="button"
-                                      disabled={busyAction}
                                       onClick={() => void handleSetWinner(match.id, 'kanan')}
-                                      className={`px-1.5 py-0.5 sm:px-2 sm:py-1 text-[10px] sm:text-[11px] font-medium rounded cursor-pointer ${
+                                      className={`px-2 py-1 text-[11px] font-bold rounded cursor-pointer ${
                                         match.winnerSide === 'kanan'
                                           ? 'bg-emerald-700 text-white'
-                                          : 'bg-stone-100 text-stone-800 border border-stone-300 hover:border-emerald-500 dark:bg-[#1B1414] dark:text-stone-200 dark:border-[#332424]'
+                                          : 'bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700'
                                       }`}
                                     >
-                                      M.Kanan
+                                      {match.matchType === 'perebutan_juara_3_4_cabut_undi'
+                                        ? 'Undi Kanan'
+                                        : 'M.Kanan'}
                                     </button>
                                     <button
                                       type="button"
-                                      disabled={busyAction}
                                       onClick={() => void swapMatchSides(match.id)}
-                                      title="Tukar Kiri / Kanan"
-                                      className="hidden sm:inline-flex p-1 text-stone-600 hover:text-amber-700 bg-stone-100 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:border-[#332424] rounded cursor-pointer"
+                                      title="Tukar Jalan Kiri / Kanan"
+                                      className="p-1 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
                                     >
-                                      <ArrowLeftRight className="w-3.5 h-3.5" />
+                                      <ArrowLeftRight className="w-3 h-3" />
                                     </button>
                                   </>
                                 )}
-
                                 {match.winnerSide !== 'none' && !match.isBay && (
                                   <button
                                     type="button"
-                                    disabled={busyAction}
                                     onClick={() => void handleSetWinner(match.id, 'none')}
-                                    title="Reset hasil pemenang"
-                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 sm:px-2 sm:py-1 text-[10px] sm:text-[11px] font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 dark:text-amber-300 dark:bg-amber-950/50 dark:border-amber-500/35 rounded cursor-pointer"
+                                    title="Reset Pemenang"
+                                    className="p-1 rounded border border-amber-400 text-amber-600 cursor-pointer"
                                   >
                                     <RotateCcw className="w-3 h-3" />
-                                    <span className="hidden sm:inline">Reset</span>
                                   </button>
                                 )}
-
                                 <button
                                   type="button"
-                                  disabled={busyAction}
                                   onClick={() => void deletePacuMatch(match.id)}
-                                  title="Hapus hilir"
-                                  className="p-1 text-stone-500 hover:text-red-700 hover:bg-red-50 dark:text-stone-400 dark:hover:text-red-400 dark:hover:bg-red-950/60 rounded cursor-pointer"
+                                  title="Hapus Hilir"
+                                  className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
                                 >
-                                  <Trash2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                                  <Trash2 className="w-3.5 h-3.5" />
                                 </button>
                               </div>
                             </td>
@@ -1927,422 +2919,159 @@ export function EventDrawWorkspace({
               </div>
             </div>
           ) : (
+            /* Card View */
             <div className="space-y-4">
               {currentRoundMatches.map((match) => {
                 const hasKiri = Boolean(match.jalurKiriId);
                 const hasKanan = Boolean(match.jalurKananId);
-                const isWaitingOpponent = !match.isBay && (!hasKiri || !hasKanan);
-                const isCurrentlyRacing =
-                  Boolean(match.isRacing) && !match.isBay && hasKiri && hasKanan && match.winnerSide === 'none';
-                const kiriWon = match.winnerSide === 'kiri' || (match.winnerSide === 'bay' && hasKiri);
+                const kiriWon =
+                  match.winnerSide === 'kiri' || (match.winnerSide === 'bay' && hasKiri);
                 const kananWon = match.winnerSide === 'kanan';
-                const kiriLost = match.winnerSide === 'kanan';
-                const kananLost = match.winnerSide === 'kiri';
-                const kiriJalur = hasKiri ? jalurById.get(match.jalurKiriId) : undefined;
-                const kananJalur = hasKanan ? jalurById.get(match.jalurKananId) : undefined;
-                const matchesSelectedH2H = Boolean(
-                  h2hPair &&
-                    hasKiri &&
-                    hasKanan &&
-                    ((match.jalurKiriId === h2hPair[0] && match.jalurKananId === h2hPair[1]) ||
-                      (match.jalurKiriId === h2hPair[1] && match.jalurKananId === h2hPair[0]))
-                );
-                const isHighlighted = highlightedMatchId === match.id || matchesSelectedH2H;
-                const canEditLanes = isAdminMode && match.winnerSide !== 'kiri' && match.winnerSide !== 'kanan';
-
+                const isCabutUndiOnly = match.matchType === 'perebutan_juara_3_4_cabut_undi';
+                const matchTypeTag =
+                  match.matchType === 'perebutan_juara_2'
+                    ? 'Perebutan Juara 2'
+                    : match.matchType === 'perebutan_juara_3_4'
+                    ? 'Perebutan Juara 3 & 4'
+                    : isCabutUndiOnly
+                    ? 'Juara 3 & 4 · Tidak Hilir (Cabut Undi)'
+                    : match.matchType === 'final_segitiga'
+                    ? 'Final Segitiga'
+                    : '';
                 return (
                   <div
                     key={match.id}
-                    className={`rounded-xl p-3 sm:p-5 space-y-2.5 sm:space-y-4 transition-all duration-300 ${
-                      isCurrentlyRacing
-                        ? 'animate-racing-glow relative z-10 bg-gradient-to-br from-white via-amber-50/55 to-red-50/50 dark:from-[#231313] dark:via-[#1B120D] dark:to-[#211111] border-2 border-red-600 dark:border-amber-400'
-                        : isHighlighted
-                        ? 'bg-white dark:bg-[#141010] border border-amber-500 dark:border-amber-400 ring-1 ring-amber-400/50'
-                        : 'bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D]'
-                    }`}
+                    className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-3"
                   >
-                    {isCurrentlyRacing && (
-                      <div className="-mx-3 -mt-3 sm:-mx-5 sm:-mt-5 mb-2 h-1.5 rounded-t-[10px] bg-gradient-to-r from-red-600 via-amber-400 to-red-600" />
-                    )}
-
-                    {/* Header: Hari ke / Putaran ke + Status */}
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 text-[11px] sm:text-xs text-stone-600 dark:text-stone-400 border-b border-stone-200 dark:border-[#221818] pb-2 sm:pb-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono font-semibold text-stone-700 dark:text-stone-300 tabular-nums">
-                          Hari ke-{currentRoundObj?.dayNumber || 1} · Putaran ke-{match.roundNumber}
-                        </span>
-                        {matchesSelectedH2H && (
-                          <span className="font-semibold text-amber-800 dark:text-amber-200 inline-flex items-center gap-1">
-                            <Swords className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-600 dark:text-amber-400" />
-                            <span>H2H Pilihan</span>
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        {match.isBay ? (
-                          <span className="font-medium text-amber-700 dark:text-amber-300">
-                            {hasKiri ? `BAY · Put. ${match.roundNumber}` : 'Slot BAY'}
-                          </span>
-                        ) : isWaitingOpponent ? (
-                          <span className="font-semibold text-amber-700 dark:text-amber-300">
-                            Belum Cabut Undi
-                          </span>
-                        ) : isCurrentlyRacing ? (
-                          <span className="inline-flex items-center gap-1.5 font-bold text-red-700 dark:text-amber-300">
-                            <span className="animate-racing-lamp w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-full bg-red-600 dark:bg-amber-400 shadow-[0_0_8px_rgba(220,38,38,0.8)] shrink-0" />
-                            <span>Sedang Berpacu</span>
-                          </span>
-                        ) : match.winnerSide === 'none' ? (
-                          <span className="hidden sm:inline">Menunggu hasil perlombaan</span>
-                        ) : (
-                          <span className="font-medium text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
-                            <CheckCircle2 className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
-                            <span className="truncate max-w-[175px] sm:max-w-none">
-                              {match.winnerJalurName}
-                              <span className="hidden sm:inline">
-                                {' '}
-                                (+{event.winPoints} poin) · Lolos Putaran ke-{match.roundNumber + 1}
-                              </span>
-                            </span>
-                          </span>
-                        )}
-                      </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 border-b border-slate-200 dark:border-slate-800 pb-2">
+                      <span className="font-mono font-bold text-theme-accent">
+                        Hilir #{match.matchOrder} · Putaran {match.roundNumber}
+                        {matchTypeTag ? ` · ${matchTypeTag}` : ''}
+                      </span>
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                        {match.winnerSide !== 'none'
+                          ? `${isCabutUndiOnly ? 'Juara 3 Undi' : 'Pemenang'}: ${match.winnerJalurName}`
+                          : isCabutUndiOnly
+                          ? 'Tidak Hilir · Cabut Undi'
+                          : match.isRacing
+                          ? 'Sedang Berpacu'
+                          : 'Terjadwal'}
+                      </span>
                     </div>
 
-                    {/* Two Lanes with Centered Hilir + Mini H2H (compact side-by-side even on mobile) */}
-                    <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:grid-cols-12 gap-1.5 sm:gap-3 lg:gap-4 items-stretch lg:items-center">
-                      {/* Jalan Kiri */}
-                      <div
-                        className={`lg:col-span-5 p-2 sm:p-4 rounded-lg border transition-colors ${
-                          !hasKiri
-                            ? 'bg-amber-50/70 border-dashed border-amber-400 dark:bg-[#120D0D] dark:border-dashed dark:border-amber-500/45'
-                            : kiriWon
-                            ? 'bg-amber-50 border-amber-400 dark:bg-amber-950/25 dark:border-amber-400/60'
-                            : kiriLost
-                            ? 'bg-[#FAF7F4] border-stone-200 opacity-60 dark:bg-[#0E0B0B] dark:border-[#261B1B] dark:opacity-55'
-                            : 'bg-[#FAF7F4] border-stone-200 dark:bg-[#0E0B0B] dark:border-[#2D2020]'
-                        }`}
-                      >
-                        {!hasKiri ? (
-                          <div>
-                            <div className="flex items-center justify-between gap-1 text-[10px] sm:text-xs text-stone-600 dark:text-stone-400 mb-0.5">
-                              <span className="font-semibold uppercase tracking-wider text-red-700 dark:text-red-400">
-                                Jalan Kiri
-                              </span>
-                            </div>
-                            <p className="font-jalur text-xs sm:text-lg font-extrabold text-amber-800 dark:text-amber-200">
-                              Belum Cabut Undi
-                            </p>
-                            <p className="hidden sm:block text-xs text-stone-600 dark:text-stone-400 mt-0.5">
-                              {match.isBay
-                                ? 'Slot BAY ganjil — pilih jalur penerima BAY pada Jalan Kiri.'
-                                : 'Menunggu panitia memilih jalur untuk Jalan Kiri.'}
-                            </p>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-2 sm:gap-3.5">
-                            <div className="hidden sm:block w-13 h-13 rounded-lg overflow-hidden border border-stone-200 dark:border-[#332424] bg-stone-900 dark:bg-black shrink-0">
-                              <SafeMediaImage
-                                src={kiriJalur?.fotoUrl}
-                                fallbackSrc={DEFAULT_JALUR_IMAGE}
-                                alt={match.jalurKiriName}
-                                variant="jalur"
-                              />
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center justify-between gap-1 text-[10px] sm:text-xs text-stone-600 dark:text-stone-400 mb-0.5">
-                                <span className="font-semibold uppercase tracking-wider text-red-700 dark:text-red-400">
-                                  Jalan Kiri
-                                </span>
-                                {kiriWon && (
-                                  <span className="font-semibold text-emerald-700 dark:text-amber-300">
-                                    {match.isBay ? 'BAY' : 'Menang'}
-                                  </span>
-                                )}
-                                {kiriLost && <span className="font-medium text-red-700 dark:text-red-400">Kalah</span>}
-                              </div>
-                              <p className="font-jalur text-xs sm:text-[22px] font-extrabold tracking-tight text-stone-950 dark:text-white leading-tight sm:leading-snug break-words">
-                                {match.jalurKiriName}
-                              </p>
-                              <p className="text-[10px] sm:text-xs text-stone-600 dark:text-stone-400 mt-0.5 truncate">
-                                {match.jalurKiriAsal}
-                              </p>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Centered Nomor Hilir + Mini H2H */}
-                      <div className="lg:col-span-2 min-w-[46px] sm:min-w-[68px] flex flex-col items-center justify-center gap-1 text-center py-2 px-1.5 sm:py-3 sm:px-2 rounded-lg bg-gradient-to-b from-red-50/90 to-amber-50/60 dark:from-[#1B1010] dark:to-[#120B0B] border border-stone-200 dark:border-[#2A1D1D]">
-                        <span className="font-jalur text-xl sm:text-4xl font-extrabold text-red-700 dark:text-amber-300 leading-none tabular-nums">
-                          {match.matchOrder}
-                        </span>
-                        {onInspectHeadToHead && !match.isBay && hasKiri && hasKanan && (
-                          <button
-                            type="button"
-                            onClick={() => onInspectHeadToHead(match.jalurKiriId, match.jalurKananId)}
-                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] sm:text-[10px] font-semibold text-amber-800 bg-amber-100/90 hover:bg-amber-200 border border-amber-300 dark:text-amber-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded cursor-pointer whitespace-nowrap"
-                            title="Bandingkan Head to Head kedua jalur ini"
-                          >
-                            <Swords className="w-2.5 h-2.5 shrink-0" />
-                            <span>H2H</span>
-                          </button>
-                        )}
-                      </div>
-
-                      {/* Jalan Kanan */}
-                      <div
-                        className={`lg:col-span-5 p-2 sm:p-4 rounded-lg border transition-colors ${
-                          match.isBay
-                            ? 'bg-stone-50 border-dashed border-stone-300 dark:bg-[#0E0B0B] dark:border-dashed dark:border-[#382727]'
-                            : !hasKanan
-                            ? 'bg-amber-50/70 border-dashed border-amber-400 dark:bg-[#120D0D] dark:border-dashed dark:border-amber-500/45'
-                            : kananWon
-                            ? 'bg-amber-50 border-amber-400 dark:bg-amber-950/25 dark:border-amber-400/60'
-                            : kananLost
-                            ? 'bg-[#FAF7F4] border-stone-200 opacity-60 dark:bg-[#0E0B0B] dark:border-[#261B1B] dark:opacity-55'
-                            : 'bg-[#FAF7F4] border-stone-200 dark:bg-[#0E0B0B] dark:border-[#2D2020]'
-                        }`}
-                      >
-                        {match.isBay ? (
-                          <div>
-                            <div className="flex items-center justify-between gap-1 text-[10px] sm:text-xs text-stone-600 dark:text-stone-400 mb-0.5">
-                              <span className="font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">
-                                Jalan Kanan
-                              </span>
-                            </div>
-                            <p className="font-jalur text-xs sm:text-lg font-extrabold text-stone-600 dark:text-stone-400">
-                              Tanpa Lawan (BAY)
-                            </p>
-                            <p className="hidden sm:block text-xs text-stone-500 mt-0.5">
-                              Jalan Kiri masuk daftar pemenang putaran berikutnya
-                            </p>
-                          </div>
-                        ) : !hasKanan ? (
-                          <div>
-                            <div className="flex items-center justify-between gap-1 text-[10px] sm:text-xs text-stone-600 dark:text-stone-400 mb-0.5">
-                              <span className="font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">
-                                Jalan Kanan
-                              </span>
-                            </div>
-                            <p className="font-jalur text-xs sm:text-lg font-extrabold text-amber-800 dark:text-amber-200">
-                              Belum Cabut Undi
-                            </p>
-                            <p className="hidden sm:block text-xs text-stone-600 dark:text-stone-400 mt-0.5">
-                              Menunggu panitia menentukan lawan tanding atau status BAY.
-                            </p>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-2 sm:gap-3.5">
-                            <div className="hidden sm:block w-13 h-13 rounded-lg overflow-hidden border border-stone-200 dark:border-[#332424] bg-stone-900 dark:bg-black shrink-0">
-                              <SafeMediaImage
-                                src={kananJalur?.fotoUrl}
-                                fallbackSrc={DEFAULT_JALUR_IMAGE}
-                                alt={match.jalurKananName || 'Jalan Kanan'}
-                                variant="jalur"
-                              />
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center justify-between gap-1 text-[10px] sm:text-xs text-stone-600 dark:text-stone-400 mb-0.5">
-                                <span className="font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">
-                                  Jalan Kanan
-                                </span>
-                                {kananWon && <span className="font-semibold text-emerald-700 dark:text-amber-300">Menang</span>}
-                                {kananLost && <span className="font-medium text-red-700 dark:text-red-400">Kalah</span>}
-                              </div>
-                              <p className="font-jalur text-xs sm:text-[22px] font-extrabold tracking-tight text-stone-950 dark:text-white leading-tight sm:leading-snug break-words">
-                                {match.jalurKananName}
-                              </p>
-                              <p className="text-[10px] sm:text-xs text-stone-600 dark:text-stone-400 mt-0.5 truncate">
-                                {match.jalurKananAsal}
-                              </p>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Keterangan Tambahan (Hidden on mobile phones, shown on tablet/desktop or when actively editing) */}
-                    {(match.keterangan || editingNoteMatchId === match.id) && (
-                      <div
-                        className={`${
-                          editingNoteMatchId === match.id ? 'block' : 'hidden md:block'
-                        } px-4 py-3 bg-[#FAF7F4] dark:bg-[#0E0B0B] border border-stone-200 dark:border-[#261B1B] rounded-lg`}
-                      >
-                        {editingNoteMatchId === match.id ? (
-                          <div className="space-y-2">
-                            <label
-                              htmlFor={`note-${match.id}`}
-                              className="block text-xs font-medium text-amber-800 dark:text-amber-300"
+                    <div className="grid grid-cols-1 sm:grid-cols-11 gap-3 items-center">
+                      <div className="sm:col-span-5 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50">
+                        <p className="text-[10px] font-bold uppercase text-red-600">Jalan Kiri</p>
+                        {hasKiri ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onOpenJalurProfile?.(match.jalurKiriId)}
+                              className={`font-display text-base font-extrabold hover:underline text-left cursor-pointer ${
+                                kiriWon ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-white'
+                              }`}
                             >
-                              Keterangan Tambahan Hilir
-                            </label>
-                            <div className="flex flex-col sm:flex-row gap-2">
-                              <input
-                                id={`note-${match.id}`}
-                                type="text"
-                                maxLength={SCHEMA_LIMITS.MATCH_NOTE_MAX}
-                                value={noteDraft}
-                                onChange={(e) => setNoteDraft(e.target.value)}
-                                placeholder="Contoh: Jalur pemenang ulang / catatan kondisi tepian..."
-                                className="flex-1 px-3 py-1.5 text-xs bg-white text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#141010] dark:text-stone-100 dark:border-[#332424] dark:focus:border-amber-400 rounded-md focus:outline-none placeholder:text-stone-500"
-                              />
-                              <div className="flex items-center gap-2 shrink-0">
-                                <button
-                                  type="button"
-                                  disabled={busyAction}
-                                  onClick={() => void handleSaveMatchNote(match.id)}
-                                  className="px-3 py-1.5 text-xs font-semibold text-neutral-950 bg-amber-400 hover:bg-amber-300 rounded-md cursor-pointer"
-                                >
-                                  Simpan
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingNoteMatchId(null)}
-                                  className="px-3 py-1.5 text-xs font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-md cursor-pointer"
-                                >
-                                  Batal
-                                </button>
-                              </div>
-                            </div>
-                          </div>
+                              {match.jalurKiriName}
+                            </button>
+                            <p className="text-xs text-slate-500">{match.jalurKiriAsal}</p>
+                          </>
                         ) : (
-                          <div className="flex items-start gap-2 text-xs text-stone-700 dark:text-stone-300">
-                            <MessageSquareText className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                            <span>
-                              <strong className="font-medium text-amber-800 dark:text-amber-200">Keterangan:</strong>{' '}
-                              {match.keterangan}
-                            </span>
-                          </div>
+                          <p className="text-xs italic text-slate-400">Belum Cabut Undi</p>
                         )}
                       </div>
-                    )}
 
-                    {/* Admin Match Controls */}
+                      <div className="sm:col-span-1 text-center font-display font-extrabold text-lg text-theme-primary">
+                        VS
+                      </div>
+
+                      <div className="sm:col-span-5 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50">
+                        <p className="text-[10px] font-bold uppercase text-amber-600">Jalan Kanan</p>
+                        {match.isBay ? (
+                          <p className="font-display text-base font-bold text-amber-600">BAY (Tanpa Lawan)</p>
+                        ) : hasKanan ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onOpenJalurProfile?.(match.jalurKananId)}
+                              className={`font-display text-base font-extrabold hover:underline text-left cursor-pointer ${
+                                kananWon ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-white'
+                              }`}
+                            >
+                              {match.jalurKananName}
+                            </button>
+                            <p className="text-xs text-slate-500">{match.jalurKananAsal}</p>
+                          </>
+                        ) : (
+                          <p className="text-xs italic text-slate-400">Belum Cabut Undi</p>
+                        )}
+                      </div>
+                    </div>
+
                     {isAdminMode && (
-                      <div className="pt-3 border-t border-stone-200 dark:border-[#221818] flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {canEditLanes && (
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                        {(match.matchType === 'perebutan_juara_3_4' ||
+                          match.matchType === 'perebutan_juara_3_4_cabut_undi') &&
+                          !match.isBay && (
                             <button
                               type="button"
                               disabled={busyAction}
-                              onClick={() => handleOpenEditMatchModal(match, hasKiri ? 'kanan' : 'kiri')}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-neutral-950 bg-amber-400 hover:bg-amber-300 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                              onClick={() => void handleToggleCabutUndi(match)}
+                              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+                                isCabutUndiOnly
+                                  ? 'bg-purple-700 text-white border-purple-700'
+                                  : 'border-purple-400 text-purple-700 dark:text-purple-300'
+                              }`}
                             >
-                              <UserPlus className="w-3.5 h-3.5" />
-                              <span>Isi / Ubah Undian</span>
+                              {isCabutUndiOnly ? 'Mode Pacu Hilir' : 'Tidak Hilir (Cabut Undi)'}
                             </button>
                           )}
-
-                          {!match.isBay && hasKiri && !hasKanan && (
+                        {match.winnerSide !== 'kiri' && match.winnerSide !== 'kanan' && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditMatchModal(match, hasKiri ? 'kanan' : 'kiri')}
+                            className="px-3 py-1.5 text-xs font-bold bg-amber-400 text-slate-950 rounded-lg cursor-pointer"
+                          >
+                            Isi / Ubah Undian
+                          </button>
+                        )}
+                        {!match.isBay && hasKiri && !hasKanan && (
+                          <button
+                            type="button"
+                            onClick={() => void handleMarkAsBay(match.id)}
+                            className="px-3 py-1.5 text-xs font-medium border rounded-lg cursor-pointer"
+                          >
+                            Jadikan BAY
+                          </button>
+                        )}
+                        {!match.isBay && hasKiri && hasKanan && (
+                          <>
+                            {isCabutUndiOnly && (
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={() => void handleAcakCabutUndi(match)}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-purple-600 text-white rounded-lg cursor-pointer"
+                              >
+                                <Shuffle className="w-3.5 h-3.5" />
+                                <span>Acak Undi</span>
+                              </button>
+                            )}
                             <button
                               type="button"
-                              disabled={busyAction}
-                              onClick={() => void handleMarkAsBay(match.id)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-200 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                              onClick={() => void handleSetWinner(match.id, 'kiri')}
+                              className="px-3 py-1.5 text-xs font-bold bg-emerald-700 text-white rounded-lg cursor-pointer"
                             >
-                              <span>Jadikan BAY</span>
+                              {isCabutUndiOnly ? 'Menang Undi Kiri' : 'Menang Kiri'}
                             </button>
-                          )}
-
-                          {!match.isBay && hasKiri && hasKanan && (
-                            <>
-                              {match.winnerSide === 'none' && (
-                                <label
-                                  className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer transition-colors whitespace-nowrap ${
-                                    isCurrentlyRacing
-                                      ? 'bg-red-700 text-white border-red-700 dark:bg-amber-400 dark:text-neutral-950 dark:border-amber-400'
-                                      : 'bg-white text-stone-800 border-stone-300 hover:border-red-600 dark:bg-[#1B1414] dark:text-stone-200 dark:border-[#332424] dark:hover:border-amber-400'
-                                  }`}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    disabled={busyAction}
-                                    checked={Boolean(match.isRacing)}
-                                    onChange={(e) => void handleToggleRacing(match.id, e.target.checked)}
-                                    className="w-4 h-4 accent-amber-400 dark:accent-red-700 cursor-pointer"
-                                  />
-                                  <span>Sedang Berpacu</span>
-                                </label>
-                              )}
-                              <button
-                                type="button"
-                                disabled={busyAction}
-                                onClick={() => void handleSetWinner(match.id, 'kiri')}
-                                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                                  match.winnerSide === 'kiri'
-                                    ? 'bg-emerald-700 text-white'
-                                    : 'bg-stone-100 text-stone-800 border border-stone-300 hover:border-emerald-500 hover:text-emerald-700 dark:bg-[#1B1414] dark:text-stone-200 dark:border-[#332424] dark:hover:border-emerald-500/50 dark:hover:text-emerald-300'
-                                }`}
-                              >
-                                Menang Jalan Kiri
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busyAction}
-                                onClick={() => void handleSetWinner(match.id, 'kanan')}
-                                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                                  match.winnerSide === 'kanan'
-                                    ? 'bg-emerald-700 text-white'
-                                    : 'bg-stone-100 text-stone-800 border border-stone-300 hover:border-emerald-500 hover:text-emerald-700 dark:bg-[#1B1414] dark:text-stone-200 dark:border-[#332424] dark:hover:border-emerald-500/50 dark:hover:text-emerald-300'
-                                }`}
-                              >
-                                Menang Jalan Kanan
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busyAction}
-                                onClick={() => void swapMatchSides(match.id)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-md whitespace-nowrap cursor-pointer"
-                              >
-                                <ArrowLeftRight className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                                <span>Tukar Kiri/Kanan</span>
-                              </button>
-                              {match.winnerSide !== 'none' && (
-                                <button
-                                  type="button"
-                                  disabled={busyAction}
-                                  onClick={() => void handleSetWinner(match.id, 'none')}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 dark:text-amber-300 dark:bg-amber-950/50 dark:hover:bg-amber-900/50 dark:border-amber-500/35 rounded-md whitespace-nowrap cursor-pointer"
-                                >
-                                  <RotateCcw className="w-3.5 h-3.5" />
-                                  <span>Reset Hasil</span>
-                                </button>
-                              )}
-                            </>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={busyAction}
-                            onClick={() => {
-                              if (editingNoteMatchId === match.id) {
-                                setEditingNoteMatchId(null);
-                              } else {
-                                setEditingNoteMatchId(match.id);
-                                setNoteDraft(match.keterangan || '');
-                              }
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-md whitespace-nowrap cursor-pointer"
-                            title="Tambah atau ubah keterangan hilir"
-                          >
-                            <MessageSquareText className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                            <span>{match.keterangan ? 'Ubah Keterangan' : 'Tambah Keterangan'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={busyAction}
-                            onClick={() => void deletePacuMatch(match.id)}
-                            title="Hapus hilir"
-                            className="p-1.5 text-stone-500 hover:text-red-700 hover:bg-red-50 dark:text-stone-400 dark:hover:text-red-400 dark:hover:bg-red-950/60 rounded-md cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
+                            <button
+                              type="button"
+                              onClick={() => void handleSetWinner(match.id, 'kanan')}
+                              className="px-3 py-1.5 text-xs font-bold bg-emerald-700 text-white rounded-lg cursor-pointer"
+                            >
+                              {isCabutUndiOnly ? 'Menang Undi Kanan' : 'Menang Kanan'}
+                            </button>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2353,145 +3082,157 @@ export function EventDrawWorkspace({
         </div>
       )}
 
-      {/* PARTICIPANTS TAB */}
-      {subTab === 'peserta' && (
-        <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h2 className="font-display text-lg font-bold text-stone-900 dark:text-stone-100">
-                Daftar Jalur Peserta Iven
-              </h2>
-              <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
-                {isAdminMode
-                  ? 'Pilih jalur yang berpartisipasi pada iven ini, lalu simpan sebelum menyusun pasangan hilir.'
-                  : 'Seluruh jalur yang terdaftar mengikuti perlombaan pada iven ini.'}
+      {/* ==================== D. STATISTIK JALAN TAB (#19d) ==================== */}
+      {subTab === 'statistik' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <p className="text-xs text-slate-500">Menang Jalan Kiri</p>
+              <p className="mt-1 font-display text-2xl font-extrabold text-red-600 dark:text-red-400 tabular-nums">
+                {laneStats.kiriWins} ({laneStats.kiriPct}%)
               </p>
             </div>
-            {isAdminMode && (
-              <div className="flex items-center gap-3">
-                {participantsSavedMsg && (
-                  <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">Peserta tersimpan</span>
-                )}
-                <button
-                  type="button"
-                  disabled={savingParticipants}
-                  onClick={() => void handleSaveParticipants()}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-600 disabled:opacity-50 rounded-lg whitespace-nowrap cursor-pointer"
-                >
-                  {savingParticipants
-                    ? 'Menyimpan...'
-                    : `Simpan Peserta (${selectedParticipantIds.length})`}
-                </button>
-              </div>
+            <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <p className="text-xs text-slate-500">Menang Jalan Kanan</p>
+              <p className="mt-1 font-display text-2xl font-extrabold text-amber-600 dark:text-amber-400 tabular-nums">
+                {laneStats.kananWins} ({laneStats.kananPct}%)
+              </p>
+            </div>
+            <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <p className="text-xs text-slate-500">Total Hilir Tuntas</p>
+              <p className="mt-1 font-display text-2xl font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                {laneStats.totalDecided}
+              </p>
+            </div>
+            <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <p className="text-xs text-slate-500">BAY / Menunggu</p>
+              <p className="mt-1 font-display text-2xl font-extrabold text-theme-primary tabular-nums">
+                {laneStats.bayCount} / {laneStats.pendingCount}
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+              Perbandingan Dominasi Jalan Kiri vs Jalan Kanan
+            </h2>
+            <div className="w-full h-4 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden flex">
+              <div
+                className="bg-red-600 h-full transition-all"
+                style={{ width: `${laneStats.kiriPct || 50}%` }}
+              />
+              <div
+                className="bg-amber-500 h-full transition-all"
+                style={{ width: `${laneStats.kananPct || 50}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-xs font-semibold">
+              <span className="text-red-600 dark:text-red-400">Jalan Kiri: {laneStats.kiriPct}%</span>
+              <span className="text-amber-600 dark:text-amber-400">Jalan Kanan: {laneStats.kananPct}%</span>
+            </div>
+
+            <div className="overflow-x-auto pt-3">
+              <table className="w-full text-left border-collapse min-w-[480px] text-xs sm:text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70">
+                    <th className="py-2.5 px-4">Putaran</th>
+                    <th className="py-2.5 px-4 text-right">Hilir</th>
+                    <th className="py-2.5 px-4 text-right">Menang Kiri</th>
+                    <th className="py-2.5 px-4 text-right">Menang Kanan</th>
+                    <th className="py-2.5 px-4 text-right">BAY</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {laneStats.byRound.map((row) => (
+                    <tr key={row.round.id}>
+                      <td className="py-2.5 px-4 font-semibold">
+                        Hari {row.round.dayNumber || 1} · {row.round.roundName}
+                      </td>
+                      <td className="py-2.5 px-4 text-right tabular-nums">{row.total}</td>
+                      <td className="py-2.5 px-4 text-right text-red-600 dark:text-red-400 font-bold tabular-nums">
+                        {row.kiri}
+                      </td>
+                      <td className="py-2.5 px-4 text-right text-amber-600 dark:text-amber-400 font-bold tabular-nums">
+                        {row.kanan}
+                      </td>
+                      <td className="py-2.5 px-4 text-right tabular-nums">{row.bay}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== E. PRESTASI / RANKING JUARA TAB (#19e) ==================== */}
+      {subTab === 'prestasi' && (
+        <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Trophy className="w-5 h-5 text-amber-500" />
+                <span>Prestasi &amp; Ranking Juara {event.namaIven}</span>
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Pemenang podium otomatis terisi dari pemenang hilir terakhir, tersinkron ke profil jalur beserta foto iven, dan tetap dapat diubah oleh Admin.
+              </p>
+            </div>
+            {isAdminMode && onManageChampions && (
+              <button
+                type="button"
+                onClick={onManageChampions}
+                className="px-4 py-2 text-xs font-bold rounded-lg bg-theme-primary cursor-pointer"
+              >
+                Kelola / Ubah Juara Podium
+              </button>
             )}
           </div>
 
-          {isAdminMode ? (
-            <>
-              <div className="relative max-w-sm">
-                <Search className="w-4 h-4 text-stone-400 dark:text-stone-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={participantSearch}
-                  onChange={(e) => setParticipantSearch(e.target.value)}
-                  placeholder="Cari jalur, desa, kecamatan, kabupaten..."
-                  className="w-full pl-9 pr-3 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] dark:focus:border-amber-400 rounded-lg focus:outline-none placeholder:text-stone-500"
-                />
-              </div>
-
-              {allJalur.length === 0 ? (
-                <div className="p-8 text-center border border-dashed border-stone-300 dark:border-[#332424] rounded-lg bg-[#FAF7F4] dark:bg-[#0E0B0B]">
-                  <Award className="w-8 h-8 text-stone-400 dark:text-stone-500 mx-auto mb-2" />
-                  <p className="text-sm font-medium text-stone-800 dark:text-stone-200">Master data jalur masih kosong</p>
-                  <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
-                    Tambahkan jalur terlebih dahulu di menu Kelola Jalur.
-                  </p>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {filteredMasterJalur.map((j) => {
-                    const checked = selectedParticipantIds.includes(j.id);
-                    return (
-                      <label
-                        key={j.id}
-                        className={`flex items-center gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
-                          checked
-                            ? 'bg-red-50 border-red-300 dark:bg-red-950/35 dark:border-amber-400/50'
-                            : 'bg-[#FAF7F4] border-stone-200 hover:border-stone-300 dark:bg-[#0E0B0B] dark:border-[#2A1D1D] dark:hover:border-[#3D2B2B]'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => handleToggleParticipant(j.id)}
-                          className="w-4 h-4 rounded border-stone-300 dark:border-[#332424] accent-red-700 dark:accent-amber-400 shrink-0"
-                        />
-                        <div className="w-10 h-10 rounded-md overflow-hidden border border-stone-200 dark:border-[#332424] bg-stone-900 dark:bg-black shrink-0">
-                          <SafeMediaImage
-                            src={j.fotoUrl}
-                            fallbackSrc={DEFAULT_JALUR_IMAGE}
-                            alt={j.namaJalur}
-                            variant="jalur"
-                          />
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-sm font-semibold text-stone-900 dark:text-stone-100 truncate">{j.namaJalur}</p>
-                          <p className="text-xs text-stone-600 dark:text-stone-400 truncate">
-                            {j.desaAsal}, Kec. {j.kecamatanAsal}
-                            {j.kabupatenAsal ? `, ${j.kabupatenAsal}` : ''}
-                          </p>
-                        </div>
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
-            </>
-          ) : participatingJalur.length === 0 ? (
-            <div className="p-8 text-center">
-              <Users className="w-8 h-8 text-stone-400 dark:text-stone-500 mx-auto mb-2" />
-              <p className="text-sm font-medium text-stone-800 dark:text-stone-200">Belum ada jalur peserta yang ditetapkan</p>
+          {rankedChampions.length === 0 ? (
+            <div className="p-8 text-center border border-dashed border-slate-300 dark:border-slate-700 rounded-xl">
+              <Award className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                Ranking Juara belum ditetapkan untuk iven ini.
+              </p>
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+              <table className="w-full text-left border-collapse min-w-[520px]">
                 <thead>
-                  <tr className="border-b border-stone-200 dark:border-[#2A1D1D] bg-[#FAF7F4] dark:bg-[#0E0B0B] text-xs font-medium text-stone-600 dark:text-stone-400">
-                    <th className="py-2.5 px-4">No</th>
-                    <th className="py-2.5 px-4">Nama Jalur</th>
-                    <th className="py-2.5 px-4">Desa Asal</th>
-                    <th className="py-2.5 px-4">Kecamatan Asal</th>
-                    <th className="py-2.5 px-4">Kabupaten</th>
-                    <th className="py-2.5 px-4 text-right">Total Poin</th>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 text-xs font-semibold">
+                    <th className="py-3 px-4">Peringkat</th>
+                    <th className="py-3 px-4">Nama Jalur</th>
+                    <th className="py-3 px-4">Asal Daerah</th>
+                    <th className="py-3 px-4 text-right">Keterangan / Hadiah</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-stone-200 dark:divide-[#221818] text-sm">
-                  {participatingJalur.map((j, idx) => (
-                    <tr key={j.id} className="hover:bg-[#FAF7F4] dark:hover:bg-[#191313]">
-                      <td className="py-2.5 px-4 font-mono text-xs text-stone-500 dark:text-stone-400 tabular-nums">
-                        {idx + 1}
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-md overflow-hidden border border-stone-200 dark:border-[#332424] bg-stone-900 dark:bg-black shrink-0">
-                            <SafeMediaImage
-                              src={j.fotoUrl}
-                              fallbackSrc={DEFAULT_JALUR_IMAGE}
-                              alt={j.namaJalur}
-                              variant="jalur"
-                            />
-                          </div>
-                          <span className="font-medium text-stone-900 dark:text-stone-100">{j.namaJalur}</span>
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-4 text-stone-700 dark:text-stone-300">{j.desaAsal}</td>
-                      <td className="py-2.5 px-4 text-stone-700 dark:text-stone-300">{j.kecamatanAsal}</td>
-                      <td className="py-2.5 px-4 text-stone-600 dark:text-stone-400">{j.kabupatenAsal || '-'}</td>
-                      <td className="py-2.5 px-4 text-right font-mono font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
-                        {j.totalPoints}
-                      </td>
-                    </tr>
-                  ))}
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+                  {rankedChampions.map((entry) => {
+                    const j = jalurById.get(entry.jalurId);
+                    return (
+                      <tr key={`${entry.rank}-${entry.jalurId}`} className="hover:bg-slate-50 dark:hover:bg-slate-900/50">
+                        <td className="py-3 px-4 font-display font-extrabold text-amber-600 dark:text-amber-400">
+                          Juara {entry.rank}
+                        </td>
+                        <td className="py-3 px-4">
+                          <button
+                            type="button"
+                            onClick={() => entry.jalurId && onOpenJalurProfile?.(entry.jalurId)}
+                            className="font-bold text-theme-primary hover:underline cursor-pointer"
+                          >
+                            {entry.jalurName}
+                          </button>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400">
+                          {j ? `${j.desaAsal}, ${j.kecamatanAsal}` : '-'}
+                        </td>
+                        <td className="py-3 px-4 text-right text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                          {entry.hadiah || (entry.rank === 1 ? 'Piala Bergilir & Juara Utama' : `Podium #${entry.rank}`)}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -2499,93 +3240,296 @@ export function EventDrawWorkspace({
         </div>
       )}
 
+      {/* ==================== F. CETAK UNDIAN TAB (#19f & #21) ==================== */}
+      {subTab === 'cetak' && (
+        <div className="space-y-6">
+          <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                  Cetak &amp; Ekspor Undian (PDF &amp; Gambar PNG)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Jalur pemenang ditampilkan dengan teks hijau tebal tanpa kotak pembatas.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Cakupan Ekspor"
+                  value={pdfScopeValue}
+                  onChange={(e) => setPdfScopeValue(e.target.value)}
+                  className="px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                >
+                  <option value="round">Putaran Ini (Put. {selectedRoundNum})</option>
+                  {availableDays.map((dayNum) => (
+                    <option key={dayNum} value={`day:${dayNum}`}>
+                      Hari ke-{dayNum} (Semua Putaran)
+                    </option>
+                  ))}
+                  <option value="all">Semua Hari (Seluruh Iven)</option>
+                </select>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadPdf}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg bg-theme-primary cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Ekspor PDF</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadImage}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white cursor-pointer"
+                >
+                  <ImageIcon className="w-4 h-4" />
+                  <span>Ekspor Gambar PNG</span>
+                </button>
+
+                {isAdminMode && (
+                  <button
+                    type="button"
+                    onClick={() => setWatermarkModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 cursor-pointer"
+                  >
+                    <Stamp className="w-3.5 h-3.5 text-theme-accent" />
+                    <span>Setting Kop &amp; PDF</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Clean Printable Preview Table (Green bold text winners!) */}
+            <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+              <table className="w-full text-left border-collapse min-w-[540px] text-xs sm:text-sm">
+                <thead>
+                  <tr className="bg-theme-primary text-white">
+                    <th className="py-2.5 px-4">Jalan Kiri</th>
+                    <th className="py-2.5 px-2 text-center w-16">Hilir</th>
+                    <th className="py-2.5 px-4">Jalan Kanan</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {currentRoundMatches.map((m) => {
+                    const kiriWon =
+                      m.winnerSide === 'kiri' || (m.winnerSide === 'bay' && Boolean(m.jalurKiriId));
+                    const kananWon = m.winnerSide === 'kanan';
+                    return (
+                      <tr key={m.id}>
+                        <td className="py-2.5 px-4">
+                          <span
+                            className={
+                              kiriWon
+                                ? 'font-bold text-emerald-700 dark:text-emerald-400'
+                                : 'font-semibold text-slate-900 dark:text-white'
+                            }
+                          >
+                            {m.jalurKiriName || 'Belum Cabut Undi'}
+                          </span>
+                          {m.jalurKiriAsal && (
+                            <span className="block text-[11px] text-slate-500">{m.jalurKiriAsal}</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-mono font-bold text-theme-primary tabular-nums bg-theme-soft">
+                          {m.matchType === 'perebutan_juara_3_4_cabut_undi' && (
+                            <span className="block text-[9px] font-sans font-bold uppercase text-purple-700 dark:text-purple-300">
+                              Juara 3-4 Undi
+                            </span>
+                          )}
+                          {m.matchType === 'perebutan_juara_3_4' && (
+                            <span className="block text-[9px] font-sans font-bold uppercase text-sky-700 dark:text-sky-300">
+                              Juara 3-4
+                            </span>
+                          )}
+                          {m.matchType === 'perebutan_juara_2' && (
+                            <span className="block text-[9px] font-sans font-bold uppercase text-amber-700 dark:text-amber-300">
+                              Juara 2
+                            </span>
+                          )}
+                          {m.matchOrder}
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <span
+                            className={
+                              kananWon
+                                ? 'font-bold text-emerald-700 dark:text-emerald-400'
+                                : m.isBay
+                                ? 'font-semibold text-amber-600'
+                                : 'font-semibold text-slate-900 dark:text-white'
+                            }
+                          >
+                            {m.isBay ? 'BAY (Tanpa Lawan)' : m.jalurKananName || 'Belum Cabut Undi'}
+                          </span>
+                          {!m.isBay && m.jalurKananAsal && (
+                            <span className="block text-[11px] text-slate-500">{m.jalurKananAsal}</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Admin Import Hasil Undian (#21) */}
+          {isAdminMode && currentRoundObj && (
+            <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <FileSpreadsheet className="w-4 h-4 text-theme-accent" />
+                    <span>Import Hasil Undian ke Putaran {selectedRoundNum} (Admin)</span>
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Tempel teks baris (misal: &ldquo;1. Tuah Keramat vs Siposan Rimbo | kiri&rdquo;) atau unggah file .txt / .csv / .json.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800">
+                  <Upload className="w-3.5 h-3.5 text-theme-accent" />
+                  <span>Pilih File (.txt/.csv/.json)</span>
+                  <input
+                    type="file"
+                    accept=".txt,.csv,.json"
+                    onChange={(e) => void handleImportFile(e)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <textarea
+                rows={5}
+                value={importText}
+                onChange={(e) => {
+                  setImportText(e.target.value);
+                  setParsedImportRows(parseDrawImportText(e.target.value, allJalur));
+                }}
+                placeholder={`Contoh:\n1. Tuah Keramat vs Siposan Rimbo | kiri\n2. Pulau Laghe vs BAY`}
+                className="w-full px-3.5 py-2.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+              />
+
+              {parsedImportRows.length > 0 && (
+                <div className="space-y-3">
+                  <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                    Terdeteksi {parsedImportRows.length} baris hilir siap diimpor:
+                  </p>
+                  <div className="max-h-48 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                    {parsedImportRows.map((row, idx) => (
+                      <div key={idx} className="px-3 py-2 flex items-center justify-between gap-2">
+                        <span>
+                          <strong>Hilir #{row.matchOrder}:</strong> {row.kiriName || '-'} vs{' '}
+                          {row.isBay ? 'BAY' : row.kananName || '-'}
+                        </span>
+                        <span className="font-semibold text-emerald-600">
+                          {row.winnerSide === 'none' ? 'Menunggu' : `Menang: ${row.winnerSide}`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={importingDraw}
+                    onClick={() => void handleConfirmImportDraw()}
+                    className="px-4 py-2 text-xs font-bold rounded-lg bg-theme-primary disabled:opacity-50 cursor-pointer"
+                  >
+                    {importingDraw
+                      ? 'Mengimpor...'
+                      : `Impor ${parsedImportRows.length} Baris ke Putaran ${selectedRoundNum}`}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Gallery Lightbox */}
+      {galleryLightbox && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
+          onClick={() => setGalleryLightbox(null)}
+        >
+          <div onClick={(e) => e.stopPropagation()} className="max-w-3xl w-full bg-white dark:bg-[#0F172A] rounded-2xl overflow-hidden">
+            <img
+              src={galleryLightbox.imageUrl}
+              alt={galleryLightbox.caption}
+              className="w-full max-h-[75vh] object-contain bg-black"
+            />
+            <div className="p-4 flex items-center justify-between text-xs">
+              <span>{galleryLightbox.caption}</span>
+              <button type="button" onClick={() => setGalleryLightbox(null)} className="font-bold cursor-pointer">
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ADD NEW HARI & PUTARAN MODAL */}
       {addRoundModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden shadow-2xl">
-            <div className="h-0.5 bg-gradient-to-r from-red-700 via-amber-400 to-red-700" />
-            <div className="px-6 py-4 border-b border-stone-200 dark:border-[#2A1D1D] flex items-center justify-between">
-              <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">
-                Tambah Hari &amp; Putaran Baru
-              </h2>
-              <button
-                type="button"
-                onClick={() => setAddRoundModalOpen(false)}
-                className="p-1 text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 rounded cursor-pointer"
-              >
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
+          <div className="w-full max-w-md bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden shadow-2xl">
+            <div className="h-1 bg-theme-stripe" />
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h2 className="font-display text-base font-bold">Tambah Hari &amp; Putaran Baru</h2>
+              <button type="button" onClick={() => setAddRoundModalOpen(false)} className="cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
             <form onSubmit={handleSubmitNewRound} className="p-6 space-y-4">
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label htmlFor="newRoundDay" className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1">
-                    Hari ke-
-                  </label>
+                  <label className="block text-xs font-medium mb-1">Hari ke-</label>
                   <input
-                    id="newRoundDay"
                     type="number"
                     min={1}
                     max={SCHEMA_LIMITS.DAY_NUMBER_MAX}
                     required
                     value={newRoundDay}
                     onChange={(e) => setNewRoundDay(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-mono bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] dark:focus:border-amber-400 rounded-lg focus:outline-none"
+                    className="w-full px-3 py-2 text-sm border rounded-lg bg-slate-50 dark:bg-slate-900"
                   />
                 </div>
                 <div>
-                  <label htmlFor="newRoundNum" className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1">
-                    Putaran ke-
-                  </label>
+                  <label className="block text-xs font-medium mb-1">Putaran ke-</label>
                   <input
-                    id="newRoundNum"
                     type="number"
                     min={1}
                     max={20}
                     required
                     value={newRoundNum}
                     onChange={(e) => setNewRoundNum(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-mono bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] dark:focus:border-amber-400 rounded-lg focus:outline-none"
+                    className="w-full px-3 py-2 text-sm border rounded-lg bg-slate-50 dark:bg-slate-900"
                   />
                 </div>
               </div>
-
               <div>
-                <label htmlFor="newRoundName" className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1">
-                  Nama Putaran
-                </label>
+                <label className="block text-xs font-medium mb-1">Nama Putaran</label>
                 <input
-                  id="newRoundName"
                   type="text"
                   required
-                  maxLength={SCHEMA_LIMITS.ROUND_NAME_MAX}
                   value={newRoundName}
                   onChange={(e) => setNewRoundName(e.target.value)}
-                  placeholder="Contoh: Putaran 2 / Semifinal / Final"
-                  className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] dark:focus:border-amber-400 rounded-lg focus:outline-none placeholder:text-stone-500"
+                  className="w-full px-3 py-2 text-sm border rounded-lg bg-slate-50 dark:bg-slate-900"
                 />
               </div>
-
-              {addRoundError && (
-                <p className="text-xs text-red-800 bg-red-50 border border-red-200 dark:text-red-200 dark:bg-red-950/60 dark:border-red-800/70 rounded-lg p-3">
-                  {addRoundError}
-                </p>
-              )}
-
-              <div className="pt-2 flex items-center justify-end gap-3">
+              {addRoundError && <p className="text-xs text-red-600">{addRoundError}</p>}
+              <div className="flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setAddRoundModalOpen(false)}
-                  className="px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-xs rounded-lg border cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={busyAction}
-                  className="px-4 py-2 text-sm font-semibold text-white bg-red-700 hover:bg-red-600 disabled:opacity-50 rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-xs font-bold rounded-lg bg-theme-primary cursor-pointer"
                 >
-                  {busyAction ? 'Menyimpan...' : 'Buat Putaran'}
+                  Buat Putaran
                 </button>
               </div>
             </form>
@@ -2595,43 +3539,48 @@ export function EventDrawWorkspace({
 
       {/* MANUAL MATCH MODAL */}
       {manualModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-xs">
-          <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl shadow-2xl">
-            <div className="h-0.5 bg-gradient-to-r from-red-700 via-amber-400 to-red-700" />
-            <div className="px-6 py-4 border-b border-stone-200 dark:border-[#2A1D1D] flex items-center justify-between">
-              <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">
-                Tambah Hilir (Hari ke-{currentRoundObj?.dayNumber || 1} · Putaran ke-{selectedRoundNum})
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
+          <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl">
+            <div className="h-1 bg-theme-stripe" />
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h2 className="font-display text-base font-bold">
+                Tambah Hilir (Putaran ke-{selectedRoundNum})
               </h2>
-              <button
-                type="button"
-                onClick={() => setManualModalOpen(false)}
-                className="p-1 text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 rounded cursor-pointer"
-              >
+              <button type="button" onClick={() => setManualModalOpen(false)} className="cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
             <form onSubmit={handleCreateManualMatch} className="p-6 space-y-5">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label htmlFor="manualMatchOrder" className="block text-sm font-medium text-stone-700 dark:text-stone-300 mb-1">
-                    Nomor Hilir (Hilir ke-)
-                  </label>
+                  <label className="block text-xs font-medium mb-1">Nomor Hilir</label>
                   <input
-                    id="manualMatchOrder"
                     type="number"
                     min={1}
                     max={200}
                     required
                     value={manualMatchOrder}
                     onChange={(e) => setManualMatchOrder(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm font-mono border border-stone-300 rounded-lg bg-[#FAF7F4] text-stone-900 focus:border-red-700 dark:border-[#332424] dark:bg-[#0B0909] dark:text-stone-100 dark:focus:border-amber-400 focus:outline-none"
+                    className="w-32 px-3 py-2 text-sm font-mono border rounded-lg bg-slate-50 dark:bg-slate-900"
                   />
                 </div>
-                <p className="sm:col-span-2 text-xs text-stone-600 dark:text-stone-400">
-                  Isi nomor hilir secara bebas jika cabut undi tidak berurutan (misal langsung ke Hilir ke-9). Anda juga bisa mengosongkan salah satu sisi terlebih dahulu.
-                </p>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Jenis Hilir</label>
+                  <select
+                    value={manualMatchType}
+                    onChange={(e) => setManualMatchType(e.target.value as MatchType)}
+                    className="w-full px-3 py-2 text-sm border rounded-lg bg-slate-50 dark:bg-slate-900"
+                  >
+                    <option value="regular">Reguler / Final</option>
+                    <option value="final_segitiga">Final Segitiga (3 Jalur)</option>
+                    <option value="perebutan_juara_3_4">Perebutan Juara 3 &amp; 4 (Pacu Hilir)</option>
+                    <option value="perebutan_juara_3_4_cabut_undi">
+                      Perebutan Juara 3 &amp; 4 (Tidak Hilir · Cabut Undi)
+                    </option>
+                    <option value="perebutan_juara_2">Perebutan Juara 2</option>
+                  </select>
+                </div>
               </div>
-
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <SearchableJalurPicker
                   label="Jalan Kiri"
@@ -2640,45 +3589,28 @@ export function EventDrawWorkspace({
                   selectedValue={manualKiriId}
                   onSelect={(val) => {
                     setManualKiriId(val);
-                    if (val && manualKananChoice === val) {
-                      setManualKananChoice('');
-                    }
+                    if (val && manualKananChoice === val) setManualKananChoice('');
                   }}
-                  specialOptions={[
-                    {
-                      value: '',
-                      title: 'Belum Cabut Undi (Kosongkan Jalan Kiri)',
-                      subtitle: 'Biarkan Jalan Kiri kosong dan tentukan nanti.',
-                    },
-                  ]}
+                  specialOptions={[{ value: '', title: 'Belum Cabut Undi', subtitle: 'Kosongkan Jalan Kiri' }]}
                   groups={
                     secondaryModalPool.length > 0
                       ? [
                           { label: 'Jalur Lolos Putaran Sebelumnya', items: primaryModalPool },
                           { label: 'Peserta Iven Lainnya', items: secondaryModalPool },
                         ]
-                      : [{ label: 'Daftar Jalur', items: primaryModalPool }]
+                      : [{ label: 'Daftar Jalur Peserta', items: primaryModalPool }]
                   }
                   scheduledIds={scheduledJalurIdsInRound}
                 />
-
                 <SearchableJalurPicker
-                  label="Jalan Kanan (Lawan / Belum Cabut Undi / BAY)"
+                  label="Jalan Kanan"
                   searchQuery={manualKananSearch}
                   onSearchChange={setManualKananSearch}
                   selectedValue={manualKananChoice}
                   onSelect={setManualKananChoice}
                   specialOptions={[
-                    {
-                      value: '',
-                      title: 'Belum Cabut Undi (Menunggu Lawan)',
-                      subtitle: 'Biarkan Jalan Kanan menunggu hasil cabut undi.',
-                    },
-                    {
-                      value: '__BAY__',
-                      title: 'Tanpa Lawan (BAY — Lolos Otomatis)',
-                      subtitle: 'Jalan Kiri langsung dicatat menang BAY pada putaran ini.',
-                    },
+                    { value: '', title: 'Belum Cabut Undi', subtitle: 'Kosongkan Jalan Kanan' },
+                    { value: '__BAY__', title: 'BAY (Tanpa Lawan)', subtitle: 'Jalan Kiri lolos BAY' },
                   ]}
                   groups={
                     secondaryModalPool.length > 0
@@ -2694,7 +3626,7 @@ export function EventDrawWorkspace({
                         ]
                       : [
                           {
-                            label: 'Daftar Lawan Tersedia',
+                            label: 'Daftar Lawan Peserta',
                             items: primaryModalPool.filter((j) => j.id !== manualKiriId),
                           },
                         ]
@@ -2702,36 +3634,27 @@ export function EventDrawWorkspace({
                   scheduledIds={scheduledJalurIdsInRound}
                 />
               </div>
-
-              <div>
-                <label htmlFor="manualNote" className="block text-sm font-medium text-stone-700 dark:text-stone-300 mb-1">
-                  Keterangan Tambahan (Opsional)
-                </label>
-                <input
-                  id="manualNote"
-                  type="text"
-                  maxLength={SCHEMA_LIMITS.MATCH_NOTE_MAX}
-                  value={manualNote}
-                  onChange={(e) => setManualNote(e.target.value)}
-                  placeholder="Contoh: Hilir pembuka / catatan khusus panitia..."
-                  className="w-full px-3.5 py-2 text-sm border border-stone-300 rounded-lg bg-[#FAF7F4] text-stone-900 focus:border-red-700 dark:border-[#332424] dark:bg-[#0B0909] dark:text-stone-100 dark:focus:border-amber-400 focus:outline-none placeholder:text-stone-500"
-                />
-              </div>
-
-              <div className="pt-2 flex items-center justify-end gap-3">
+              <input
+                type="text"
+                value={manualNote}
+                onChange={(e) => setManualNote(e.target.value)}
+                placeholder="Catatan tambahan (opsional)"
+                className="w-full px-3 py-2 text-sm border rounded-lg bg-slate-50 dark:bg-slate-900"
+              />
+              <div className="flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setManualModalOpen(false)}
-                  className="px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-4 py-2 text-xs rounded-lg border cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={busyAction}
-                  className="px-4 py-2 text-sm font-semibold text-white bg-red-700 hover:bg-red-600 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-4 py-2 text-xs font-bold rounded-lg bg-theme-primary cursor-pointer"
                 >
-                  {busyAction ? 'Menyimpan...' : 'Tambahkan Hilir'}
+                  Tambahkan Hilir
                 </button>
               </div>
             </form>
@@ -2739,102 +3662,66 @@ export function EventDrawWorkspace({
         </div>
       )}
 
-      {/* ATUR JUMLAH JALUR & OTOMATIS SLOT HILIR MODAL */}
+      {/* ATUR JUMLAH JALUR MODAL */}
       {slotsModalOpen && currentRoundObj && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden shadow-2xl">
-            <div className="h-0.5 bg-gradient-to-r from-red-700 via-amber-400 to-red-700" />
-            <div className="px-6 py-4 border-b border-stone-200 dark:border-[#2A1D1D] flex items-center justify-between">
-              <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">
-                Atur Jumlah Jalur (Putaran ke-{currentRoundObj.roundNumber})
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
+          <div className="w-full max-w-md bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden shadow-2xl">
+            <div className="h-1 bg-theme-stripe" />
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h2 className="font-display text-base font-bold">
+                Atur Jumlah Jalur (Putaran {currentRoundObj.roundNumber})
               </h2>
-              <button
-                type="button"
-                onClick={() => setSlotsModalOpen(false)}
-                className="p-1 text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 rounded cursor-pointer"
-              >
+              <button type="button" onClick={() => setSlotsModalOpen(false)} className="cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
             <form onSubmit={handleSubmitSlots} className="p-6 space-y-4">
               <div>
-                <label htmlFor="slotsJalurCount" className="block text-sm font-medium text-stone-700 dark:text-stone-300 mb-1">
-                  Jumlah Jalur pada Putaran Ini
-                </label>
+                <label className="block text-xs font-medium mb-1">Jumlah Jalur di Putaran Ini</label>
                 <input
-                  id="slotsJalurCount"
                   type="number"
                   min={1}
                   max={200}
                   required
                   value={slotsJalurCount}
                   onChange={(e) => setSlotsJalurCount(e.target.value)}
-                  className="w-full px-3.5 py-2 text-base font-mono font-bold bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] dark:focus:border-amber-400 rounded-lg focus:outline-none"
+                  className="w-full px-3.5 py-2 text-base font-mono font-bold border rounded-lg bg-slate-50 dark:bg-slate-900"
                 />
-                {(participatingJalur.length > 0 || (selectedRoundNum > 1 && previousRoundWinners.length > 0)) && (
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {participatingJalur.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setSlotsJalurCount(String(participatingJalur.length))}
-                        className="px-2.5 py-1 text-xs font-medium bg-stone-100 hover:bg-stone-200 text-stone-700 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:text-stone-300 border border-stone-300 dark:border-[#332424] rounded cursor-pointer"
-                      >
-                        Peserta Iven ({participatingJalur.length} jalur)
-                      </button>
-                    )}
-                    {selectedRoundNum > 1 && previousRoundWinners.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setSlotsJalurCount(String(previousRoundWinners.length))}
-                        className="px-2.5 py-1 text-xs font-medium bg-amber-50 hover:bg-amber-100 text-amber-800 dark:bg-[#19120D] dark:text-amber-300 border border-amber-300 dark:border-amber-500/40 rounded cursor-pointer"
-                      >
-                        Lolos Putaran {selectedRoundNum - 1} ({previousRoundWinners.length} jalur)
-                      </button>
-                    )}
-                  </div>
-                )}
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {participatingJalur.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSlotsJalurCount(String(participatingJalur.length))}
+                      className="px-2.5 py-1 text-xs border rounded cursor-pointer"
+                    >
+                      Sesuai Terdaftar ({participatingJalur.length})
+                    </button>
+                  )}
+                  {selectedRoundNum > 1 && previousRoundWinners.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSlotsJalurCount(String(previousRoundWinners.length))}
+                      className="px-2.5 py-1 text-xs border rounded text-amber-700 dark:text-amber-300 cursor-pointer"
+                    >
+                      Lolos Putaran {selectedRoundNum - 1} ({previousRoundWinners.length})
+                    </button>
+                  )}
+                </div>
               </div>
-
-              {(() => {
-                const n = Number(slotsJalurCount);
-                const valid = Number.isInteger(n) && n >= 1 && n <= 200;
-                if (!valid) return null;
-                const hilirTotal = Math.ceil(n / 2);
-                const isOdd = n % 2 === 1;
-                return (
-                  <div className="p-3.5 rounded-lg bg-[#FAF7F4] dark:bg-[#0E0B0B] border border-stone-200 dark:border-[#2A1D1D] space-y-1 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="text-stone-600 dark:text-stone-400">Jumlah Hilir Otomatis:</span>
-                      <span className="font-mono font-bold text-red-700 dark:text-amber-300 tabular-nums">
-                        {hilirTotal} Hilir (Hilir 1 s/d {hilirTotal})
-                      </span>
-                    </div>
-                    <p className={isOdd ? 'font-semibold text-amber-800 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-400'}>
-                      {isOdd
-                        ? `Jumlah jalur ganjil (${n}): ${Math.floor(n / 2)} hilir berpasangan + otomatis 1 slot BAY di Hilir ke-${hilirTotal}.`
-                        : `Jumlah jalur genap (${n}): ${hilirTotal} hilir berpasangan penuh (tanpa BAY).`}
-                    </p>
-                    <p className="text-stone-500 dark:text-stone-400 pt-0.5">
-                      Hilir yang sudah diisi tidak akan tertimpa; baris kosong siap dipilih bebas tanpa urutan.
-                    </p>
-                  </div>
-                );
-              })()}
-
-              <div className="pt-2 flex items-center justify-end gap-3">
+              <div className="flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setSlotsModalOpen(false)}
-                  className="px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-xs rounded-lg border cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={busyAction}
-                  className="px-4 py-2 text-sm font-semibold text-white bg-red-700 hover:bg-red-600 disabled:opacity-50 rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-xs font-bold rounded-lg bg-theme-primary cursor-pointer"
                 >
-                  {busyAction ? 'Menyimpan...' : 'Buat / Sesuaikan Tabel Hilir'}
+                  Buat Tabel Hilir
                 </button>
               </div>
             </form>
@@ -2842,58 +3729,34 @@ export function EventDrawWorkspace({
         </div>
       )}
 
-      {/* UNIFIED EDIT TABLE SLOT / ISI UNDIAN HILIR MODAL */}
+      {/* EDIT TABLE SLOT MODAL */}
       {editMatchTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-xs">
-          <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl shadow-2xl">
-            <div className="h-0.5 bg-gradient-to-r from-red-700 via-amber-400 to-red-700" />
-            <div className="px-6 py-4 border-b border-stone-200 dark:border-[#2A1D1D] flex items-center justify-between">
-              <div>
-                <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">
-                  Isi / Ubah Tabel Hilir ke-{editMatchTarget.matchOrder}
-                </h2>
-                <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5">
-                  Hari ke-{currentRoundObj?.dayNumber || 1} · Putaran ke-{editMatchTarget.roundNumber} · Pilih jalur pengisi Jalan Kiri, Jalan Kanan, atau status BAY.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditMatchTarget(null)}
-                className="p-1 text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 rounded cursor-pointer"
-              >
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
+          <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl">
+            <div className="h-1 bg-theme-stripe" />
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h2 className="font-display text-base font-bold">
+                Isi / Ubah Hilir ke-{editMatchTarget.matchOrder}
+              </h2>
+              <button type="button" onClick={() => setEditMatchTarget(null)} className="cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
             <form onSubmit={handleSubmitEditMatch} className="p-6 space-y-5">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
-                <div>
-                  <label htmlFor="editMatchOrder" className="block text-sm font-medium text-stone-700 dark:text-stone-300 mb-1">
-                    Nomor Hilir (Hilir ke-)
-                  </label>
-                  <input
-                    id="editMatchOrder"
-                    type="number"
-                    min={1}
-                    max={200}
-                    required
-                    value={editMatchOrder}
-                    onChange={(e) => setEditMatchOrder(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm font-mono border border-stone-300 rounded-lg bg-[#FAF7F4] text-stone-900 focus:border-red-700 dark:border-[#332424] dark:bg-[#0B0909] dark:text-stone-100 dark:focus:border-amber-400 focus:outline-none"
-                  />
-                </div>
-                <p className="sm:col-span-2 text-xs text-stone-600 dark:text-stone-400">
-                  Anda dapat memindahkan baris ini ke nomor hilir lain atau langsung mengisi salah satu maupun kedua lajur sesuai hasil cabut undi.
-                </p>
+              <div>
+                <label className="block text-xs font-medium mb-1">Nomor Hilir</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  required
+                  value={editMatchOrder}
+                  onChange={(e) => setEditMatchOrder(e.target.value)}
+                  className="w-32 px-3 py-2 text-sm font-mono border rounded-lg bg-slate-50 dark:bg-slate-900"
+                />
               </div>
-
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div
-                  className={`rounded-xl p-3 border ${
-                    editMatchFocusSide === 'kiri'
-                      ? 'border-amber-400 dark:border-amber-400/60 bg-amber-50/30 dark:bg-amber-950/10'
-                      : 'border-stone-200 dark:border-[#241A1A]'
-                  }`}
-                >
+                <div className={editMatchFocusSide === 'kiri' ? 'ring-1 ring-amber-400 rounded-xl p-2' : 'p-2'}>
                   <SearchableJalurPicker
                     label="Jalan Kiri"
                     searchQuery={editKiriSearch}
@@ -2901,53 +3764,30 @@ export function EventDrawWorkspace({
                     selectedValue={editKiriId}
                     onSelect={(val) => {
                       setEditKiriId(val);
-                      if (val && editKananChoice === val) {
-                        setEditKananChoice('');
-                      }
+                      if (val && editKananChoice === val) setEditKananChoice('');
                     }}
-                    specialOptions={[
-                      {
-                        value: '',
-                        title: 'Belum Cabut Undi (Kosongkan Jalan Kiri)',
-                        subtitle: 'Kosongkan kolom Jalan Kiri pada baris tabel ini.',
-                      },
-                    ]}
+                    specialOptions={[{ value: '', title: 'Kosongkan Jalan Kiri', subtitle: 'Belum cabut undi' }]}
                     groups={
                       secondaryModalPool.length > 0
                         ? [
                             { label: 'Jalur Lolos Putaran Sebelumnya', items: primaryModalPool },
-                            { label: 'Peserta Iven Lainnya', items: secondaryModalPool },
+                            { label: 'Peserta Lainnya', items: secondaryModalPool },
                           ]
-                        : [{ label: 'Daftar Jalur', items: primaryModalPool }]
+                        : [{ label: 'Daftar Jalur Peserta', items: primaryModalPool }]
                     }
                     scheduledIds={scheduledJalurIdsInRound}
                   />
                 </div>
-
-                <div
-                  className={`rounded-xl p-3 border ${
-                    editMatchFocusSide === 'kanan'
-                      ? 'border-amber-400 dark:border-amber-400/60 bg-amber-50/30 dark:bg-amber-950/10'
-                      : 'border-stone-200 dark:border-[#241A1A]'
-                  }`}
-                >
+                <div className={editMatchFocusSide === 'kanan' ? 'ring-1 ring-amber-400 rounded-xl p-2' : 'p-2'}>
                   <SearchableJalurPicker
-                    label="Jalan Kanan (Lawan / Belum Undi / BAY)"
+                    label="Jalan Kanan"
                     searchQuery={editKananSearch}
                     onSearchChange={setEditKananSearch}
                     selectedValue={editKananChoice}
                     onSelect={setEditKananChoice}
                     specialOptions={[
-                      {
-                        value: '',
-                        title: 'Belum Cabut Undi (Kosongkan Jalan Kanan)',
-                        subtitle: 'Kosongkan kolom Jalan Kanan menunggu hasil cabut undi.',
-                      },
-                      {
-                        value: '__BAY__',
-                        title: 'Jadikan BAY (Tanpa Lawan)',
-                        subtitle: 'Hilir ini ditetapkan sebagai slot BAY (lolos tanpa lawan).',
-                      },
+                      { value: '', title: 'Kosongkan Jalan Kanan', subtitle: 'Belum cabut undi' },
+                      { value: '__BAY__', title: 'Jadikan BAY', subtitle: 'Lolos tanpa lawan' },
                     ]}
                     groups={
                       secondaryModalPool.length > 0
@@ -2957,13 +3797,13 @@ export function EventDrawWorkspace({
                               items: primaryModalPool.filter((j) => j.id !== editKiriId),
                             },
                             {
-                              label: 'Peserta Iven Lainnya',
+                              label: 'Peserta Lainnya',
                               items: secondaryModalPool.filter((j) => j.id !== editKiriId),
                             },
                           ]
                         : [
                             {
-                              label: 'Daftar Lawan Tersedia',
+                              label: 'Daftar Lawan Peserta',
                               items: primaryModalPool.filter((j) => j.id !== editKiriId),
                             },
                           ]
@@ -2972,21 +3812,20 @@ export function EventDrawWorkspace({
                   />
                 </div>
               </div>
-
-              <div className="pt-2 flex items-center justify-end gap-3">
+              <div className="flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setEditMatchTarget(null)}
-                  className="px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-4 py-2 text-xs rounded-lg border cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={busyAction}
-                  className="px-4 py-2 text-sm font-semibold text-neutral-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-4 py-2 text-xs font-bold rounded-lg bg-amber-400 text-slate-950 cursor-pointer"
                 >
-                  {busyAction ? 'Menyimpan...' : 'Simpan Pengisi Tabel'}
+                  Simpan
                 </button>
               </div>
             </form>
@@ -2994,68 +3833,49 @@ export function EventDrawWorkspace({
         </div>
       )}
 
-      {/* ASSIGN OPPONENT / CABUT UNDI MODAL */}
+      {/* ASSIGN OPPONENT MODAL */}
       {assignTargetMatch && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-xs">
-          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl shadow-2xl">
-            <div className="h-0.5 bg-gradient-to-r from-red-700 via-amber-400 to-red-700" />
-            <div className="px-6 py-4 border-b border-stone-200 dark:border-[#2A1D1D] flex items-center justify-between">
-              <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">
-                Cabut Undi Lawan (Hilir ke-{assignTargetMatch.matchOrder})
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl">
+            <div className="h-1 bg-theme-stripe" />
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h2 className="font-display text-base font-bold">
+                Cabut Undi Lawan (Hilir #{assignTargetMatch.matchOrder})
               </h2>
-              <button
-                type="button"
-                onClick={() => setAssignTargetMatch(null)}
-                className="p-1 text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 rounded cursor-pointer"
-              >
+              <button type="button" onClick={() => setAssignTargetMatch(null)} className="cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
             <form onSubmit={handleConfirmAssignOpponent} className="p-6 space-y-4">
-              <div className="p-3 bg-[#FAF7F4] dark:bg-[#0E0B0B] border border-stone-200 dark:border-[#2A1D1D] rounded-lg">
-                <p className="text-xs text-stone-600 dark:text-stone-400">Jalan Kiri</p>
-                <p className="text-sm font-bold text-red-700 dark:text-amber-300">{assignTargetMatch.jalurKiriName || 'Belum dipilih'}</p>
-                {assignTargetMatch.jalurKiriAsal && (
-                  <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">{assignTargetMatch.jalurKiriAsal}</p>
-                )}
-              </div>
-
               <SearchableJalurPicker
-                label="Cari & Pilih Jalan Kanan (Hasil Cabut Undi)"
+                label="Pilih Jalan Kanan"
                 searchQuery={assignKananSearch}
                 onSearchChange={setAssignKananSearch}
                 selectedValue={assignKananId}
                 onSelect={setAssignKananId}
-                specialOptions={[
-                  {
-                    value: '__BAY__',
-                    title: 'Jadikan BAY (Tanpa Lawan)',
-                    subtitle: 'Jalan Kiri menang BAY dan masuk daftar lolos putaran berikutnya.',
-                  },
-                ]}
+                specialOptions={[{ value: '__BAY__', title: 'Jadikan BAY', subtitle: 'Lolos tanpa lawan' }]}
                 groups={[
-                  { label: 'Jalur Menunggu Lawan di Putaran Ini', items: assignOpponentPools.waiting },
-                  { label: 'Peserta Iven Lainnya', items: assignOpponentPools.otherParticipants },
-                  { label: 'Semua Jalur Terdaftar', items: assignOpponentPools.rest },
+                  { label: 'Menunggu Lawan', items: assignOpponentPools.waiting },
+                  { label: 'Peserta Iven', items: assignOpponentPools.otherParticipants },
+                  { label: 'Semua Jalur', items: assignOpponentPools.rest },
                 ]}
                 scheduledIds={scheduledJalurIdsInRound}
                 waitingIds={waitingSoloJalurIdsInRound}
               />
-
-              <div className="pt-2 flex items-center justify-end gap-3">
+              <div className="flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setAssignTargetMatch(null)}
-                  className="px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-4 py-2 text-xs rounded-lg border cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={busyAction || !assignKananId}
-                  className="px-4 py-2 text-sm font-semibold text-neutral-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-4 py-2 text-xs font-bold rounded-lg bg-amber-400 text-slate-950 cursor-pointer"
                 >
-                  {busyAction ? 'Menyimpan...' : 'Tetapkan Lawan'}
+                  Tetapkan Lawan
                 </button>
               </div>
             </form>
@@ -3063,7 +3883,7 @@ export function EventDrawWorkspace({
         </div>
       )}
 
-      {/* WATERMARK SETTINGS MODAL (ADMIN) */}
+      {/* WATERMARK SETTINGS MODAL */}
       <WatermarkSettingsModal
         open={watermarkModalOpen}
         config={watermarkConfig}
@@ -3098,157 +3918,83 @@ function SearchableJalurPicker({
   waitingIds,
 }: SearchableJalurPickerProps) {
   const q = searchQuery.trim().toLowerCase();
-
   const matchesQuery = (j: Jalur) => {
     if (!q) return true;
     return (
       j.namaJalur.toLowerCase().includes(q) ||
       j.desaAsal.toLowerCase().includes(q) ||
       j.kecamatanAsal.toLowerCase().includes(q) ||
-      (j.kabupatenAsal || '').toLowerCase().includes(q) ||
-      (j.alamatSingkat || '').toLowerCase().includes(q)
+      (j.kabupatenAsal || '').toLowerCase().includes(q)
     );
   };
 
   const filteredGroups = groups
-    .map((g) => ({
-      label: g.label,
-      items: g.items.filter(matchesQuery),
-    }))
+    .map((g) => ({ label: g.label, items: g.items.filter(matchesQuery) }))
     .filter((g) => g.items.length > 0);
-
-  const selectedJalur = groups.flatMap((g) => g.items).find((j) => j.id === selectedValue);
-  const selectedSpecial = specialOptions.find((opt) => opt.value === selectedValue);
 
   return (
     <div className="space-y-2">
-      <label className="block text-sm font-medium text-stone-700 dark:text-stone-300">
-        {label}
-      </label>
-
+      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">{label}</label>
       <div className="relative">
-        <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
         <input
           type="text"
           value={searchQuery}
           onChange={(e) => onSearchChange(e.target.value)}
-          placeholder="Ketik nama jalur, desa, atau kecamatan..."
-          className="w-full pl-9 pr-8 py-2 text-sm border border-stone-300 rounded-lg bg-[#FAF7F4] text-stone-900 focus:border-red-700 dark:border-[#332424] dark:bg-[#0B0909] dark:text-stone-100 dark:focus:border-amber-400 focus:outline-none placeholder:text-stone-500"
+          placeholder="Cari nama jalur atau desa..."
+          className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 dark:border-slate-700 rounded-lg bg-slate-50 dark:bg-slate-900"
         />
-        {searchQuery && (
-          <button
-            type="button"
-            onClick={() => onSearchChange('')}
-            aria-label="Bersihkan pencarian"
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        )}
       </div>
-
-      {(selectedJalur || selectedSpecial) && (
-        <div className="px-3 py-2 rounded-lg bg-amber-50/80 border border-amber-300 dark:bg-amber-950/25 dark:border-amber-500/40 text-xs">
-          <span className="text-stone-600 dark:text-stone-400">Terpilih: </span>
-          <span className="font-semibold text-stone-900 dark:text-stone-100">
-            {selectedSpecial ? selectedSpecial.title : selectedJalur?.namaJalur}
-          </span>
-          {selectedJalur && (
-            <span className="text-stone-600 dark:text-stone-400"> ({selectedJalur.desaAsal})</span>
-          )}
-        </div>
-      )}
-
-      <div className="max-h-56 overflow-y-auto rounded-lg border border-stone-200 dark:border-[#2A1D1D] bg-[#FAF7F4] dark:bg-[#0B0909] divide-y divide-stone-200 dark:divide-[#201616]">
+      <div className="max-h-52 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 divide-y divide-slate-200 dark:divide-slate-800">
         {!q &&
-          specialOptions.map((opt) => {
-            const active = selectedValue === opt.value;
-            return (
-              <button
-                key={opt.value || '__empty__'}
-                type="button"
-                onClick={() => onSelect(opt.value)}
-                className={`w-full px-3 py-2.5 text-left transition-colors flex items-start justify-between gap-2 cursor-pointer ${
-                  active
-                    ? 'bg-red-50 dark:bg-red-950/35'
-                    : 'hover:bg-stone-100 dark:hover:bg-[#171111]'
-                }`}
-              >
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-amber-800 dark:text-amber-300">
-                    {opt.title}
-                  </p>
-                  <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5">
-                    {opt.subtitle}
-                  </p>
-                </div>
-                {active && <Check className="w-4 h-4 text-red-700 dark:text-amber-300 shrink-0 mt-0.5" />}
-              </button>
-            );
-          })}
-
-        {filteredGroups.length === 0 ? (
-          <div className="p-4 text-center text-xs text-stone-500 dark:text-stone-400">
-            Tidak ada jalur yang cocok dengan kata kunci &ldquo;{searchQuery.trim()}&rdquo;.
-          </div>
-        ) : (
-          filteredGroups.map((group) => (
-            <div key={group.label}>
-              <div className="px-3 py-1.5 text-[11px] font-semibold text-stone-600 dark:text-stone-400 bg-stone-100/90 dark:bg-[#141010] sticky top-0 z-10 border-b border-stone-200 dark:border-[#241A1A]">
-                {group.label} ({group.items.length})
+          specialOptions.map((opt) => (
+            <button
+              key={opt.value || '__empty__'}
+              type="button"
+              onClick={() => onSelect(opt.value)}
+              className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between cursor-pointer ${
+                selectedValue === opt.value ? 'bg-theme-soft font-bold' : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <div>
+                <p className="text-theme-accent font-semibold">{opt.title}</p>
+                <p className="text-[11px] text-slate-500">{opt.subtitle}</p>
               </div>
-              <div className="divide-y divide-stone-200/70 dark:divide-[#1D1515]">
-                {group.items.map((j) => {
-                  const active = selectedValue === j.id;
-                  const isWaiting = waitingIds?.has(j.id);
-                  const isScheduled = scheduledIds?.has(j.id);
-                  return (
-                    <button
-                      key={j.id}
-                      type="button"
-                      onClick={() => onSelect(j.id)}
-                      className={`w-full px-3 py-2 text-left transition-colors flex items-center justify-between gap-2 cursor-pointer ${
-                        active
-                          ? 'bg-red-50 dark:bg-red-950/40'
-                          : 'hover:bg-stone-100 dark:hover:bg-[#171111]'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <p
-                          className={`text-xs font-semibold truncate ${
-                            active
-                              ? 'text-red-800 dark:text-amber-300'
-                              : 'text-stone-900 dark:text-stone-100'
-                          }`}
-                        >
-                          {j.namaJalur}
-                        </p>
-                        <p className="text-[11px] text-stone-600 dark:text-stone-400 truncate">
-                          {j.desaAsal}, Kec. {j.kecamatanAsal}
-                          {j.kabupatenAsal ? `, ${j.kabupatenAsal}` : ''}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {isWaiting ? (
-                          <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
-                            Menunggu lawan
-                          </span>
-                        ) : isScheduled ? (
-                          <span className="text-[11px] text-stone-500 dark:text-stone-400">
-                            Terjadwal
-                          </span>
-                        ) : null}
-                        {active && (
-                          <Check className="w-4 h-4 text-red-700 dark:text-amber-300 shrink-0" />
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+              {selectedValue === opt.value && <Check className="w-3.5 h-3.5 text-theme-primary" />}
+            </button>
+          ))}
+        {filteredGroups.map((group) => (
+          <div key={group.label}>
+            <div className="px-3 py-1 text-[10px] font-bold uppercase text-slate-500 bg-slate-100 dark:bg-slate-950 sticky top-0">
+              {group.label} ({group.items.length})
             </div>
-          ))
-        )}
+            {group.items.map((j) => {
+              const active = selectedValue === j.id;
+              const isWait = waitingIds?.has(j.id);
+              const isSched = scheduledIds?.has(j.id);
+              return (
+                <button
+                  key={j.id}
+                  type="button"
+                  onClick={() => onSelect(j.id)}
+                  className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between cursor-pointer ${
+                    active ? 'bg-theme-soft font-bold' : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold">{j.namaJalur}</p>
+                    <p className="text-[11px] text-slate-500 truncate">
+                      {j.desaAsal}, {j.kecamatanAsal}
+                    </p>
+                  </div>
+                  <span className="text-[10px] text-slate-500 shrink-0">
+                    {isWait ? 'Menunggu' : isSched ? 'Terjadwal' : ''}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ))}
       </div>
     </div>
   );

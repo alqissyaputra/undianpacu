@@ -1,78 +1,227 @@
 import {
-  EmailAuthProvider,
-  linkWithCredential,
-  reauthenticateWithCredential,
-  sendPasswordResetEmail,
-  updatePassword,
-} from 'firebase/auth';
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
-import {
   AccountStatus,
   Announcement,
   AnnouncementCategory,
   ApprovalStatus,
+  Article,
+  ArticleCategory,
   AuditLog,
   BOOTSTRAPPED_ADMIN_EMAIL,
+  CustomThemeColors,
+  DEFAULT_CUSTOM_THEME_COLORS,
   DEFAULT_LANDING_CONFIG,
   DEFAULT_PDF_WATERMARK_CONFIG,
+  DEFAULT_REWARD_CATALOG,
+  DEFAULT_SPONSOR_CONFIG,
+  DEFAULT_THEME_CONFIG,
+  THEME_PRESET_IDS,
+  EventBookingSlot,
+  EventChampionEntry,
+  EventGalleryItem,
   EventStatus,
   Jalur,
   JalurPhoto,
   LandingConfig,
+  MatchType,
   PacuEvent,
   PacuMatch,
   PacuRound,
   PdfWatermarkColor,
   PdfWatermarkConfig,
   PdfWatermarkLayout,
+  PortalSettingsConfig,
+  Prediction,
+  RewardItem,
+  RewardRedemption,
+  SponsorConfig,
+  SponsorItem,
+  Suggestion,
+  SuggestionStatus,
+  ThemeConfig,
+  ThemePresetId,
+  TukangMember,
   UserProfile,
   UserRole,
+  WinnerSide,
+  normalizePortalSettingsConfig,
 } from '../types/models';
-import { auth, db, handleFirestoreError, mapFirebaseAuthError, OperationType, toMillis } from './firebase';
+import { auth } from './firebase';
+import {
+  fsAddJalurPhoto,
+  fsAssignMatchOpponent,
+  fsBulkImportJalur,
+  fsCreateAnnouncement,
+  fsCreateArticle,
+  fsCreateJalur,
+  fsCreateManualMatch,
+  fsCreateNextRound,
+  fsCreatePacuEvent,
+  fsCrownEventChampion,
+  fsDeleteAnnouncement,
+  fsDeleteArticle,
+  fsDeleteJalur,
+  fsDeleteJalurPhoto,
+  fsDeletePacuEvent,
+  fsDeletePacuMatch,
+  fsDeleteSuggestion,
+  fsDeleteUser,
+  fsFetchAdminOverview,
+  fsFetchAdminSuggestions,
+  fsFetchEventDraw,
+  fsFetchHeadToHead,
+  fsFetchJalurMatches,
+  fsFetchMyPredictions,
+  fsFetchMyRewardRedemptions,
+  fsFetchMySuggestions,
+  fsFetchPortalData,
+  fsFetchPublicLandingConfig,
+  fsFetchPublicPortalData,
+  fsFetchWatermarkConfig,
+  fsImportEventDraw,
+  fsRecalculateAllJalurPoints,
+  fsRedeemReward,
+  fsRenamePacuRound,
+  fsSaveAppSetting,
+  fsSetJalurPhotoApproval,
+  fsSetMatchRacing,
+  fsSetMatchWinner,
+  fsSetUserApproval,
+  fsSubmitPrediction,
+  fsSubmitSuggestion,
+  fsSwapMatchSides,
+  fsToggleAnnouncementPublish,
+  fsToggleUserRole,
+  fsToggleUserStatus,
+  fsUpdateArticle,
+  fsUpdateEventChampions,
+  fsUpdateEventDetails,
+  fsUpdateEventParticipants,
+  fsUpdateJalur,
+  fsUpdateJalurTukang,
+  fsUpdateMatchLanes,
+  fsUpdateMatchNote,
+  fsUpdateMatchType,
+  fsUpdateOwnProfile,
+  fsUpdatePacuEvent,
+  fsUpdateRoundJalurSlots,
+  fsUpdateSuggestionStatus,
+  fsUpdateUserDepartment,
+  fsUpdateUserPhoto,
+} from './firestoreFallback';
 import {
   isSafeImageUrl,
   SCHEMA_LIMITS,
   validateAnnouncementInput,
+  validateArticleInput,
   validateEventInput,
   validateJalurInput,
   validateLandingInput,
   validateProfileInput,
+  validateSuggestionInput,
 } from './validation';
 
 let localVersion = 1;
+let sessionToken: string | null = null;
 let onMutateHook: ((version?: number) => void) | null = null;
+let onUnauthorizedHook: (() => void) | null = null;
+
+export function isStaticDeployment(): boolean {
+  if (typeof window === 'undefined') return false;
+  const hostname = window.location.hostname.toLowerCase();
+  return hostname.endsWith('.github.io') || hostname.endsWith('.pages.dev');
+}
+
+export function setAuthToken(token: string | null): void {
+  sessionToken = token && token.trim() ? token.trim() : null;
+}
+
+export function getAuthToken(): string | null {
+  return sessionToken;
+}
 
 export function registerApiMutateHook(hook: ((version?: number) => void) | null): void {
   onMutateHook = hook;
 }
 
-export function notifyDataMutated(): void {
-  localVersion += 1;
+export function registerUnauthorizedHook(hook: (() => void) | null): void {
+  onUnauthorizedHook = hook;
+}
+
+export function notifyDataMutated(nextVersion?: number): void {
+  if (typeof nextVersion === 'number' && Number.isFinite(nextVersion)) {
+    localVersion = Math.max(localVersion, nextVersion);
+  } else {
+    localVersion += 1;
+  }
   if (onMutateHook) {
     onMutateHook(localVersion);
   }
 }
 
-function newDocId(prefix: string): string {
-  const rand =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID().replace(/-/g, '').slice(0, 14)
-      : Math.random().toString(36).slice(2, 12);
-  return `${prefix}_${Date.now().toString(36)}_${rand}`;
+function toMillis(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  return null;
+}
+
+async function resolveBearerToken(): Promise<string | null> {
+  if (auth.currentUser) {
+    try {
+      const fresh = await auth.currentUser.getIdToken();
+      if (fresh) {
+        sessionToken = fresh;
+        return fresh;
+      }
+    } catch {
+      // Fall back to cached token if getIdToken temporarily fails
+    }
+  }
+  return sessionToken;
+}
+
+async function sqlApiRequest<T>(
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  path: string,
+  body?: unknown,
+  withAuth = true
+): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (withAuth) {
+    const token = await resolveBearerToken();
+    if (!token) {
+      throw new Error('Sesi login Firebase diperlukan.');
+    }
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const res = await fetch(path, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  const payload = (await res.json().catch(() => null)) as
+    | ({ error?: string; message?: string; version?: number } & Record<string, unknown>)
+    | null;
+
+  if (res.status === 401 && withAuth && onUnauthorizedHook) {
+    sessionToken = null;
+    onUnauthorizedHook();
+  }
+
+  if (!res.ok) {
+    throw new Error(
+      payload?.error || payload?.message || `Permintaan ke server gagal (${res.status}).`
+    );
+  }
+
+  if (method !== 'GET') {
+    notifyDataMutated(typeof payload?.version === 'number' ? payload.version : undefined);
+  }
+
+  return (payload ?? {}) as T;
 }
 
 function cleanStr(val: unknown, maxLen: number): string {
@@ -206,19 +355,6 @@ export function normalizePdfWatermarkConfig(raw?: Partial<PdfWatermarkConfig> | 
       ? src.subtext.trim().slice(0, SCHEMA_LIMITS.WATERMARK_SUBTEXT_MAX)
       : DEFAULT_PDF_WATERMARK_CONFIG.subtext;
 
-  const kopHeaderLine =
-    typeof src.kopHeaderLine === 'string'
-      ? src.kopHeaderLine.trim().slice(0, SCHEMA_LIMITS.KOP_HEADER_MAX)
-      : DEFAULT_PDF_WATERMARK_CONFIG.kopHeaderLine;
-  const kopTitle =
-    typeof src.kopTitle === 'string'
-      ? src.kopTitle.trim().slice(0, SCHEMA_LIMITS.KOP_TITLE_MAX)
-      : DEFAULT_PDF_WATERMARK_CONFIG.kopTitle;
-  const kopSubLine =
-    typeof src.kopSubLine === 'string'
-      ? src.kopSubLine.trim().slice(0, SCHEMA_LIMITS.KOP_SUBLINE_MAX)
-      : DEFAULT_PDF_WATERMARK_CONFIG.kopSubLine;
-
   return {
     enabled: typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_PDF_WATERMARK_CONFIG.enabled,
     text,
@@ -228,9 +364,18 @@ export function normalizePdfWatermarkConfig(raw?: Partial<PdfWatermarkConfig> | 
     angle,
     fontSize,
     layout,
-    kopHeaderLine,
-    kopTitle,
-    kopSubLine,
+    kopHeaderLine:
+      typeof src.kopHeaderLine === 'string'
+        ? src.kopHeaderLine.trim().slice(0, SCHEMA_LIMITS.KOP_HEADER_MAX)
+        : DEFAULT_PDF_WATERMARK_CONFIG.kopHeaderLine,
+    kopTitle:
+      typeof src.kopTitle === 'string'
+        ? src.kopTitle.trim().slice(0, SCHEMA_LIMITS.KOP_TITLE_MAX)
+        : DEFAULT_PDF_WATERMARK_CONFIG.kopTitle,
+    kopSubLine:
+      typeof src.kopSubLine === 'string'
+        ? src.kopSubLine.trim().slice(0, SCHEMA_LIMITS.KOP_SUBLINE_MAX)
+        : DEFAULT_PDF_WATERMARK_CONFIG.kopSubLine,
     exportPrimaryColor: normalizeHexColor(
       src.exportPrimaryColor,
       DEFAULT_PDF_WATERMARK_CONFIG.exportPrimaryColor
@@ -243,194 +388,70 @@ export function normalizePdfWatermarkConfig(raw?: Partial<PdfWatermarkConfig> | 
   };
 }
 
-function mapUserDoc(id: string, data: Record<string, unknown>): UserProfile {
+export function normalizeSponsorConfig(raw?: Partial<SponsorConfig> | null): SponsorConfig {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const rawList = Array.isArray(src.sponsors) ? src.sponsors : DEFAULT_SPONSOR_CONFIG.sponsors;
+  const sponsors: SponsorItem[] = rawList
+    .filter((s): s is SponsorItem => Boolean(s && typeof s === 'object'))
+    .slice(0, 12)
+    .map((s, idx) => ({
+      id: cleanStr(s.id, 60) || `sp_${idx + 1}`,
+      name: cleanStr(s.name, 80) || 'Mitra Sponsor',
+      tier: s.tier === 'utama' ? 'utama' : 'pendukung',
+      tagline: cleanStr(s.tagline, 140),
+      imageUrl: typeof s.imageUrl === 'string' && isSafeImageUrl(s.imageUrl) ? s.imageUrl.trim() : '',
+      linkUrl: typeof s.linkUrl === 'string' && /^https?:\/\//i.test(s.linkUrl.trim()) ? s.linkUrl.trim().slice(0, 500) : '',
+    }));
+
   return {
-    uid: typeof data.uid === 'string' ? data.uid : id,
-    displayName: typeof data.displayName === 'string' ? data.displayName : 'Pengguna',
-    email: typeof data.email === 'string' ? data.email : '',
-    photoURL: typeof data.photoURL === 'string' ? data.photoURL : '',
-    department: typeof data.department === 'string' ? data.department : '',
-    phone: typeof data.phone === 'string' ? data.phone : '',
-    role: data.role === 'admin' ? 'admin' : 'user',
-    status: data.status === 'suspended' ? 'suspended' : 'active',
-    approvalStatus:
-      data.approvalStatus === 'approved' || data.approvalStatus === 'rejected'
-        ? data.approvalStatus
-        : 'pending',
-    passwordResetRequestedAt:
-      typeof data.passwordResetRequestedAt === 'number' ? data.passwordResetRequestedAt : null,
-    createdAt: toMillis(data.createdAt),
-    updatedAt: toMillis(data.updatedAt),
+    enabled: typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_SPONSOR_CONFIG.enabled,
+    bannerTitle: cleanStr(src.bannerTitle, 140) || DEFAULT_SPONSOR_CONFIG.bannerTitle,
+    bannerSubtitle: cleanStr(src.bannerSubtitle, 200) || DEFAULT_SPONSOR_CONFIG.bannerSubtitle,
+    sponsors,
+    updatedAt: toMillis(src.updatedAt),
   };
 }
 
-function mapJalurDoc(id: string, data: Record<string, unknown>): Jalur {
-  return {
-    id,
-    namaJalur: typeof data.namaJalur === 'string' ? data.namaJalur : '',
-    desaAsal: typeof data.desaAsal === 'string' ? data.desaAsal : '',
-    kecamatanAsal: typeof data.kecamatanAsal === 'string' ? data.kecamatanAsal : '',
-    kabupatenAsal: typeof data.kabupatenAsal === 'string' ? data.kabupatenAsal : '',
-    alamatSingkat: typeof data.alamatSingkat === 'string' ? data.alamatSingkat : '',
-    fotoUrl: typeof data.fotoUrl === 'string' ? data.fotoUrl : '',
-    totalPoints: Number(data.totalPoints) || 0,
-    totalWins: Number(data.totalWins) || 0,
-    totalEvents: Number(data.totalEvents) || 0,
-    createdBy: typeof data.createdBy === 'string' ? data.createdBy : '',
-    createdAt: toMillis(data.createdAt),
-    updatedAt: toMillis(data.updatedAt),
-  };
-}
-
-function mapJalurPhotoDoc(id: string, data: Record<string, unknown>): JalurPhoto {
-  return {
-    id,
-    jalurId: typeof data.jalurId === 'string' ? data.jalurId : '',
-    imageUrl: typeof data.imageUrl === 'string' ? data.imageUrl : '',
-    caption: typeof data.caption === 'string' ? data.caption : '',
-    uploadedBy: typeof data.uploadedBy === 'string' ? data.uploadedBy : '',
-    createdAt: toMillis(data.createdAt),
-  };
-}
-
-function mapEventDoc(id: string, data: Record<string, unknown>): PacuEvent {
-  const tanggalMulai = typeof data.tanggalMulai === 'string' ? data.tanggalMulai : '';
-  return {
-    id,
-    namaIven: typeof data.namaIven === 'string' ? data.namaIven : '',
-    lokasi: typeof data.lokasi === 'string' ? data.lokasi : '',
-    tanggalMulai,
-    tanggalSelesai:
-      typeof data.tanggalSelesai === 'string' ? data.tanggalSelesai : tanggalMulai,
-    fotoUrl: typeof data.fotoUrl === 'string' ? data.fotoUrl : '',
-    winPoints: Number(data.winPoints) || 10,
-    status:
-      data.status === 'Berlangsung' || data.status === 'Selesai'
-        ? data.status
-        : 'Akan Datang',
-    currentRound: Number(data.currentRound) || 1,
-    participantIds: Array.isArray(data.participantIds)
-      ? data.participantIds.filter((item): item is string => typeof item === 'string')
-      : [],
-    championJalurId: typeof data.championJalurId === 'string' ? data.championJalurId : '',
-    championJalurName: typeof data.championJalurName === 'string' ? data.championJalurName : '',
-    createdBy: typeof data.createdBy === 'string' ? data.createdBy : '',
-    createdAt: toMillis(data.createdAt),
-    updatedAt: toMillis(data.updatedAt),
-  };
-}
-
-function mapRoundDoc(id: string, data: Record<string, unknown>): PacuRound {
-  return {
-    id,
-    eventId: typeof data.eventId === 'string' ? data.eventId : '',
-    dayNumber: Number(data.dayNumber) >= 1 ? Number(data.dayNumber) : 1,
-    roundNumber: Number(data.roundNumber) || 1,
-    roundName: typeof data.roundName === 'string' ? data.roundName : 'Putaran',
-    targetJalurCount:
-      typeof data.targetJalurCount === 'number' ? data.targetJalurCount : undefined,
-    createdAt: toMillis(data.createdAt),
-    updatedAt: toMillis(data.updatedAt),
-  };
-}
-
-function mapMatchDoc(id: string, data: Record<string, unknown>): PacuMatch {
-  const winnerSide =
-    data.winnerSide === 'kiri' ||
-    data.winnerSide === 'kanan' ||
-    data.winnerSide === 'bay'
-      ? data.winnerSide
-      : 'none';
-  const isBay = Boolean(data.isBay);
-  return {
-    id,
-    eventId: typeof data.eventId === 'string' ? data.eventId : '',
-    roundId: typeof data.roundId === 'string' ? data.roundId : '',
-    roundNumber: Number(data.roundNumber) || 1,
-    matchOrder: Number(data.matchOrder) || 1,
-    jalurKiriId: typeof data.jalurKiriId === 'string' ? data.jalurKiriId : '',
-    jalurKiriName: typeof data.jalurKiriName === 'string' ? data.jalurKiriName : '',
-    jalurKiriAsal: typeof data.jalurKiriAsal === 'string' ? data.jalurKiriAsal : '',
-    jalurKananId: typeof data.jalurKananId === 'string' ? data.jalurKananId : '',
-    jalurKananName: typeof data.jalurKananName === 'string' ? data.jalurKananName : '',
-    jalurKananAsal: typeof data.jalurKananAsal === 'string' ? data.jalurKananAsal : '',
-    isBay,
-    isRacing: Boolean(data.isRacing) && winnerSide === 'none' && !isBay,
-    winnerSide,
-    winnerJalurId: typeof data.winnerJalurId === 'string' ? data.winnerJalurId : '',
-    winnerJalurName: typeof data.winnerJalurName === 'string' ? data.winnerJalurName : '',
-    keterangan: typeof data.keterangan === 'string' ? data.keterangan : '',
-    createdAt: toMillis(data.createdAt),
-    updatedAt: toMillis(data.updatedAt),
-  };
-}
-
-function mapAnnouncementDoc(id: string, data: Record<string, unknown>): Announcement {
-  const validCats: AnnouncementCategory[] = ['Umum', 'Keamanan', 'Pemeliharaan', 'Kebijakan'];
-  const cat = validCats.includes(data.category as AnnouncementCategory)
-    ? (data.category as AnnouncementCategory)
-    : 'Umum';
-  return {
-    id,
-    title: typeof data.title === 'string' ? data.title : '',
-    content: typeof data.content === 'string' ? data.content : '',
-    category: cat,
-    authorId: typeof data.authorId === 'string' ? data.authorId : '',
-    authorName: typeof data.authorName === 'string' ? data.authorName : 'Administrator',
-    published: Boolean(data.published),
-    createdAt: toMillis(data.createdAt),
-    updatedAt: toMillis(data.updatedAt),
-  };
-}
-
-function mapAuditLogDoc(id: string, data: Record<string, unknown>): AuditLog {
-  return {
-    id,
-    actorId: typeof data.actorId === 'string' ? data.actorId : '',
-    actorName: typeof data.actorName === 'string' ? data.actorName : 'Administrator',
-    action: typeof data.action === 'string' ? data.action : '',
-    targetId: typeof data.targetId === 'string' ? data.targetId : '',
-    targetLabel: typeof data.targetLabel === 'string' ? data.targetLabel : '',
-    details: typeof data.details === 'string' ? data.details : '',
-    createdAt: toMillis(data.createdAt),
-  };
-}
-
-function formatJalurAsal(j: Pick<Jalur, 'desaAsal' | 'kecamatanAsal' | 'kabupatenAsal'>): string {
-  return [j.desaAsal, j.kecamatanAsal, j.kabupatenAsal].filter(Boolean).join(', ');
-}
-
-function requireCurrentUid(): string {
-  const u = auth.currentUser;
-  if (!u) {
-    throw new Error('Sesi login diperlukan.');
+function normalizeHexThemeValue(raw: unknown, fallback: string): string {
+  if (typeof raw === 'string' && /^#[0-9A-Fa-f]{6}$/.test(raw.trim())) {
+    return raw.trim().toUpperCase();
   }
-  return u.uid;
+  return fallback.toUpperCase();
 }
 
-async function appendAuditLog(
-  action: string,
-  targetId: string,
-  targetLabel: string,
-  details: string
-): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) return;
-  const logId = newDocId('log');
-  const actorName = cleanStr(user.displayName || user.email || 'Administrator', SCHEMA_LIMITS.DISPLAY_NAME_MAX) || 'Administrator';
-  try {
-    await setDoc(doc(db, 'audit_logs', logId), {
-      actorId: user.uid,
-      actorName,
-      action: cleanStr(action, SCHEMA_LIMITS.AUDIT_ACTION_MAX) || 'Aktivitas Admin',
-      targetId: cleanStr(targetId, 128) || logId,
-      targetLabel: cleanStr(targetLabel, SCHEMA_LIMITS.AUDIT_TARGET_LABEL_MAX) || targetId,
-      details: cleanStr(details, SCHEMA_LIMITS.AUDIT_DETAILS_MAX) || action,
-      createdAt: serverTimestamp(),
-    });
-  } catch (err) {
-    console.warn('Audit log write skipped:', err);
-  }
+export function normalizeThemeConfig(raw?: Partial<ThemeConfig> | null): ThemeConfig {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const isValid =
+    typeof src.presetId === 'string' &&
+    (THEME_PRESET_IDS as readonly string[]).includes(src.presetId);
+  const rawCustom =
+    src.customColors && typeof src.customColors === 'object'
+      ? (src.customColors as Partial<CustomThemeColors>)
+      : {};
+  return {
+    presetId: isValid ? (src.presetId as ThemePresetId) : DEFAULT_THEME_CONFIG.presetId,
+    customColors: {
+      primary: normalizeHexThemeValue(rawCustom.primary, DEFAULT_CUSTOM_THEME_COLORS.primary),
+      accent: normalizeHexThemeValue(rawCustom.accent, DEFAULT_CUSTOM_THEME_COLORS.accent),
+      pageBg: normalizeHexThemeValue(
+        rawCustom.pageBg,
+        DEFAULT_CUSTOM_THEME_COLORS.pageBg || '#F8FAFC'
+      ),
+      darkPageBg: normalizeHexThemeValue(
+        rawCustom.darkPageBg,
+        DEFAULT_CUSTOM_THEME_COLORS.darkPageBg || '#070D19'
+      ),
+    },
+    updatedAt: toMillis(src.updatedAt),
+  };
+}
+
+export function normalizePortalSettings(raw?: Partial<PortalSettingsConfig> | null): PortalSettingsConfig {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return normalizePortalSettingsConfig({
+    ...src,
+    updatedAt: toMillis(src.updatedAt),
+  });
 }
 
 // --- Public & Auth Helpers ---
@@ -441,34 +462,182 @@ export interface AdminStatusResponse {
   envOverrideActive: boolean;
 }
 
+export interface LeaderboardEntry {
+  uid: string;
+  displayName: string;
+  photoURL: string;
+  points: number;
+  badges: string[];
+  department: string;
+}
+
+export interface PortalStatsSummary {
+  totalEvents: number;
+  totalJalur: number;
+  totalMatches: number;
+  totalUsers: number;
+}
+
+export interface PublicPortalDataResponse {
+  version: number;
+  landingConfig: LandingConfig;
+  sponsorConfig: SponsorConfig;
+  themeConfig: ThemeConfig;
+  portalSettings: PortalSettingsConfig;
+  stats: PortalStatsSummary;
+  leaderboard: LeaderboardEntry[];
+  events: PacuEvent[];
+  jalur: Jalur[];
+  jalurPhotos: JalurPhoto[];
+  allMatches: PacuMatch[];
+  announcements: Announcement[];
+  articles: Article[];
+  predictions: Prediction[];
+  rewardCatalog: RewardItem[];
+}
+
 export async function fetchPublicLandingConfig(): Promise<{
   version: number;
   landingConfig: LandingConfig;
 }> {
-  try {
-    const snap = await getDoc(doc(db, 'app_settings', 'landing'));
-    if (!snap.exists()) {
+  if (isStaticDeployment()) {
+    try {
+      const cfg = await fsFetchPublicLandingConfig();
+      return { version: localVersion, landingConfig: normalizeLandingConfig(cfg) };
+    } catch {
       return { version: localVersion, landingConfig: DEFAULT_LANDING_CONFIG };
     }
-    const data = snap.data() as { payload?: Partial<LandingConfig>; updatedAt?: unknown };
+  }
+  try {
+    const data = await sqlApiRequest<{ version: number; landingConfig: Partial<LandingConfig> }>(
+      'GET',
+      '/api/public/landing',
+      undefined,
+      false
+    );
     return {
-      version: localVersion,
-      landingConfig: normalizeLandingConfig({
-        ...(data.payload || {}),
-        updatedAt: toMillis(data.updatedAt),
-      }),
+      version: typeof data.version === 'number' ? data.version : localVersion,
+      landingConfig: normalizeLandingConfig(data.landingConfig),
     };
   } catch {
     return { version: localVersion, landingConfig: DEFAULT_LANDING_CONFIG };
   }
 }
 
-export async function fetchAdminAuthStatus(): Promise<AdminStatusResponse> {
+export async function fetchPublicPortalData(): Promise<PublicPortalDataResponse> {
+  if (isStaticDeployment()) {
+    const data = await fsFetchPublicPortalData();
+    return {
+      version: localVersion,
+      landingConfig: normalizeLandingConfig(data.landingConfig),
+      sponsorConfig: normalizeSponsorConfig(data.sponsorConfig),
+      themeConfig: normalizeThemeConfig(data.themeConfig),
+      portalSettings: normalizePortalSettings(data.portalSettings),
+      stats: data.stats,
+      leaderboard: data.leaderboard,
+      events: data.events,
+      jalur: data.jalur,
+      jalurPhotos: data.jalurPhotos,
+      allMatches: data.allMatches,
+      announcements: data.announcements,
+      articles: data.articles,
+      predictions: data.predictions,
+      rewardCatalog: data.rewardCatalog,
+    };
+  }
+  const data = await sqlApiRequest<PublicPortalDataResponse>('GET', '/api/public/portal', undefined, false);
   return {
-    adminEmail: BOOTSTRAPPED_ADMIN_EMAIL,
-    needsBootstrap: false,
-    envOverrideActive: false,
+    ...data,
+    landingConfig: normalizeLandingConfig(data.landingConfig),
+    sponsorConfig: normalizeSponsorConfig(data.sponsorConfig),
+    themeConfig: normalizeThemeConfig(data.themeConfig),
+    portalSettings: normalizePortalSettings(data.portalSettings),
+    rewardCatalog: data.rewardCatalog?.length ? data.rewardCatalog : DEFAULT_REWARD_CATALOG,
   };
+}
+
+export async function fetchPublicEventDraw(eventId: string): Promise<{
+  version: number;
+  rounds: PacuRound[];
+  matches: PacuMatch[];
+  pdfWatermarkConfig: PdfWatermarkConfig;
+}> {
+  if (isStaticDeployment()) {
+    const data = await fsFetchEventDraw(eventId);
+    return {
+      version: localVersion,
+      rounds: data.rounds,
+      matches: data.matches,
+      pdfWatermarkConfig: normalizePdfWatermarkConfig(data.pdfWatermarkConfig),
+    };
+  }
+  const data = await sqlApiRequest<{
+    version: number;
+    rounds: PacuRound[];
+    matches: PacuMatch[];
+    pdfWatermarkConfig: Partial<PdfWatermarkConfig>;
+  }>('GET', `/api/public/events/${encodeURIComponent(eventId)}/draw`, undefined, false);
+  return {
+    ...data,
+    pdfWatermarkConfig: normalizePdfWatermarkConfig(data.pdfWatermarkConfig),
+  };
+}
+
+export async function fetchPublicJalurMatches(
+  jalurId: string
+): Promise<{ version: number; matches: PacuMatch[] }> {
+  if (isStaticDeployment()) {
+    const matches = await fsFetchJalurMatches(jalurId);
+    return { version: localVersion, matches };
+  }
+  return sqlApiRequest<{ version: number; matches: PacuMatch[] }>(
+    'GET',
+    `/api/public/jalur/${encodeURIComponent(jalurId)}/matches`,
+    undefined,
+    false
+  );
+}
+
+export async function fetchPublicHeadToHead(
+  jalurAId: string,
+  jalurBId: string
+): Promise<HeadToHeadResponse> {
+  if (!jalurAId || !jalurBId || jalurAId === jalurBId) {
+    throw new Error('Pilih dua jalur yang berbeda untuk melihat Head to Head.');
+  }
+  if (isStaticDeployment()) {
+    const res = await fsFetchHeadToHead(jalurAId, jalurBId);
+    return { version: localVersion, ...res };
+  }
+  return sqlApiRequest<HeadToHeadResponse>(
+    'GET',
+    `/api/public/head-to-head?jalurA=${encodeURIComponent(jalurAId)}&jalurB=${encodeURIComponent(jalurBId)}`,
+    undefined,
+    false
+  );
+}
+
+export async function fetchAdminAuthStatus(): Promise<AdminStatusResponse> {
+  if (isStaticDeployment()) {
+    return {
+      adminEmail: BOOTSTRAPPED_ADMIN_EMAIL,
+      needsBootstrap: false,
+      envOverrideActive: false,
+    };
+  }
+  try {
+    return await sqlApiRequest<AdminStatusResponse>('GET', '/api/auth/admin-status', undefined, false);
+  } catch {
+    return {
+      adminEmail: BOOTSTRAPPED_ADMIN_EMAIL,
+      needsBootstrap: false,
+      envOverrideActive: false,
+    };
+  }
+}
+
+export async function fetchSyncState(): Promise<{ user: UserProfile; version: number }> {
+  return sqlApiRequest<{ user: UserProfile; version: number }>('GET', '/api/sync');
 }
 
 export async function updateOwnProfile(input: {
@@ -476,84 +645,18 @@ export async function updateOwnProfile(input: {
   department: string;
   phone: string;
 }): Promise<{ user: UserProfile; version: number }> {
-  const uid = requireCurrentUid();
   const validationErr = validateProfileInput(input);
-  if (validationErr) {
-    throw new Error(validationErr);
-  }
-  const ref = doc(db, 'users', uid);
-  try {
-    await updateDoc(ref, {
-      displayName: cleanStr(input.displayName, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
-      department: cleanStr(input.department, SCHEMA_LIMITS.DEPARTMENT_MAX),
-      phone: cleanStr(input.phone, SCHEMA_LIMITS.PHONE_MAX),
-      updatedAt: serverTimestamp(),
-    });
-    const updatedSnap = await getDoc(ref);
-    if (!updatedSnap.exists()) {
-      throw new Error('Profil pengguna tidak ditemukan.');
-    }
+  if (validationErr) throw new Error(validationErr);
+  if (isStaticDeployment()) {
+    const updated = await fsUpdateOwnProfile(input);
     notifyDataMutated();
-    return {
-      user: mapUserDoc(updatedSnap.id, updatedSnap.data() as Record<string, unknown>),
-      version: localVersion,
-    };
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('Profil pengguna')) throw err;
-    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+    return { user: updated, version: localVersion };
   }
-}
-
-export async function changeOwnPassword(
-  currentPassword: string,
-  newPassword: string
-): Promise<{ ok: boolean; version: number }> {
-  const user = auth.currentUser;
-  if (!user || !user.email) {
-    throw new Error('Sesi login diperlukan.');
-  }
-  if (!newPassword || newPassword.length < 6 || newPassword.length > 128) {
-    throw new Error('Kata sandi baru minimal 6 karakter.');
-  }
-
-  const hasPassword = user.providerData.some((p) => p.providerId === 'password');
-  try {
-    if (hasPassword) {
-      if (!currentPassword) {
-        throw new Error('Masukkan kata sandi saat ini terlebih dahulu.');
-      }
-      const cred = EmailAuthProvider.credential(user.email, currentPassword);
-      await reauthenticateWithCredential(user, cred);
-      await updatePassword(user, newPassword);
-    } else {
-      const cred = EmailAuthProvider.credential(user.email, newPassword);
-      await linkWithCredential(user, cred);
-    }
-    notifyDataMutated();
-    return { ok: true, version: localVersion };
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('Kata sandi')) throw err;
-    throw new Error(mapFirebaseAuthError(err));
-  }
-}
-
-export async function requestUserPasswordReset(
-  email: string
-): Promise<{ ok: boolean; message: string }> {
-  const cleanEmail = cleanStr(email, SCHEMA_LIMITS.EMAIL_MAX).toLowerCase();
-  if (!cleanEmail || !SCHEMA_LIMITS.EMAIL_PATTERN.test(cleanEmail)) {
-    throw new Error('Masukkan alamat email yang valid.');
-  }
-  try {
-    await sendPasswordResetEmail(auth, cleanEmail);
-    return {
-      ok: true,
-      message:
-        'Tautan reset kata sandi telah dikirim ke email Anda. Periksa kotak masuk atau folder Spam untuk mengatur ulang kata sandi.',
-    };
-  } catch (err) {
-    throw new Error(mapFirebaseAuthError(err));
-  }
+  return sqlApiRequest<{ user: UserProfile; version: number }>('PATCH', '/api/profile', {
+    displayName: cleanStr(input.displayName, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
+    department: cleanStr(input.department, SCHEMA_LIMITS.DEPARTMENT_MAX),
+    phone: cleanStr(input.phone, SCHEMA_LIMITS.PHONE_MAX),
+  });
 }
 
 // --- Portal Read Endpoints ---
@@ -562,73 +665,56 @@ export interface PortalDataResponse {
   version: number;
   events: PacuEvent[];
   jalur: Jalur[];
+  allMatches: PacuMatch[];
   jalurPhotos: JalurPhoto[];
   announcements: Announcement[];
+  articles: Article[];
+  predictions: Prediction[];
+  leaderboard: LeaderboardEntry[];
+  stats: PortalStatsSummary;
+  sponsorConfig: SponsorConfig;
+  themeConfig: ThemeConfig;
+  portalSettings: PortalSettingsConfig;
+  rewardCatalog: RewardItem[];
 }
 
-export async function fetchPortalData(): Promise<PortalDataResponse> {
-  requireCurrentUid();
-  try {
-    const [eventsSnap, jalurSnap, photosSnap, annSnap] = await Promise.all([
-      getDocs(query(collection(db, 'events'), limit(300))),
-      getDocs(query(collection(db, 'jalur'), limit(500))),
-      getDocs(query(collection(db, 'jalur_photos'), limit(500))),
-      getDocs(query(collection(db, 'announcements'), where('published', '==', true), limit(100))),
-    ]);
-
-    const events = eventsSnap.docs
-      .map((d) => mapEventDoc(d.id, d.data() as Record<string, unknown>))
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-
-    const jalur = jalurSnap.docs
-      .map((d) => mapJalurDoc(d.id, d.data() as Record<string, unknown>))
-      .sort((a, b) => {
-        if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
-        if (b.totalWins !== a.totalWins) return b.totalWins - a.totalWins;
-        return a.namaJalur.localeCompare(b.namaJalur, 'id');
-      });
-
-    const jalurPhotos = photosSnap.docs
-      .map((d) => mapJalurPhotoDoc(d.id, d.data() as Record<string, unknown>))
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-
-    const announcements = annSnap.docs
-      .map((d) => mapAnnouncementDoc(d.id, d.data() as Record<string, unknown>))
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-
+export async function fetchPortalData(isAdmin = false): Promise<PortalDataResponse> {
+  if (isStaticDeployment()) {
+    const data = await fsFetchPortalData(isAdmin);
     return {
       version: localVersion,
-      events,
-      jalur,
-      jalurPhotos,
-      announcements,
+      ...data,
+      sponsorConfig: normalizeSponsorConfig(data.sponsorConfig),
+      themeConfig: normalizeThemeConfig(data.themeConfig),
+      portalSettings: normalizePortalSettings(data.portalSettings),
     };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'portal-data');
   }
+  const data = await sqlApiRequest<PortalDataResponse>('GET', '/api/portal-data');
+  return {
+    ...data,
+    sponsorConfig: normalizeSponsorConfig(data.sponsorConfig),
+    themeConfig: normalizeThemeConfig(data.themeConfig),
+    portalSettings: normalizePortalSettings(data.portalSettings),
+    rewardCatalog: data.rewardCatalog?.length ? data.rewardCatalog : DEFAULT_REWARD_CATALOG,
+  };
 }
 
 export async function fetchPdfWatermarkConfig(): Promise<{
   version: number;
   pdfWatermarkConfig: PdfWatermarkConfig;
 }> {
-  requireCurrentUid();
-  try {
-    const snap = await getDoc(doc(db, 'app_settings', 'watermark'));
-    if (!snap.exists()) {
-      return { version: localVersion, pdfWatermarkConfig: DEFAULT_PDF_WATERMARK_CONFIG };
-    }
-    const data = snap.data() as { payload?: Partial<PdfWatermarkConfig>; updatedAt?: unknown };
-    return {
-      version: localVersion,
-      pdfWatermarkConfig: normalizePdfWatermarkConfig({
-        ...(data.payload || {}),
-        updatedAt: toMillis(data.updatedAt),
-      }),
-    };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, 'app_settings/watermark');
+  if (isStaticDeployment()) {
+    const cfg = await fsFetchWatermarkConfig();
+    return { version: localVersion, pdfWatermarkConfig: normalizePdfWatermarkConfig(cfg) };
   }
+  const data = await sqlApiRequest<{
+    version: number;
+    pdfWatermarkConfig: Partial<PdfWatermarkConfig>;
+  }>('GET', '/api/watermark');
+  return {
+    version: typeof data.version === 'number' ? data.version : localVersion,
+    pdfWatermarkConfig: normalizePdfWatermarkConfig(data.pdfWatermarkConfig),
+  };
 }
 
 export async function fetchEventDraw(eventId: string): Promise<{
@@ -637,61 +723,38 @@ export async function fetchEventDraw(eventId: string): Promise<{
   matches: PacuMatch[];
   pdfWatermarkConfig: PdfWatermarkConfig;
 }> {
-  requireCurrentUid();
-  try {
-    const [roundsSnap, matchesSnap, wmRes] = await Promise.all([
-      getDocs(query(collection(db, 'rounds'), where('eventId', '==', eventId), limit(100))),
-      getDocs(query(collection(db, 'matches'), where('eventId', '==', eventId), limit(500))),
-      fetchPdfWatermarkConfig().catch(() => ({
-        version: localVersion,
-        pdfWatermarkConfig: DEFAULT_PDF_WATERMARK_CONFIG,
-      })),
-    ]);
-
-    const rounds = roundsSnap.docs
-      .map((d) => mapRoundDoc(d.id, d.data() as Record<string, unknown>))
-      .sort((a, b) => a.roundNumber - b.roundNumber);
-
-    const matches = matchesSnap.docs
-      .map((d) => mapMatchDoc(d.id, d.data() as Record<string, unknown>))
-      .sort((a, b) => {
-        if (a.roundNumber !== b.roundNumber) return a.roundNumber - b.roundNumber;
-        return a.matchOrder - b.matchOrder;
-      });
-
+  if (isStaticDeployment()) {
+    const data = await fsFetchEventDraw(eventId);
     return {
       version: localVersion,
-      rounds,
-      matches,
-      pdfWatermarkConfig: wmRes.pdfWatermarkConfig,
+      rounds: data.rounds,
+      matches: data.matches,
+      pdfWatermarkConfig: normalizePdfWatermarkConfig(data.pdfWatermarkConfig),
     };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, `events/${eventId}/draw`);
   }
+  const data = await sqlApiRequest<{
+    version: number;
+    rounds: PacuRound[];
+    matches: PacuMatch[];
+    pdfWatermarkConfig: Partial<PdfWatermarkConfig>;
+  }>('GET', `/api/events/${encodeURIComponent(eventId)}/draw`);
+  return {
+    ...data,
+    pdfWatermarkConfig: normalizePdfWatermarkConfig(data.pdfWatermarkConfig),
+  };
 }
 
 export async function fetchJalurMatches(
   jalurId: string
 ): Promise<{ version: number; matches: PacuMatch[] }> {
-  requireCurrentUid();
-  try {
-    const [kiriSnap, kananSnap] = await Promise.all([
-      getDocs(query(collection(db, 'matches'), where('jalurKiriId', '==', jalurId), limit(300))),
-      getDocs(query(collection(db, 'matches'), where('jalurKananId', '==', jalurId), limit(300))),
-    ]);
-
-    const merged = new Map<string, PacuMatch>();
-    for (const d of [...kiriSnap.docs, ...kananSnap.docs]) {
-      merged.set(d.id, mapMatchDoc(d.id, d.data() as Record<string, unknown>));
-    }
-
-    const matches = Array.from(merged.values()).sort(
-      (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
-    );
+  if (isStaticDeployment()) {
+    const matches = await fsFetchJalurMatches(jalurId);
     return { version: localVersion, matches };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, `matches?jalur=${jalurId}`);
   }
+  return sqlApiRequest<{ version: number; matches: PacuMatch[] }>(
+    'GET',
+    `/api/jalur/${encodeURIComponent(jalurId)}/matches`
+  );
 }
 
 export interface HeadToHeadMatchRecord extends PacuMatch {
@@ -721,96 +784,111 @@ export async function fetchHeadToHead(
   jalurAId: string,
   jalurBId: string
 ): Promise<HeadToHeadResponse> {
-  requireCurrentUid();
   if (!jalurAId || !jalurBId || jalurAId === jalurBId) {
     throw new Error('Pilih dua jalur yang berbeda untuk melihat Head to Head.');
   }
-
-  try {
-    const [jalurASnap, jalurBSnap, kiriSnap, kananSnap, eventsSnap, roundsSnap] = await Promise.all([
-      getDoc(doc(db, 'jalur', jalurAId)),
-      getDoc(doc(db, 'jalur', jalurBId)),
-      getDocs(query(collection(db, 'matches'), where('jalurKiriId', '==', jalurAId), limit(300))),
-      getDocs(query(collection(db, 'matches'), where('jalurKananId', '==', jalurAId), limit(300))),
-      getDocs(query(collection(db, 'events'), limit(300))),
-      getDocs(query(collection(db, 'rounds'), limit(500))),
-    ]);
-
-    if (!jalurASnap.exists() || !jalurBSnap.exists()) {
-      throw new Error('Data jalur tidak ditemukan.');
-    }
-
-    const jalurA = mapJalurDoc(jalurASnap.id, jalurASnap.data() as Record<string, unknown>);
-    const jalurB = mapJalurDoc(jalurBSnap.id, jalurBSnap.data() as Record<string, unknown>);
-
-    const eventsMap = new Map<string, PacuEvent>();
-    for (const d of eventsSnap.docs) {
-      eventsMap.set(d.id, mapEventDoc(d.id, d.data() as Record<string, unknown>));
-    }
-
-    const roundsMap = new Map<string, PacuRound>();
-    for (const d of roundsSnap.docs) {
-      roundsMap.set(d.id, mapRoundDoc(d.id, d.data() as Record<string, unknown>));
-    }
-
-    const pairMap = new Map<string, PacuMatch>();
-    for (const d of [...kiriSnap.docs, ...kananSnap.docs]) {
-      const m = mapMatchDoc(d.id, d.data() as Record<string, unknown>);
-      if (m.isBay) continue;
-      const isPair =
-        (m.jalurKiriId === jalurAId && m.jalurKananId === jalurBId) ||
-        (m.jalurKiriId === jalurBId && m.jalurKananId === jalurAId);
-      if (isPair) {
-        pairMap.set(m.id, m);
-      }
-    }
-
-    let aWins = 0;
-    let bWins = 0;
-    let pendingCount = 0;
-
-    const records: HeadToHeadMatchRecord[] = Array.from(pairMap.values())
-      .map((m) => {
-        if (m.winnerJalurId === jalurAId) aWins += 1;
-        else if (m.winnerJalurId === jalurBId) bWins += 1;
-        else pendingCount += 1;
-
-        const ev = eventsMap.get(m.eventId);
-        const rnd = roundsMap.get(m.roundId);
-        return {
-          ...m,
-          eventName: ev?.namaIven || 'Iven Pacu',
-          eventStatus: ev?.status || 'Akan Datang',
-          eventLokasi: ev?.lokasi || '',
-          eventTanggal: ev?.tanggalMulai || '',
-          winPoints: ev?.winPoints || 0,
-          dayNumber: rnd?.dayNumber || 1,
-          roundName: rnd?.roundName || `Putaran ke-${m.roundNumber}`,
-        };
-      })
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-
-    return {
-      version: localVersion,
-      jalurA,
-      jalurB,
-      summary: {
-        totalMeetings: records.length,
-        aWins,
-        bWins,
-        pendingCount,
-      },
-      matches: records,
-    };
-  } catch (err) {
-    if (err instanceof Error && (err.message.includes('Pilih dua jalur') || err.message.includes('Data jalur'))) {
-      throw err;
-    }
-    handleFirestoreError(err, OperationType.LIST, 'head-to-head');
+  if (isStaticDeployment()) {
+    const res = await fsFetchHeadToHead(jalurAId, jalurBId);
+    return { version: localVersion, ...res };
   }
+  return sqlApiRequest<HeadToHeadResponse>(
+    'GET',
+    `/api/head-to-head?jalurA=${encodeURIComponent(jalurAId)}&jalurB=${encodeURIComponent(jalurBId)}`
+  );
 }
 
-// --- Admin Read & Management ---
+// --- Suggestions & Gamification & User Gallery Upload ---
+
+export async function fetchMySuggestions(): Promise<{ items: Suggestion[] }> {
+  if (isStaticDeployment()) {
+    const items = await fsFetchMySuggestions();
+    return { items };
+  }
+  return sqlApiRequest<{ items: Suggestion[] }>('GET', '/api/suggestions/mine');
+}
+
+export async function submitSuggestion(input: {
+  subject: string;
+  message: string;
+}): Promise<{ id: string; version: number }> {
+  const err = validateSuggestionInput(input);
+  if (err) throw new Error(err);
+  if (isStaticDeployment()) {
+    const id = await fsSubmitSuggestion(input.subject, input.message);
+    notifyDataMutated();
+    return { id, version: localVersion };
+  }
+  return sqlApiRequest<{ id: string; version: number }>('POST', '/api/suggestions', {
+    subject: cleanStr(input.subject, SCHEMA_LIMITS.SUGGESTION_SUBJECT_MAX),
+    message: cleanStr(input.message, SCHEMA_LIMITS.SUGGESTION_MESSAGE_MAX),
+  });
+}
+
+export async function submitUserJalurPhoto(input: {
+  jalurId: string;
+  imageUrl: string;
+  caption: string;
+}): Promise<{ id: string; approvalStatus: ApprovalStatus; version: number }> {
+  if (!isSafeImageUrl(input.imageUrl) || input.imageUrl.trim().length < 5) {
+    throw new Error('URL atau unggahan gambar tidak valid.');
+  }
+  if (isStaticDeployment()) {
+    const res = await fsAddJalurPhoto(input, false);
+    notifyDataMutated();
+    return { ...res, version: localVersion };
+  }
+  return sqlApiRequest<{ id: string; approvalStatus: ApprovalStatus; version: number }>(
+    'POST',
+    `/api/jalur/${encodeURIComponent(input.jalurId)}/photos`,
+    { imageUrl: input.imageUrl, caption: input.caption }
+  );
+}
+
+export async function fetchMyPredictions(): Promise<{ items: Prediction[] }> {
+  if (isStaticDeployment()) {
+    const items = await fsFetchMyPredictions();
+    return { items };
+  }
+  return sqlApiRequest<{ items: Prediction[] }>('GET', '/api/predictions');
+}
+
+export async function submitMatchPrediction(input: {
+  eventId: string;
+  matchId: string;
+  predictedJalurId: string;
+}): Promise<{ id: string; version: number }> {
+  if (isStaticDeployment()) {
+    const id = await fsSubmitPrediction(input.eventId, input.matchId, input.predictedJalurId);
+    notifyDataMutated();
+    return { id, version: localVersion };
+  }
+  return sqlApiRequest<{ id: string; version: number }>('POST', '/api/predictions', input);
+}
+
+export async function fetchMyRewardRedemptions(): Promise<{ items: RewardRedemption[] }> {
+  if (isStaticDeployment()) {
+    const items = await fsFetchMyRewardRedemptions();
+    return { items };
+  }
+  return sqlApiRequest<{ items: RewardRedemption[] }>('GET', '/api/rewards/redemptions');
+}
+
+export async function redeemRewardItem(
+  rewardId: string
+): Promise<{ id: string; remainingPoints: number; version: number }> {
+  if (isStaticDeployment()) {
+    const res = await fsRedeemReward(rewardId);
+    notifyDataMutated();
+    return { ...res, version: localVersion };
+  }
+  return sqlApiRequest<{ id: string; remainingPoints: number; version: number }>(
+    'POST',
+    '/api/rewards/redeem',
+    { rewardId }
+  );
+}
+
+// --- Admin Read & Settings ---
 
 export interface AdminOverviewResponse {
   version: number;
@@ -820,117 +898,137 @@ export interface AdminOverviewResponse {
   jalurPhotos: JalurPhoto[];
   announcements: Announcement[];
   auditLogs: AuditLog[];
+  suggestions: Suggestion[];
+  articles: Article[];
   landingConfig: LandingConfig;
   pdfWatermarkConfig: PdfWatermarkConfig;
+  sponsorConfig: SponsorConfig;
+  themeConfig: ThemeConfig;
+  portalSettings: PortalSettingsConfig;
 }
 
 export async function fetchAdminOverview(): Promise<AdminOverviewResponse> {
-  requireCurrentUid();
-  try {
-    const [
-      usersSnap,
-      eventsSnap,
-      jalurSnap,
-      photosSnap,
-      annSnap,
-      logsSnap,
-      landingSnap,
-      wmSnap,
-    ] = await Promise.all([
-      getDocs(query(collection(db, 'users'), limit(500))),
-      getDocs(query(collection(db, 'events'), limit(300))),
-      getDocs(query(collection(db, 'jalur'), limit(500))),
-      getDocs(query(collection(db, 'jalur_photos'), limit(500))),
-      getDocs(query(collection(db, 'announcements'), limit(200))),
-      getDocs(query(collection(db, 'audit_logs'), orderBy('createdAt', 'desc'), limit(200))),
-      getDoc(doc(db, 'app_settings', 'landing')),
-      getDoc(doc(db, 'app_settings', 'watermark')),
-    ]);
-
-    const users = usersSnap.docs
-      .map((d) => mapUserDoc(d.id, d.data() as Record<string, unknown>))
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-
-    const events = eventsSnap.docs
-      .map((d) => mapEventDoc(d.id, d.data() as Record<string, unknown>))
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-
-    const jalur = jalurSnap.docs
-      .map((d) => mapJalurDoc(d.id, d.data() as Record<string, unknown>))
-      .sort((a, b) => {
-        if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
-        if (b.totalWins !== a.totalWins) return b.totalWins - a.totalWins;
-        return a.namaJalur.localeCompare(b.namaJalur, 'id');
-      });
-
-    const jalurPhotos = photosSnap.docs
-      .map((d) => mapJalurPhotoDoc(d.id, d.data() as Record<string, unknown>))
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-
-    const announcements = annSnap.docs
-      .map((d) => mapAnnouncementDoc(d.id, d.data() as Record<string, unknown>))
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-
-    const auditLogs = logsSnap.docs.map((d) =>
-      mapAuditLogDoc(d.id, d.data() as Record<string, unknown>)
-    );
-
-    const landingData = landingSnap.exists()
-      ? (landingSnap.data() as { payload?: Partial<LandingConfig>; updatedAt?: unknown })
-      : null;
-    const wmData = wmSnap.exists()
-      ? (wmSnap.data() as { payload?: Partial<PdfWatermarkConfig>; updatedAt?: unknown })
-      : null;
-
+  if (isStaticDeployment()) {
+    const data = await fsFetchAdminOverview();
     return {
       version: localVersion,
-      users,
-      events,
-      jalur,
-      jalurPhotos,
-      announcements,
-      auditLogs,
-      landingConfig: landingData
-        ? normalizeLandingConfig({
-            ...(landingData.payload || {}),
-            updatedAt: toMillis(landingData.updatedAt),
-          })
-        : DEFAULT_LANDING_CONFIG,
-      pdfWatermarkConfig: wmData
-        ? normalizePdfWatermarkConfig({
-            ...(wmData.payload || {}),
-            updatedAt: toMillis(wmData.updatedAt),
-          })
-        : DEFAULT_PDF_WATERMARK_CONFIG,
+      users: data.users,
+      events: data.events,
+      jalur: data.jalur,
+      jalurPhotos: data.jalurPhotos,
+      announcements: data.announcements,
+      auditLogs: data.auditLogs,
+      suggestions: data.suggestions,
+      articles: data.articles,
+      landingConfig: normalizeLandingConfig(data.landingConfig),
+      pdfWatermarkConfig: normalizePdfWatermarkConfig(data.pdfWatermarkConfig),
+      sponsorConfig: normalizeSponsorConfig(data.sponsorConfig),
+      themeConfig: normalizeThemeConfig(data.themeConfig),
+      portalSettings: normalizePortalSettings(data.portalSettings),
     };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'admin-overview');
   }
+  const data = await sqlApiRequest<AdminOverviewResponse>('GET', '/api/admin/overview');
+  return {
+    ...data,
+    suggestions: data.suggestions || [],
+    articles: data.articles || [],
+    landingConfig: normalizeLandingConfig(data.landingConfig),
+    pdfWatermarkConfig: normalizePdfWatermarkConfig(data.pdfWatermarkConfig),
+    sponsorConfig: normalizeSponsorConfig(data.sponsorConfig),
+    themeConfig: normalizeThemeConfig(data.themeConfig),
+    portalSettings: normalizePortalSettings(data.portalSettings),
+  };
+}
+
+export async function updateAdminSponsorConfig(
+  input: Omit<SponsorConfig, 'updatedAt'>
+): Promise<{ ok: boolean; sponsorConfig: SponsorConfig; version: number }> {
+  const normalized = normalizeSponsorConfig({ ...input, updatedAt: Date.now() });
+  if (isStaticDeployment()) {
+    await fsSaveAppSetting(
+      'sponsor',
+      normalized as unknown as Record<string, unknown>,
+      'Ubah Slot Sponsor',
+      normalized.enabled ? 'Aktif' : 'Nonaktif',
+      `Slot sponsor diperbarui (${normalized.sponsors.length} mitra).`
+    );
+    notifyDataMutated();
+    return { ok: true, sponsorConfig: normalized, version: localVersion };
+  }
+  return sqlApiRequest<{ ok: boolean; sponsorConfig: SponsorConfig; version: number }>(
+    'PUT',
+    '/api/admin/sponsor',
+    normalized
+  );
+}
+
+export async function updateAdminThemeConfig(
+  presetId: ThemePresetId,
+  customColors?: CustomThemeColors
+): Promise<{ ok: boolean; themeConfig: ThemeConfig; version: number }> {
+  const normalized = normalizeThemeConfig({ presetId, customColors, updatedAt: Date.now() });
+  if (isStaticDeployment()) {
+    await fsSaveAppSetting(
+      'theme',
+      normalized as unknown as Record<string, unknown>,
+      'Ubah Tema Warna Portal',
+      normalized.presetId,
+      normalized.presetId === 'custom'
+        ? `Tema warna manual diterapkan (${normalized.customColors?.primary} / ${normalized.customColors?.accent}).`
+        : `Tema warna diubah menjadi ${normalized.presetId}.`
+    );
+    notifyDataMutated();
+    return { ok: true, themeConfig: normalized, version: localVersion };
+  }
+  return sqlApiRequest<{ ok: boolean; themeConfig: ThemeConfig; version: number }>(
+    'PUT',
+    '/api/admin/theme',
+    normalized
+  );
+}
+
+export async function updateAdminPortalSettings(
+  input: Omit<PortalSettingsConfig, 'updatedAt'>
+): Promise<{ ok: boolean; portalSettings: PortalSettingsConfig; version: number }> {
+  const normalized = normalizePortalSettings({ ...input, updatedAt: Date.now() });
+  if (isStaticDeployment()) {
+    await fsSaveAppSetting(
+      'portal',
+      normalized as unknown as Record<string, unknown>,
+      'Ubah Pengaturan Portal Publik & Beranda',
+      normalized.publicEventsEnabled ? 'Publik Aktif' : 'Wajib Login',
+      'Pengaturan akses publik & CTA beranda diperbarui.'
+    );
+    notifyDataMutated();
+    return { ok: true, portalSettings: normalized, version: localVersion };
+  }
+  return sqlApiRequest<{ ok: boolean; portalSettings: PortalSettingsConfig; version: number }>(
+    'PUT',
+    '/api/admin/portal-settings',
+    normalized
+  );
 }
 
 export async function updateAdminPdfWatermarkConfig(
   input: Omit<PdfWatermarkConfig, 'updatedAt'>
 ): Promise<{ ok: boolean; pdfWatermarkConfig: PdfWatermarkConfig; version: number }> {
-  requireCurrentUid();
   const normalized = normalizePdfWatermarkConfig({ ...input, updatedAt: Date.now() });
-  const { updatedAt: _u, ...payload } = normalized;
-  try {
-    await setDoc(doc(db, 'app_settings', 'watermark'), {
-      settingKey: 'watermark',
-      payload,
-      updatedAt: serverTimestamp(),
-    });
-    await appendAuditLog(
-      'Perbarui Pengaturan Export & Watermark PDF',
+  if (isStaticDeployment()) {
+    await fsSaveAppSetting(
       'watermark',
-      normalized.text || 'Watermark & Kop PDF',
-      `Kop, tema (${normalized.exportPrimaryColor}), dan watermark ${normalized.enabled ? 'Aktif' : 'Nonaktif'} disimpan.`
+      normalized as unknown as Record<string, unknown>,
+      'Ubah Pengaturan Kop, Warna & Watermark PDF',
+      normalized.kopHeaderLine || normalized.text,
+      'Pengaturan kop, warna ekspor, dan watermark PDF diperbarui.'
     );
     notifyDataMutated();
     return { ok: true, pdfWatermarkConfig: normalized, version: localVersion };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'app_settings/watermark');
   }
+  return sqlApiRequest<{ ok: boolean; pdfWatermarkConfig: PdfWatermarkConfig; version: number }>(
+    'PUT',
+    '/api/admin/watermark',
+    normalized
+  );
 }
 
 export async function resetAdminPdfWatermarkConfig(): Promise<{
@@ -938,56 +1036,46 @@ export async function resetAdminPdfWatermarkConfig(): Promise<{
   pdfWatermarkConfig: PdfWatermarkConfig;
   version: number;
 }> {
-  requireCurrentUid();
-  const { updatedAt: _u, ...payload } = DEFAULT_PDF_WATERMARK_CONFIG;
-  try {
-    await setDoc(doc(db, 'app_settings', 'watermark'), {
-      settingKey: 'watermark',
-      payload,
-      updatedAt: serverTimestamp(),
-    });
-    await appendAuditLog(
-      'Reset Watermark & Kop PDF',
+  if (isStaticDeployment()) {
+    const resetCfg: PdfWatermarkConfig = { ...DEFAULT_PDF_WATERMARK_CONFIG, updatedAt: Date.now() };
+    await fsSaveAppSetting(
       'watermark',
-      'Watermark & Kop PDF Default',
-      'Pengaturan export PDF dikembalikan ke standar.'
+      resetCfg as unknown as Record<string, unknown>,
+      'Reset Pengaturan Kop, Warna & Watermark PDF',
+      DEFAULT_PDF_WATERMARK_CONFIG.text,
+      'Pengaturan kop, warna ekspor, dan watermark PDF dikembalikan ke bawaan.'
     );
     notifyDataMutated();
-    return {
-      ok: true,
-      pdfWatermarkConfig: { ...DEFAULT_PDF_WATERMARK_CONFIG, updatedAt: Date.now() },
-      version: localVersion,
-    };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'app_settings/watermark');
+    return { ok: true, pdfWatermarkConfig: resetCfg, version: localVersion };
   }
+  return sqlApiRequest<{ ok: boolean; pdfWatermarkConfig: PdfWatermarkConfig; version: number }>(
+    'POST',
+    '/api/admin/watermark/reset'
+  );
 }
 
 export async function updateAdminLandingConfig(
   input: Omit<LandingConfig, 'updatedAt'>
 ): Promise<{ ok: boolean; landingConfig: LandingConfig; version: number }> {
-  requireCurrentUid();
   const errMsg = validateLandingInput(input);
   if (errMsg) throw new Error(errMsg);
   const normalized = normalizeLandingConfig({ ...input, updatedAt: Date.now() });
-  const { updatedAt: _u, ...payload } = normalized;
-  try {
-    await setDoc(doc(db, 'app_settings', 'landing'), {
-      settingKey: 'landing',
-      payload,
-      updatedAt: serverTimestamp(),
-    });
-    await appendAuditLog(
-      'Perbarui Tampilan Halaman Login',
+  if (isStaticDeployment()) {
+    await fsSaveAppSetting(
       'landing',
+      normalized as unknown as Record<string, unknown>,
+      'Ubah Tampilan Beranda',
       normalized.brandTitle,
-      `Teks, foto sampul, atau kartu informasi portal depan diperbarui.`
+      'Tampilan & foto beranda diperbarui.'
     );
     notifyDataMutated();
     return { ok: true, landingConfig: normalized, version: localVersion };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'app_settings/landing');
   }
+  return sqlApiRequest<{ ok: boolean; landingConfig: LandingConfig; version: number }>(
+    'PUT',
+    '/api/admin/landing',
+    normalized
+  );
 }
 
 export async function resetAdminLandingConfig(): Promise<{
@@ -995,187 +1083,104 @@ export async function resetAdminLandingConfig(): Promise<{
   landingConfig: LandingConfig;
   version: number;
 }> {
-  requireCurrentUid();
-  const { updatedAt: _u, ...payload } = DEFAULT_LANDING_CONFIG;
-  try {
-    await setDoc(doc(db, 'app_settings', 'landing'), {
-      settingKey: 'landing',
-      payload,
-      updatedAt: serverTimestamp(),
-    });
-    await appendAuditLog(
-      'Reset Tampilan Halaman Login',
+  if (isStaticDeployment()) {
+    const resetCfg: LandingConfig = { ...DEFAULT_LANDING_CONFIG, updatedAt: Date.now() };
+    await fsSaveAppSetting(
       'landing',
-      'Tampilan Default',
-      'Tampilan halaman login dikembalikan ke pengaturan awal.'
+      resetCfg as unknown as Record<string, unknown>,
+      'Reset Tampilan Beranda',
+      DEFAULT_LANDING_CONFIG.brandTitle,
+      'Tampilan beranda dikembalikan ke bawaan.'
     );
     notifyDataMutated();
-    return {
-      ok: true,
-      landingConfig: { ...DEFAULT_LANDING_CONFIG, updatedAt: Date.now() },
-      version: localVersion,
-    };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'app_settings/landing');
+    return { ok: true, landingConfig: resetCfg, version: localVersion };
   }
+  return sqlApiRequest<{ ok: boolean; landingConfig: LandingConfig; version: number }>(
+    'POST',
+    '/api/admin/landing/reset'
+  );
 }
+
+// --- Admin Users Management ---
 
 export async function adminSetUserApproval(
   targetUid: string,
   approvalStatus: ApprovalStatus
 ): Promise<void> {
-  requireCurrentUid();
-  try {
-    const userRef = doc(db, 'users', targetUid);
-    const snap = await getDoc(userRef);
-    if (!snap.exists()) throw new Error('Pengguna tidak ditemukan.');
-    const target = mapUserDoc(snap.id, snap.data() as Record<string, unknown>);
-    await updateDoc(userRef, {
-      approvalStatus,
-      updatedAt: serverTimestamp(),
-    });
-    await appendAuditLog(
-      approvalStatus === 'approved' ? 'ACC Login Pengguna' : 'Tolak Login Pengguna',
-      targetUid,
-      target.email,
-      `Status ACC diubah menjadi ${approvalStatus}.`
-    );
+  if (isStaticDeployment()) {
+    await fsSetUserApproval(targetUid, approvalStatus);
     notifyDataMutated();
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('Pengguna tidak')) throw err;
-    handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
+    return;
   }
+  await sqlApiRequest('POST', `/api/admin/users/${encodeURIComponent(targetUid)}/approval`, {
+    approvalStatus,
+  });
 }
 
 export async function adminToggleUserRole(targetUid: string, role: UserRole): Promise<void> {
-  const actorUid = requireCurrentUid();
-  if (targetUid === actorUid) {
-    throw new Error('Anda tidak dapat mengubah peran akun Anda sendiri.');
-  }
-  try {
-    const userRef = doc(db, 'users', targetUid);
-    const snap = await getDoc(userRef);
-    if (!snap.exists()) throw new Error('Pengguna tidak ditemukan.');
-    const target = mapUserDoc(snap.id, snap.data() as Record<string, unknown>);
-    if (target.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
-      throw new Error('Akun Administrator utama tidak dapat diturunkan.');
-    }
-
-    const batch = writeBatch(db);
-    batch.update(userRef, {
-      role,
-      ...(role === 'admin' ? { approvalStatus: 'approved', status: 'active' } : {}),
-      updatedAt: serverTimestamp(),
-    });
-
-    const adminRef = doc(db, 'admins', targetUid);
-    if (role === 'admin') {
-      batch.set(adminRef, {
-        uid: targetUid,
-        email: target.email,
-        grantedBy: actorUid,
-        createdAt: serverTimestamp(),
-      });
-    } else {
-      batch.delete(adminRef);
-    }
-
-    await batch.commit();
-    await appendAuditLog(
-      role === 'admin' ? 'Promosikan Admin' : 'Turunkan ke Pengguna',
-      targetUid,
-      target.email,
-      `Peran akun diubah menjadi ${role}.`
-    );
+  if (isStaticDeployment()) {
+    await fsToggleUserRole(targetUid, role);
     notifyDataMutated();
-  } catch (err) {
-    if (
-      err instanceof Error &&
-      (err.message.includes('tidak dapat') || err.message.includes('tidak ditemukan'))
-    ) {
-      throw err;
-    }
-    handleFirestoreError(err, OperationType.WRITE, `users/${targetUid}`);
+    return;
   }
+  await sqlApiRequest('POST', `/api/admin/users/${encodeURIComponent(targetUid)}/role`, { role });
 }
 
 export async function adminToggleUserStatus(
   targetUid: string,
   status: AccountStatus
 ): Promise<void> {
-  const actorUid = requireCurrentUid();
-  if (targetUid === actorUid) {
-    throw new Error('Anda tidak dapat menangguhkan akun Anda sendiri.');
-  }
-  try {
-    const userRef = doc(db, 'users', targetUid);
-    const snap = await getDoc(userRef);
-    if (!snap.exists()) throw new Error('Pengguna tidak ditemukan.');
-    const target = mapUserDoc(snap.id, snap.data() as Record<string, unknown>);
-    await updateDoc(userRef, {
-      status,
-      updatedAt: serverTimestamp(),
-    });
-    await appendAuditLog(
-      status === 'suspended' ? 'Tangguhkan Akun' : 'Aktifkan Akun',
-      targetUid,
-      target.email,
-      `Status akun diubah menjadi ${status}.`
-    );
+  if (isStaticDeployment()) {
+    await fsToggleUserStatus(targetUid, status);
     notifyDataMutated();
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('tidak')) throw err;
-    handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
+    return;
   }
+  await sqlApiRequest('POST', `/api/admin/users/${encodeURIComponent(targetUid)}/status`, { status });
 }
 
 export async function adminUpdateUserDepartment(
   targetUid: string,
   department: string
 ): Promise<void> {
-  requireCurrentUid();
   const cleaned = cleanStr(department, SCHEMA_LIMITS.DEPARTMENT_MAX);
-  try {
-    const userRef = doc(db, 'users', targetUid);
-    await updateDoc(userRef, {
-      department: cleaned,
-      updatedAt: serverTimestamp(),
-    });
+  if (isStaticDeployment()) {
+    await fsUpdateUserDepartment(targetUid, cleaned);
     notifyDataMutated();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
+    return;
   }
+  await sqlApiRequest('PATCH', `/api/admin/users/${encodeURIComponent(targetUid)}/department`, {
+    department: cleaned,
+  });
 }
 
-export async function adminResetUserPassword(
+export async function adminUpdateUserPhoto(
   targetUid: string,
-  _newPassword: string
+  photoURL: string
 ): Promise<void> {
-  requireCurrentUid();
-  try {
-    const userRef = doc(db, 'users', targetUid);
-    const snap = await getDoc(userRef);
-    if (!snap.exists()) throw new Error('Pengguna tidak ditemukan.');
-    const target = mapUserDoc(snap.id, snap.data() as Record<string, unknown>);
-    await sendPasswordResetEmail(auth, target.email);
-    await updateDoc(userRef, {
-      passwordResetRequestedAt: null,
-      updatedAt: serverTimestamp(),
-    });
-    await appendAuditLog(
-      'Kirim Tautan Reset Sandi',
-      targetUid,
-      target.email,
-      `Tautan reset kata sandi dikirim ke email ${target.email}.`
-    );
-    notifyDataMutated();
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('Pengguna')) throw err;
-    throw new Error(mapFirebaseAuthError(err));
+  const cleaned = cleanStr(photoURL, SCHEMA_LIMITS.IMAGE_URL_MAX);
+  if (cleaned && !isSafeImageUrl(cleaned)) {
+    throw new Error('Format URL atau unggahan foto profil tidak valid.');
   }
+  if (isStaticDeployment()) {
+    await fsUpdateUserPhoto(targetUid, cleaned);
+    notifyDataMutated();
+    return;
+  }
+  await sqlApiRequest('PATCH', `/api/admin/users/${encodeURIComponent(targetUid)}/photo`, {
+    photoURL: cleaned,
+  });
 }
 
-// --- Jalur & Photos ---
+export async function adminDeleteUser(targetUid: string): Promise<void> {
+  if (isStaticDeployment()) {
+    await fsDeleteUser(targetUid);
+    notifyDataMutated();
+    return;
+  }
+  await sqlApiRequest('DELETE', `/api/admin/users/${encodeURIComponent(targetUid)}`);
+}
+
+// --- Jalur, Tukang & Photos ---
 
 export interface ParsedJalurDraft {
   namaJalur: string;
@@ -1185,10 +1190,7 @@ export interface ParsedJalurDraft {
   alamatSingkat?: string;
 }
 
-function parseJalurTextDeterministic(
-  rawText: string,
-  defaultKabupaten = ''
-): ParsedJalurDraft[] {
+function parseJalurTextDeterministic(rawText: string, defaultKabupaten = ''): ParsedJalurDraft[] {
   const lines = rawText
     .split(/\r?\n/)
     .map((line) => line.replace(/^\s*\d+[.)\-\s]+/, '').trim())
@@ -1206,12 +1208,8 @@ function parseJalurTextDeterministic(
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const namaJalur = cleanStr(
-      dashSplit.length > 1 ? namaRaw : commaParts[0] || line,
-      SCHEMA_LIMITS.JALUR_NAME_MAX
-    );
+    const namaJalur = cleanStr(dashSplit.length > 1 ? namaRaw : commaParts[0] || line, SCHEMA_LIMITS.JALUR_NAME_MAX);
     const areaParts = dashSplit.length > 1 ? commaParts : commaParts.slice(1);
-
     const cleanPrefix = (val: string, re: RegExp) => val.replace(re, '').trim();
 
     let desa = cleanPrefix(areaParts[0] || '', /^(desa|kel\.?|kelurahan)\s+/i);
@@ -1226,8 +1224,7 @@ function parseJalurTextDeterministic(
       items.push({
         namaJalur,
         desaAsal: cleanStr(desa.length >= 2 ? desa : `${desa} `, SCHEMA_LIMITS.DESA_MAX) || 'Desa',
-        kecamatanAsal:
-          cleanStr(kec.length >= 2 ? kec : `${kec} `, SCHEMA_LIMITS.KECAMATAN_MAX) || 'Kecamatan',
+        kecamatanAsal: cleanStr(kec.length >= 2 ? kec : `${kec} `, SCHEMA_LIMITS.KECAMATAN_MAX) || 'Kecamatan',
         kabupatenAsal: cleanStr(kab, SCHEMA_LIMITS.KABUPATEN_MAX) || fallbackKab,
         alamatSingkat: cleanStr(
           [desa, kec].filter((x) => x && x !== '-').join(', '),
@@ -1243,134 +1240,48 @@ export async function aiParseJalurText(
   rawText: string,
   defaultKabupaten?: string
 ): Promise<{ items: ParsedJalurDraft[] }> {
-  const canTryServerApi =
-    typeof window !== 'undefined' &&
-    !window.location.hostname.endsWith('.github.io') &&
-    window.location.protocol !== 'file:';
-
-  if (canTryServerApi) {
+  if (!isStaticDeployment()) {
     try {
-      const res = await fetch('/api/admin/jalur/ai-parse', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rawText, defaultKabupaten: defaultKabupaten || '' }),
-      });
-      if (res.ok) {
-        const data = (await res.json().catch(() => null)) as { items?: ParsedJalurDraft[] } | null;
-        if (data && Array.isArray(data.items) && data.items.length > 0) {
-          return { items: data.items };
-        }
+      const data = await sqlApiRequest<{ items?: ParsedJalurDraft[] }>(
+        'POST',
+        '/api/admin/jalur/ai-parse',
+        { rawText, defaultKabupaten: defaultKabupaten || '' }
+      );
+      if (data && Array.isArray(data.items) && data.items.length > 0) {
+        return { items: data.items };
       }
     } catch {
       // Fall back cleanly to deterministic parser
     }
   }
-
   return { items: parseJalurTextDeterministic(rawText, defaultKabupaten) };
 }
 
 export async function recalculateAllJalurPoints(): Promise<void> {
-  requireCurrentUid();
-  try {
-    const [jalurSnap, eventsSnap, matchesSnap] = await Promise.all([
-      getDocs(query(collection(db, 'jalur'), limit(500))),
-      getDocs(query(collection(db, 'events'), limit(300))),
-      getDocs(query(collection(db, 'matches'), limit(2000))),
-    ]);
-
-    const eventPointsMap = new Map<string, number>();
-    const participationCount = new Map<string, number>();
-
-    for (const d of eventsSnap.docs) {
-      const ev = mapEventDoc(d.id, d.data() as Record<string, unknown>);
-      eventPointsMap.set(ev.id, Number(ev.winPoints) || 0);
-      for (const jId of ev.participantIds) {
-        participationCount.set(jId, (participationCount.get(jId) || 0) + 1);
-      }
-    }
-
-    const winsMap = new Map<string, number>();
-    const pointsMap = new Map<string, number>();
-
-    for (const d of matchesSnap.docs) {
-      const m = mapMatchDoc(d.id, d.data() as Record<string, unknown>);
-      if ((m.winnerSide === 'kiri' || m.winnerSide === 'kanan') && m.winnerJalurId) {
-        const pts = eventPointsMap.get(m.eventId) || 0;
-        winsMap.set(m.winnerJalurId, (winsMap.get(m.winnerJalurId) || 0) + 1);
-        pointsMap.set(m.winnerJalurId, (pointsMap.get(m.winnerJalurId) || 0) + pts);
-      }
-    }
-
-    const batch = writeBatch(db);
-    let changed = 0;
-
-    for (const d of jalurSnap.docs) {
-      const j = mapJalurDoc(d.id, d.data() as Record<string, unknown>);
-      const nextWins = winsMap.get(j.id) || 0;
-      const nextPoints = pointsMap.get(j.id) || 0;
-      const nextEvents = participationCount.get(j.id) || 0;
-      if (j.totalWins !== nextWins || j.totalPoints !== nextPoints || j.totalEvents !== nextEvents) {
-        batch.update(doc(db, 'jalur', j.id), {
-          totalWins: nextWins,
-          totalPoints: nextPoints,
-          totalEvents: nextEvents,
-          updatedAt: serverTimestamp(),
-        });
-        changed += 1;
-      }
-    }
-
-    if (changed > 0) {
-      await batch.commit();
-    }
+  if (isStaticDeployment()) {
+    await fsRecalculateAllJalurPoints();
     notifyDataMutated();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'jalur');
+    return;
   }
+  await sqlApiRequest('POST', '/api/admin/jalur/recalculate');
 }
 
 export async function bulkImportJalur(
   items: ParsedJalurDraft[]
 ): Promise<{ createdCount: number; version: number }> {
-  const uid = requireCurrentUid();
   if (!Array.isArray(items) || items.length === 0) {
     throw new Error('Tidak ada data jalur untuk diimpor.');
   }
-  const batch = writeBatch(db);
-  let count = 0;
-  for (const item of items.slice(0, 200)) {
-    const err = validateJalurInput(item);
-    if (err) throw new Error(err);
-    const id = newDocId('jlr');
-    batch.set(doc(db, 'jalur', id), {
-      namaJalur: cleanStr(item.namaJalur, SCHEMA_LIMITS.JALUR_NAME_MAX),
-      desaAsal: cleanStr(item.desaAsal, SCHEMA_LIMITS.DESA_MAX),
-      kecamatanAsal: cleanStr(item.kecamatanAsal, SCHEMA_LIMITS.KECAMATAN_MAX),
-      kabupatenAsal: cleanStr(item.kabupatenAsal, SCHEMA_LIMITS.KABUPATEN_MAX),
-      alamatSingkat: cleanStr(item.alamatSingkat || '', SCHEMA_LIMITS.ALAMAT_SINGKAT_MAX),
-      fotoUrl: '',
-      totalPoints: 0,
-      totalWins: 0,
-      totalEvents: 0,
-      createdBy: uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    count += 1;
-  }
-  try {
-    await batch.commit();
-    await appendAuditLog(
-      'Import Massal Jalur',
-      'bulk_jalur',
-      `${count} Jalur`,
-      `Mengimpor ${count} profil jalur baru ke Master Jalur.`
-    );
+  if (isStaticDeployment()) {
+    const createdCount = await fsBulkImportJalur(items);
     notifyDataMutated();
-    return { createdCount: count, version: localVersion };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'jalur');
+    return { createdCount, version: localVersion };
   }
+  return sqlApiRequest<{ createdCount: number; version: number }>(
+    'POST',
+    '/api/admin/jalur/bulk',
+    { items }
+  );
 }
 
 export async function createJalur(input: {
@@ -1380,37 +1291,17 @@ export async function createJalur(input: {
   kabupatenAsal: string;
   alamatSingkat?: string;
   fotoUrl?: string;
+  daftarTukang?: TukangMember[];
 }): Promise<string> {
-  const uid = requireCurrentUid();
   const err = validateJalurInput(input);
   if (err) throw new Error(err);
-  const id = newDocId('jlr');
-  try {
-    await setDoc(doc(db, 'jalur', id), {
-      namaJalur: cleanStr(input.namaJalur, SCHEMA_LIMITS.JALUR_NAME_MAX),
-      desaAsal: cleanStr(input.desaAsal, SCHEMA_LIMITS.DESA_MAX),
-      kecamatanAsal: cleanStr(input.kecamatanAsal, SCHEMA_LIMITS.KECAMATAN_MAX),
-      kabupatenAsal: cleanStr(input.kabupatenAsal, SCHEMA_LIMITS.KABUPATEN_MAX),
-      alamatSingkat: cleanStr(input.alamatSingkat || '', SCHEMA_LIMITS.ALAMAT_SINGKAT_MAX),
-      fotoUrl: cleanStr(input.fotoUrl || '', SCHEMA_LIMITS.IMAGE_URL_MAX),
-      totalPoints: 0,
-      totalWins: 0,
-      totalEvents: 0,
-      createdBy: uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await appendAuditLog(
-      'Tambah Jalur',
-      id,
-      input.namaJalur,
-      `Jalur "${input.namaJalur}" (${input.desaAsal}, ${input.kecamatanAsal}, ${input.kabupatenAsal}) ditambahkan.`
-    );
+  if (isStaticDeployment()) {
+    const id = await fsCreateJalur(input);
     notifyDataMutated();
     return id;
-  } catch (e) {
-    handleFirestoreError(e, OperationType.CREATE, `jalur/${id}`);
   }
+  const data = await sqlApiRequest<{ id: string }>('POST', '/api/admin/jalur', input);
+  return data.id;
 }
 
 export async function updateJalur(
@@ -1422,39 +1313,40 @@ export async function updateJalur(
     kabupatenAsal: string;
     alamatSingkat?: string;
     fotoUrl?: string;
+    daftarTukang?: TukangMember[];
   }
 ): Promise<void> {
-  requireCurrentUid();
   const err = validateJalurInput(input);
   if (err) throw new Error(err);
-  try {
-    await updateDoc(doc(db, 'jalur', jalurId), {
-      namaJalur: cleanStr(input.namaJalur, SCHEMA_LIMITS.JALUR_NAME_MAX),
-      desaAsal: cleanStr(input.desaAsal, SCHEMA_LIMITS.DESA_MAX),
-      kecamatanAsal: cleanStr(input.kecamatanAsal, SCHEMA_LIMITS.KECAMATAN_MAX),
-      kabupatenAsal: cleanStr(input.kabupatenAsal, SCHEMA_LIMITS.KABUPATEN_MAX),
-      alamatSingkat: cleanStr(input.alamatSingkat || '', SCHEMA_LIMITS.ALAMAT_SINGKAT_MAX),
-      fotoUrl: cleanStr(input.fotoUrl || '', SCHEMA_LIMITS.IMAGE_URL_MAX),
-      updatedAt: serverTimestamp(),
-    });
-    await appendAuditLog('Ubah Jalur', jalurId, input.namaJalur, `Profil jalur "${input.namaJalur}" diperbarui.`);
+  if (isStaticDeployment()) {
+    await fsUpdateJalur(jalurId, input);
     notifyDataMutated();
-  } catch (e) {
-    handleFirestoreError(e, OperationType.UPDATE, `jalur/${jalurId}`);
+    return;
   }
+  await sqlApiRequest('PATCH', `/api/admin/jalur/${encodeURIComponent(jalurId)}`, input);
+}
+
+export async function adminUpdateJalurTukang(
+  jalurId: string,
+  daftarTukang: TukangMember[]
+): Promise<void> {
+  if (isStaticDeployment()) {
+    await fsUpdateJalurTukang(jalurId, daftarTukang);
+    notifyDataMutated();
+    return;
+  }
+  await sqlApiRequest('PATCH', `/api/admin/jalur/${encodeURIComponent(jalurId)}/tukang`, {
+    daftarTukang,
+  });
 }
 
 export async function deleteJalur(jalurId: string): Promise<void> {
-  requireCurrentUid();
-  try {
-    const snap = await getDoc(doc(db, 'jalur', jalurId));
-    const label = snap.exists() ? String((snap.data() as { namaJalur?: string }).namaJalur || jalurId) : jalurId;
-    await deleteDoc(doc(db, 'jalur', jalurId));
-    await appendAuditLog('Hapus Jalur', jalurId, label, `Jalur "${label}" dihapus dari Master Jalur.`);
+  if (isStaticDeployment()) {
+    await fsDeleteJalur(jalurId);
     notifyDataMutated();
-  } catch (e) {
-    handleFirestoreError(e, OperationType.DELETE, `jalur/${jalurId}`);
+    return;
   }
+  await sqlApiRequest('DELETE', `/api/admin/jalur/${encodeURIComponent(jalurId)}`);
 }
 
 export async function addJalurPhoto(input: {
@@ -1462,37 +1354,46 @@ export async function addJalurPhoto(input: {
   imageUrl: string;
   caption: string;
 }): Promise<string> {
-  const uid = requireCurrentUid();
   if (!isSafeImageUrl(input.imageUrl) || input.imageUrl.trim().length < 5) {
     throw new Error('URL atau unggahan gambar tidak valid.');
   }
-  const id = newDocId('jph');
-  try {
-    await setDoc(doc(db, 'jalur_photos', id), {
-      jalurId: input.jalurId,
-      imageUrl: input.imageUrl.trim().slice(0, SCHEMA_LIMITS.IMAGE_URL_MAX),
-      caption: cleanStr(input.caption || '', SCHEMA_LIMITS.CAPTION_MAX),
-      uploadedBy: uid,
-      createdAt: serverTimestamp(),
-    });
+  if (isStaticDeployment()) {
+    const res = await fsAddJalurPhoto(input, true);
     notifyDataMutated();
-    return id;
-  } catch (e) {
-    handleFirestoreError(e, OperationType.CREATE, `jalur_photos/${id}`);
+    return res.id;
   }
+  const data = await sqlApiRequest<{ id: string }>(
+    'POST',
+    `/api/admin/jalur/${encodeURIComponent(input.jalurId)}/photos`,
+    { imageUrl: input.imageUrl, caption: input.caption }
+  );
+  return data.id;
+}
+
+export async function adminSetJalurPhotoApproval(
+  photoId: string,
+  approvalStatus: ApprovalStatus
+): Promise<void> {
+  if (isStaticDeployment()) {
+    await fsSetJalurPhotoApproval(photoId, approvalStatus);
+    notifyDataMutated();
+    return;
+  }
+  await sqlApiRequest('PATCH', `/api/admin/jalur-photos/${encodeURIComponent(photoId)}/approval`, {
+    approvalStatus,
+  });
 }
 
 export async function deleteJalurPhoto(photoId: string): Promise<void> {
-  requireCurrentUid();
-  try {
-    await deleteDoc(doc(db, 'jalur_photos', photoId));
+  if (isStaticDeployment()) {
+    await fsDeleteJalurPhoto(photoId);
     notifyDataMutated();
-  } catch (e) {
-    handleFirestoreError(e, OperationType.DELETE, `jalur_photos/${photoId}`);
+    return;
   }
+  await sqlApiRequest('DELETE', `/api/admin/jalur-photos/${encodeURIComponent(photoId)}`);
 }
 
-// --- Events, Rounds & Matches ---
+// --- Events, Rounds, Matches, Champions & Import ---
 
 export async function createPacuEvent(input: {
   namaIven: string;
@@ -1500,57 +1401,21 @@ export async function createPacuEvent(input: {
   tanggalMulai: string;
   tanggalSelesai?: string;
   fotoUrl?: string;
+  description?: string;
+  streamUrl?: string;
+  estimatedJalurCount?: number;
   winPoints: number;
   status: EventStatus;
 }): Promise<string> {
-  const uid = requireCurrentUid();
   const err = validateEventInput(input);
   if (err) throw new Error(err);
-
-  const eventId = newDocId('evt');
-  const round1Id = newDocId('rnd');
-  const tanggalMulai = cleanStr(input.tanggalMulai, SCHEMA_LIMITS.DATE_MAX);
-  const tanggalSelesai =
-    cleanStr(input.tanggalSelesai || '', SCHEMA_LIMITS.DATE_MAX) || tanggalMulai;
-
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'events', eventId), {
-      namaIven: cleanStr(input.namaIven, SCHEMA_LIMITS.EVENT_NAME_MAX),
-      lokasi: cleanStr(input.lokasi, SCHEMA_LIMITS.LOKASI_MAX),
-      tanggalMulai,
-      tanggalSelesai,
-      fotoUrl: cleanStr(input.fotoUrl || '', SCHEMA_LIMITS.IMAGE_URL_MAX),
-      winPoints: Number(input.winPoints) || 10,
-      status: input.status,
-      currentRound: 1,
-      participantIds: [],
-      championJalurId: '',
-      championJalurName: '',
-      createdBy: uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'rounds', round1Id), {
-      eventId,
-      dayNumber: 1,
-      roundNumber: 1,
-      roundName: 'Putaran ke-1',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
-    await appendAuditLog(
-      'Buat Iven Baru',
-      eventId,
-      input.namaIven,
-      `Iven "${input.namaIven}" di ${input.lokasi} dibuat.`
-    );
+  if (isStaticDeployment()) {
+    const id = await fsCreatePacuEvent(input);
     notifyDataMutated();
-    return eventId;
-  } catch (e) {
-    handleFirestoreError(e, OperationType.WRITE, `events/${eventId}`);
+    return id;
   }
+  const data = await sqlApiRequest<{ id: string }>('POST', '/api/admin/events', input);
+  return data.id;
 }
 
 export async function updatePacuEvent(
@@ -1561,82 +1426,109 @@ export async function updatePacuEvent(
     tanggalMulai: string;
     tanggalSelesai?: string;
     fotoUrl?: string;
+    description?: string;
+    streamUrl?: string;
+    estimatedJalurCount?: number;
     winPoints: number;
     status: EventStatus;
   }
 ): Promise<void> {
-  requireCurrentUid();
   const err = validateEventInput(input);
   if (err) throw new Error(err);
-  const tanggalMulai = cleanStr(input.tanggalMulai, SCHEMA_LIMITS.DATE_MAX);
-  const tanggalSelesai =
-    cleanStr(input.tanggalSelesai || '', SCHEMA_LIMITS.DATE_MAX) || tanggalMulai;
-  try {
-    await updateDoc(doc(db, 'events', eventId), {
-      namaIven: cleanStr(input.namaIven, SCHEMA_LIMITS.EVENT_NAME_MAX),
-      lokasi: cleanStr(input.lokasi, SCHEMA_LIMITS.LOKASI_MAX),
-      tanggalMulai,
-      tanggalSelesai,
-      fotoUrl: cleanStr(input.fotoUrl || '', SCHEMA_LIMITS.IMAGE_URL_MAX),
-      winPoints: Number(input.winPoints) || 10,
-      status: input.status,
-      updatedAt: serverTimestamp(),
-    });
-    await recalculateAllJalurPoints();
-    await appendAuditLog(
-      'Ubah Data Iven',
-      eventId,
-      input.namaIven,
-      `Jadwal & informasi iven "${input.namaIven}" diperbarui.`
-    );
+  if (isStaticDeployment()) {
+    await fsUpdatePacuEvent(eventId, input);
     notifyDataMutated();
-  } catch (e) {
-    handleFirestoreError(e, OperationType.UPDATE, `events/${eventId}`);
+    return;
   }
+  await sqlApiRequest('PATCH', `/api/admin/events/${encodeURIComponent(eventId)}`, input);
+}
+
+export async function adminUpdateEventDetails(
+  eventId: string,
+  input: {
+    description?: string;
+    streamUrl?: string;
+    estimatedJalurCount?: number;
+    bookingSlots?: EventBookingSlot[];
+    eventGallery?: EventGalleryItem[];
+  }
+): Promise<void> {
+  if (isStaticDeployment()) {
+    await fsUpdateEventDetails(eventId, input);
+    notifyDataMutated();
+    return;
+  }
+  await sqlApiRequest('PUT', `/api/admin/events/${encodeURIComponent(eventId)}/details`, input);
+}
+
+export async function adminUpdateEventChampions(
+  eventId: string,
+  champions: EventChampionEntry[],
+  markFinished = false
+): Promise<void> {
+  if (isStaticDeployment()) {
+    await fsUpdateEventChampions(eventId, champions, markFinished);
+    notifyDataMutated();
+    return;
+  }
+  await sqlApiRequest('PUT', `/api/admin/events/${encodeURIComponent(eventId)}/champions`, {
+    champions,
+    markFinished,
+  });
+}
+
+export async function adminImportEventDraw(
+  eventId: string,
+  roundId: string,
+  rows: Array<{
+    matchOrder?: number;
+    kiriId?: string;
+    kiriName?: string;
+    kananId?: string;
+    kananName?: string;
+    isBay?: boolean;
+    matchType?: MatchType;
+    winnerSide?: WinnerSide;
+    keterangan?: string;
+  }>
+): Promise<{ importedCount: number }> {
+  if (isStaticDeployment()) {
+    const importedCount = await fsImportEventDraw(eventId, roundId, rows);
+    notifyDataMutated();
+    return { importedCount };
+  }
+  const data = await sqlApiRequest<{ importedCount: number }>(
+    'POST',
+    `/api/admin/events/${encodeURIComponent(eventId)}/import-draw`,
+    { roundId, rows }
+  );
+  return { importedCount: data.importedCount };
 }
 
 export async function deletePacuEvent(eventId: string): Promise<void> {
-  requireCurrentUid();
-  try {
-    const [evSnap, roundsSnap, matchesSnap] = await Promise.all([
-      getDoc(doc(db, 'events', eventId)),
-      getDocs(query(collection(db, 'rounds'), where('eventId', '==', eventId), limit(100))),
-      getDocs(query(collection(db, 'matches'), where('eventId', '==', eventId), limit(500))),
-    ]);
-    const label = evSnap.exists()
-      ? String((evSnap.data() as { namaIven?: string }).namaIven || eventId)
-      : eventId;
-
-    const batch = writeBatch(db);
-    for (const m of matchesSnap.docs) batch.delete(m.ref);
-    for (const r of roundsSnap.docs) batch.delete(r.ref);
-    batch.delete(doc(db, 'events', eventId));
-    await batch.commit();
-
-    await recalculateAllJalurPoints();
-    await appendAuditLog('Hapus Iven', eventId, label, `Iven "${label}" dihapus permanen.`);
+  if (isStaticDeployment()) {
+    await fsDeletePacuEvent(eventId);
     notifyDataMutated();
-  } catch (e) {
-    handleFirestoreError(e, OperationType.DELETE, `events/${eventId}`);
+    return;
   }
+  await sqlApiRequest('DELETE', `/api/admin/events/${encodeURIComponent(eventId)}`);
 }
 
 export async function updateEventParticipants(
   eventId: string,
   participantIds: string[]
 ): Promise<void> {
-  requireCurrentUid();
   const cleanIds = Array.from(new Set(participantIds.filter((x) => typeof x === 'string' && x.trim())));
-  try {
-    await updateDoc(doc(db, 'events', eventId), {
-      participantIds: cleanIds,
-      updatedAt: serverTimestamp(),
-    });
-    await recalculateAllJalurPoints();
+  if (isStaticDeployment()) {
+    await fsUpdateEventParticipants(eventId, cleanIds);
     notifyDataMutated();
-  } catch (e) {
-    handleFirestoreError(e, OperationType.UPDATE, `events/${eventId}`);
+    return;
   }
+  await sqlApiRequest(
+    'PUT',
+    `/api/admin/events/${encodeURIComponent(eventId)}/participants`,
+    { participantIds: cleanIds }
+  );
 }
 
 export async function createNextRound(
@@ -1645,38 +1537,19 @@ export async function createNextRound(
   roundName: string,
   dayNumber = 1
 ): Promise<string> {
-  requireCurrentUid();
   const cleanedName = cleanStr(roundName, SCHEMA_LIMITS.ROUND_NAME_MAX) || `Putaran ke-${roundNumber}`;
   const validDay = Math.max(1, Math.min(30, Math.round(Number(dayNumber) || 1)));
-  try {
-    const existingSnap = await getDocs(
-      query(collection(db, 'rounds'), where('eventId', '==', eventId), limit(100))
-    );
-    const dup = existingSnap.docs.find(
-      (d) => Number((d.data() as { roundNumber?: number }).roundNumber) === roundNumber
-    );
-    if (dup) return dup.id;
-
-    const roundId = newDocId('rnd');
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'rounds', roundId), {
-      eventId,
-      dayNumber: validDay,
-      roundNumber,
-      roundName: cleanedName,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    batch.update(doc(db, 'events', eventId), {
-      currentRound: roundNumber,
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
+  if (isStaticDeployment()) {
+    const id = await fsCreateNextRound(eventId, roundNumber, cleanedName, validDay);
     notifyDataMutated();
-    return roundId;
-  } catch (e) {
-    handleFirestoreError(e, OperationType.WRITE, `rounds`);
+    return id;
   }
+  const data = await sqlApiRequest<{ id: string }>(
+    'POST',
+    `/api/admin/events/${encodeURIComponent(eventId)}/rounds`,
+    { roundNumber, roundName: cleanedName, dayNumber: validDay }
+  );
+  return data.id;
 }
 
 export async function renamePacuRound(
@@ -1685,27 +1558,20 @@ export async function renamePacuRound(
   dayNumber?: number,
   roundNumber?: number
 ): Promise<void> {
-  requireCurrentUid();
   const cleanedName = cleanStr(roundName, SCHEMA_LIMITS.ROUND_NAME_MAX);
   if (cleanedName.length < SCHEMA_LIMITS.ROUND_NAME_MIN) {
     throw new Error('Nama putaran minimal 2 karakter.');
   }
-  try {
-    const patch: Record<string, unknown> = {
-      roundName: cleanedName,
-      updatedAt: serverTimestamp(),
-    };
-    if (typeof dayNumber === 'number' && Number.isInteger(dayNumber) && dayNumber >= 1 && dayNumber <= 30) {
-      patch.dayNumber = dayNumber;
-    }
-    if (typeof roundNumber === 'number' && Number.isInteger(roundNumber) && roundNumber >= 1 && roundNumber <= 30) {
-      patch.roundNumber = roundNumber;
-    }
-    await updateDoc(doc(db, 'rounds', roundId), patch);
+  if (isStaticDeployment()) {
+    await fsRenamePacuRound(roundId, cleanedName, dayNumber, roundNumber);
     notifyDataMutated();
-  } catch (e) {
-    handleFirestoreError(e, OperationType.UPDATE, `rounds/${roundId}`);
+    return;
   }
+  await sqlApiRequest('PATCH', `/api/admin/rounds/${encodeURIComponent(roundId)}`, {
+    roundName: cleanedName,
+    ...(dayNumber !== undefined ? { dayNumber } : {}),
+    ...(roundNumber !== undefined ? { roundNumber } : {}),
+  });
 }
 
 export async function updateRoundJalurSlots(
@@ -1718,110 +1584,21 @@ export async function updateRoundJalurSlots(
   hasOddBay: boolean;
   version: number;
 }> {
-  requireCurrentUid();
   if (!Number.isInteger(jumlahJalur) || jumlahJalur < 1 || jumlahJalur > 200) {
     throw new Error('Jumlah jalur harus berupa bilangan bulat antara 1 hingga 200.');
   }
-  try {
-    const roundSnap = await getDoc(doc(db, 'rounds', roundId));
-    if (!roundSnap.exists()) throw new Error('Putaran tidak ditemukan.');
-    const round = mapRoundDoc(roundSnap.id, roundSnap.data() as Record<string, unknown>);
-
-    const matchesSnap = await getDocs(
-      query(collection(db, 'matches'), where('eventId', '==', round.eventId), limit(500))
-    );
-    const roundMatches = matchesSnap.docs
-      .map((d) => mapMatchDoc(d.id, d.data() as Record<string, unknown>))
-      .filter((m) => m.roundNumber === round.roundNumber);
-
-    const targetHilirCount = Math.ceil(jumlahJalur / 2);
-    const hasOddBay = jumlahJalur % 2 === 1;
-
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'rounds', roundId), {
-      targetJalurCount: jumlahJalur,
-      updatedAt: serverTimestamp(),
-    });
-
-    const existingOrderMap = new Map<number, PacuMatch>();
-    for (const m of roundMatches) {
-      if (m.matchOrder > targetHilirCount) {
-        const isCompletelyEmpty =
-          !m.jalurKiriId && !m.jalurKananId && m.winnerSide !== 'kiri' && m.winnerSide !== 'kanan';
-        if (isCompletelyEmpty) {
-          batch.delete(doc(db, 'matches', m.id));
-          continue;
-        }
-      }
-      existingOrderMap.set(m.matchOrder, m);
-    }
-
-    for (let order = 1; order <= targetHilirCount; order += 1) {
-      if (!existingOrderMap.has(order)) {
-        const isLastOddBaySlot = hasOddBay && order === targetHilirCount;
-        const mId = newDocId('mch');
-        batch.set(doc(db, 'matches', mId), {
-          eventId: round.eventId,
-          roundId: round.id,
-          roundNumber: round.roundNumber,
-          matchOrder: order,
-          jalurKiriId: '',
-          jalurKiriName: '',
-          jalurKiriAsal: '',
-          jalurKananId: '',
-          jalurKananName: isLastOddBaySlot ? 'BAY' : '',
-          jalurKananAsal: '',
-          isBay: isLastOddBaySlot,
-          isRacing: false,
-          winnerSide: isLastOddBaySlot ? 'bay' : 'none',
-          winnerJalurId: '',
-          winnerJalurName: '',
-          keterangan: '',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-    }
-
-    const anyBayAlready = roundMatches.some((m) => m.isBay);
-    const lastSlot = existingOrderMap.get(targetHilirCount);
-    if (hasOddBay && !anyBayAlready && lastSlot && !lastSlot.jalurKananId && lastSlot.winnerSide === 'none') {
-      batch.update(doc(db, 'matches', lastSlot.id), {
-        isBay: true,
-        isRacing: false,
-        jalurKananName: 'BAY',
-        jalurKananAsal: '',
-        winnerSide: 'bay',
-        winnerJalurId: lastSlot.jalurKiriId || '',
-        winnerJalurName: lastSlot.jalurKiriName || '',
-        updatedAt: serverTimestamp(),
-      });
-    } else if (!hasOddBay && lastSlot && lastSlot.isBay && !lastSlot.jalurKiriId && !lastSlot.jalurKananId) {
-      batch.update(doc(db, 'matches', lastSlot.id), {
-        isBay: false,
-        jalurKananName: '',
-        winnerSide: 'none',
-        winnerJalurId: '',
-        winnerJalurName: '',
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    await batch.commit();
+  if (isStaticDeployment()) {
+    const res = await fsUpdateRoundJalurSlots(roundId, jumlahJalur);
     notifyDataMutated();
-    return {
-      ok: true,
-      jumlahJalur,
-      totalHilir: targetHilirCount,
-      hasOddBay,
-      version: localVersion,
-    };
-  } catch (err) {
-    if (err instanceof Error && (err.message.includes('Jumlah jalur') || err.message.includes('Putaran'))) {
-      throw err;
-    }
-    handleFirestoreError(err, OperationType.WRITE, `rounds/${roundId}/slots`);
+    return res;
   }
+  return sqlApiRequest<{
+    ok: boolean;
+    jumlahJalur: number;
+    totalHilir: number;
+    hasOddBay: boolean;
+    version: number;
+  }>('PUT', `/api/admin/rounds/${encodeURIComponent(roundId)}/slots`, { jumlahJalur });
 }
 
 export async function createManualMatch(input: {
@@ -1832,469 +1609,124 @@ export async function createManualMatch(input: {
   kiriId?: string;
   kananId?: string;
   isBay?: boolean;
+  matchType?: MatchType;
   keterangan?: string;
 }): Promise<void> {
-  requireCurrentUid();
   const kiriId = (input.kiriId || '').trim();
   const kananId = (input.kananId || '').trim();
   if (kiriId && kananId && kiriId === kananId) {
     throw new Error('Jalan Kiri dan Jalan Kanan tidak boleh sama.');
   }
-
-  try {
-    const [evSnap, roundSnap, matchesSnap, kiriSnap, kananSnap] = await Promise.all([
-      getDoc(doc(db, 'events', input.eventId)),
-      getDoc(doc(db, 'rounds', input.roundId)),
-      getDocs(query(collection(db, 'matches'), where('eventId', '==', input.eventId), limit(500))),
-      kiriId ? getDoc(doc(db, 'jalur', kiriId)) : Promise.resolve(null),
-      kananId ? getDoc(doc(db, 'jalur', kananId)) : Promise.resolve(null),
-    ]);
-
-    if (!evSnap.exists()) throw new Error('Iven tidak ditemukan.');
-    if (!roundSnap.exists()) throw new Error('Putaran tidak ditemukan.');
-    const ev = mapEventDoc(evSnap.id, evSnap.data() as Record<string, unknown>);
-    const round = mapRoundDoc(roundSnap.id, roundSnap.data() as Record<string, unknown>);
-
-    let kiri = kiriSnap && kiriSnap.exists() ? mapJalurDoc(kiriSnap.id, kiriSnap.data() as Record<string, unknown>) : null;
-    let kanan = kananSnap && kananSnap.exists() ? mapJalurDoc(kananSnap.id, kananSnap.data() as Record<string, unknown>) : null;
-    if (kiriId && !kiri) throw new Error('Jalur pada Jalan Kiri tidak ditemukan.');
-    if (kananId && !kanan) throw new Error('Jalur pada Jalan Kanan tidak ditemukan.');
-
-    const effectiveRoundNum = Number.isInteger(input.roundNumber) ? input.roundNumber : round.roundNumber;
-    const isBay = !kanan && Boolean(input.isBay);
-    if (isBay && !kiri && kanan) {
-      kiri = kanan;
-      kanan = null;
-    }
-
-    const roundMatches = matchesSnap.docs
-      .map((d) => mapMatchDoc(d.id, d.data() as Record<string, unknown>))
-      .filter((m) => m.roundNumber === effectiveRoundNum);
-
-    const computedOrder =
-      Number.isInteger(input.matchOrder) && input.matchOrder >= 1
-        ? input.matchOrder
-        : roundMatches.length > 0
-        ? Math.max(...roundMatches.map((m) => m.matchOrder)) + 1
-        : 1;
-
-    const batch = writeBatch(db);
-    for (const m of roundMatches) {
-      const isWaitingForSelected =
-        !m.isBay &&
-        !m.jalurKananId &&
-        ((kiri && m.jalurKiriId === kiri.id) || (kanan && m.jalurKiriId === kanan.id));
-      if (isWaitingForSelected) {
-        batch.delete(doc(db, 'matches', m.id));
-      }
-    }
-
-    const placeholder = roundMatches.find(
-      (m) => m.matchOrder === computedOrder && !m.jalurKiriId && !m.jalurKananId
-    );
-    const keterangan = cleanStr(input.keterangan || '', SCHEMA_LIMITS.MATCH_NOTE_MAX);
-
-    if (placeholder) {
-      batch.update(doc(db, 'matches', placeholder.id), {
-        jalurKiriId: kiri ? kiri.id : '',
-        jalurKiriName: kiri ? kiri.namaJalur : '',
-        jalurKiriAsal: kiri ? formatJalurAsal(kiri) : '',
-        jalurKananId: kanan ? kanan.id : '',
-        jalurKananName: kanan ? kanan.namaJalur : isBay ? 'BAY' : '',
-        jalurKananAsal: kanan ? formatJalurAsal(kanan) : '',
-        isBay,
-        ...(isBay || !kiri || !kanan ? { isRacing: false } : {}),
-        winnerSide: isBay ? 'bay' : 'none',
-        winnerJalurId: isBay && kiri ? kiri.id : '',
-        winnerJalurName: isBay && kiri ? kiri.namaJalur : '',
-        ...(keterangan ? { keterangan } : {}),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      const mId = newDocId('mch');
-      batch.set(doc(db, 'matches', mId), {
-        eventId: input.eventId,
-        roundId: input.roundId,
-        roundNumber: effectiveRoundNum,
-        matchOrder: computedOrder,
-        jalurKiriId: kiri ? kiri.id : '',
-        jalurKiriName: kiri ? kiri.namaJalur : '',
-        jalurKiriAsal: kiri ? formatJalurAsal(kiri) : '',
-        jalurKananId: kanan ? kanan.id : '',
-        jalurKananName: kanan ? kanan.namaJalur : isBay ? 'BAY' : '',
-        jalurKananAsal: kanan ? formatJalurAsal(kanan) : '',
-        isBay,
-        isRacing: false,
-        winnerSide: isBay ? 'bay' : 'none',
-        winnerJalurId: isBay && kiri ? kiri.id : '',
-        winnerJalurName: isBay && kiri ? kiri.namaJalur : '',
-        keterangan,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    if (ev.status === 'Akan Datang') {
-      batch.update(doc(db, 'events', ev.id), {
-        status: 'Berlangsung',
-        currentRound: round.roundNumber,
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    await batch.commit();
+  if (isStaticDeployment()) {
+    await fsCreateManualMatch(input);
     notifyDataMutated();
-  } catch (err) {
-    if (err instanceof Error && (err.message.includes('tidak') || err.message.includes('boleh sama'))) {
-      throw err;
-    }
-    handleFirestoreError(err, OperationType.WRITE, 'matches');
+    return;
   }
+  await sqlApiRequest('POST', `/api/admin/events/${encodeURIComponent(input.eventId)}/matches`, {
+    roundId: input.roundId,
+    roundNumber: input.roundNumber,
+    matchOrder: input.matchOrder,
+    kiriId,
+    kananId,
+    isBay: Boolean(input.isBay),
+    matchType: input.matchType || 'regular',
+    keterangan: input.keterangan || '',
+  });
 }
 
 export async function updateMatchLanes(
   matchId: string,
   input: { kiriId?: string; kananId?: string; isBay?: boolean; matchOrder?: number }
 ): Promise<void> {
-  requireCurrentUid();
-  try {
-    const matchSnap = await getDoc(doc(db, 'matches', matchId));
-    if (!matchSnap.exists()) throw new Error('Hilir tidak ditemukan.');
-    const match = mapMatchDoc(matchSnap.id, matchSnap.data() as Record<string, unknown>);
-    if (match.winnerSide === 'kiri' || match.winnerSide === 'kanan') {
-      throw new Error('Reset hasil pemenang terlebih dahulu sebelum mengubah jalur atau nomor hilir.');
-    }
-
-    const kiriId = (input.kiriId || '').trim();
-    const kananId = (input.kananId || '').trim();
-    if (kiriId && kananId && kiriId === kananId) {
-      throw new Error('Jalan Kiri dan Jalan Kanan tidak boleh sama.');
-    }
-
-    const [matchesSnap, kiriSnap, kananSnap] = await Promise.all([
-      getDocs(query(collection(db, 'matches'), where('eventId', '==', match.eventId), limit(500))),
-      kiriId ? getDoc(doc(db, 'jalur', kiriId)) : Promise.resolve(null),
-      kananId ? getDoc(doc(db, 'jalur', kananId)) : Promise.resolve(null),
-    ]);
-
-    let kiri = kiriSnap && kiriSnap.exists() ? mapJalurDoc(kiriSnap.id, kiriSnap.data() as Record<string, unknown>) : null;
-    let kanan = kananSnap && kananSnap.exists() ? mapJalurDoc(kananSnap.id, kananSnap.data() as Record<string, unknown>) : null;
-    if (kiriId && !kiri) throw new Error('Jalur pada Jalan Kiri tidak ditemukan.');
-    if (kananId && !kanan) throw new Error('Jalur pada Jalan Kanan tidak ditemukan.');
-
-    const isBay = !kanan && Boolean(input.isBay);
-    if (isBay && !kiri && kanan) {
-      kiri = kanan;
-      kanan = null;
-    }
-
-    const nextOrder =
-      input.matchOrder !== undefined ? Number(input.matchOrder) : match.matchOrder;
-    if (!Number.isInteger(nextOrder) || nextOrder < 1 || nextOrder > 200) {
-      throw new Error('Nomor hilir harus antara 1 hingga 200.');
-    }
-
-    const roundMatches = matchesSnap.docs
-      .map((d) => mapMatchDoc(d.id, d.data() as Record<string, unknown>))
-      .filter((m) => m.roundNumber === match.roundNumber);
-
-    const batch = writeBatch(db);
-    if (nextOrder !== match.matchOrder) {
-      const conflict = roundMatches.find((m) => m.id !== match.id && m.matchOrder === nextOrder);
-      if (conflict) {
-        if (!conflict.jalurKiriId && !conflict.jalurKananId) {
-          batch.delete(doc(db, 'matches', conflict.id));
-        } else {
-          batch.update(doc(db, 'matches', conflict.id), {
-            matchOrder: match.matchOrder,
-            updatedAt: serverTimestamp(),
-          });
-        }
-      }
-    }
-
-    for (const m of roundMatches) {
-      if (m.id === match.id) continue;
-      const isWaiting =
-        !m.isBay &&
-        !m.jalurKananId &&
-        ((kiri && m.jalurKiriId === kiri.id) || (kanan && m.jalurKiriId === kanan.id));
-      if (isWaiting) {
-        batch.delete(doc(db, 'matches', m.id));
-      }
-    }
-
-    batch.update(doc(db, 'matches', match.id), {
-      matchOrder: nextOrder,
-      jalurKiriId: kiri ? kiri.id : '',
-      jalurKiriName: kiri ? kiri.namaJalur : '',
-      jalurKiriAsal: kiri ? formatJalurAsal(kiri) : '',
-      jalurKananId: kanan ? kanan.id : '',
-      jalurKananName: kanan ? kanan.namaJalur : isBay ? 'BAY' : '',
-      jalurKananAsal: kanan ? formatJalurAsal(kanan) : '',
-      isBay,
-      ...(isBay || !kiri || !kanan ? { isRacing: false } : {}),
-      winnerSide: isBay ? 'bay' : 'none',
-      winnerJalurId: isBay && kiri ? kiri.id : '',
-      winnerJalurName: isBay && kiri ? kiri.namaJalur : '',
-      updatedAt: serverTimestamp(),
-    });
-
-    await batch.commit();
+  if (isStaticDeployment()) {
+    await fsUpdateMatchLanes(matchId, input);
     notifyDataMutated();
-  } catch (err) {
-    if (
-      err instanceof Error &&
-      (err.message.includes('Hilir') ||
-        err.message.includes('Reset') ||
-        err.message.includes('tidak') ||
-        err.message.includes('Nomor'))
-    ) {
-      throw err;
-    }
-    handleFirestoreError(err, OperationType.WRITE, `matches/${matchId}`);
+    return;
   }
+  await sqlApiRequest('PUT', `/api/admin/matches/${encodeURIComponent(matchId)}/lanes`, input);
 }
 
 export async function assignMatchOpponent(
   matchId: string,
   input: { kananId?: string; isBay?: boolean }
 ): Promise<void> {
-  requireCurrentUid();
-  try {
-    const matchSnap = await getDoc(doc(db, 'matches', matchId));
-    if (!matchSnap.exists()) throw new Error('Hilir tidak ditemukan.');
-    const match = mapMatchDoc(matchSnap.id, matchSnap.data() as Record<string, unknown>);
-    if (match.winnerSide === 'kiri' || match.winnerSide === 'kanan') {
-      throw new Error('Reset hasil pemenang terlebih dahulu sebelum mengubah lawan.');
-    }
-
-    const isBay = Boolean(input.isBay);
-    const kananId = (input.kananId || '').trim();
-    const batch = writeBatch(db);
-
-    if (isBay) {
-      const singleId = match.jalurKiriId || match.jalurKananId;
-      let singleJalur: Jalur | null = null;
-      if (singleId) {
-        const sSnap = await getDoc(doc(db, 'jalur', singleId));
-        if (sSnap.exists()) singleJalur = mapJalurDoc(sSnap.id, sSnap.data() as Record<string, unknown>);
-      }
-      batch.update(doc(db, 'matches', match.id), {
-        jalurKiriId: singleJalur ? singleJalur.id : match.jalurKiriId,
-        jalurKiriName: singleJalur ? singleJalur.namaJalur : match.jalurKiriName,
-        jalurKiriAsal: singleJalur ? formatJalurAsal(singleJalur) : match.jalurKiriAsal,
-        jalurKananId: '',
-        jalurKananName: 'BAY',
-        jalurKananAsal: '',
-        isBay: true,
-        isRacing: false,
-        winnerSide: 'bay',
-        winnerJalurId: singleJalur ? singleJalur.id : '',
-        winnerJalurName: singleJalur ? singleJalur.namaJalur : '',
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
-      notifyDataMutated();
-      return;
-    }
-
-    if (!kananId) {
-      batch.update(doc(db, 'matches', match.id), {
-        jalurKananId: '',
-        jalurKananName: '',
-        jalurKananAsal: '',
-        isBay: false,
-        isRacing: false,
-        winnerSide: 'none',
-        winnerJalurId: '',
-        winnerJalurName: '',
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
-      notifyDataMutated();
-      return;
-    }
-
-    if (match.jalurKiriId && kananId === match.jalurKiriId) {
-      throw new Error('Jalan Kanan tidak boleh sama dengan Jalan Kiri.');
-    }
-    const [kananSnap, matchesSnap] = await Promise.all([
-      getDoc(doc(db, 'jalur', kananId)),
-      getDocs(query(collection(db, 'matches'), where('eventId', '==', match.eventId), limit(500))),
-    ]);
-    if (!kananSnap.exists()) throw new Error('Jalur pada Jalan Kanan tidak ditemukan.');
-    const kanan = mapJalurDoc(kananSnap.id, kananSnap.data() as Record<string, unknown>);
-
-    for (const d of matchesSnap.docs) {
-      const m = mapMatchDoc(d.id, d.data() as Record<string, unknown>);
-      if (
-        m.id !== match.id &&
-        m.roundNumber === match.roundNumber &&
-        !m.isBay &&
-        !m.jalurKananId &&
-        m.jalurKiriId === kanan.id
-      ) {
-        batch.delete(d.ref);
-      }
-    }
-
-    batch.update(doc(db, 'matches', match.id), {
-      jalurKananId: kanan.id,
-      jalurKananName: kanan.namaJalur,
-      jalurKananAsal: formatJalurAsal(kanan),
-      isBay: false,
-      winnerSide: 'none',
-      winnerJalurId: '',
-      winnerJalurName: '',
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
+  if (isStaticDeployment()) {
+    await fsAssignMatchOpponent(matchId, input);
     notifyDataMutated();
-  } catch (err) {
-    if (err instanceof Error && (err.message.includes('Hilir') || err.message.includes('Reset') || err.message.includes('tidak'))) {
-      throw err;
-    }
-    handleFirestoreError(err, OperationType.WRITE, `matches/${matchId}/opponent`);
+    return;
   }
+  await sqlApiRequest('PATCH', `/api/admin/matches/${encodeURIComponent(matchId)}/opponent`, input);
 }
 
 export async function updateMatchNote(matchId: string, keterangan: string): Promise<void> {
-  requireCurrentUid();
-  try {
-    await updateDoc(doc(db, 'matches', matchId), {
-      keterangan: cleanStr(keterangan, SCHEMA_LIMITS.MATCH_NOTE_MAX),
-      updatedAt: serverTimestamp(),
-    });
+  const cleanNote = cleanStr(keterangan, SCHEMA_LIMITS.MATCH_NOTE_MAX);
+  if (isStaticDeployment()) {
+    await fsUpdateMatchNote(matchId, cleanNote);
     notifyDataMutated();
-  } catch (e) {
-    handleFirestoreError(e, OperationType.UPDATE, `matches/${matchId}`);
+    return;
   }
+  await sqlApiRequest('PATCH', `/api/admin/matches/${encodeURIComponent(matchId)}/note`, {
+    keterangan: cleanNote,
+  });
+}
+
+export async function updateMatchType(matchId: string, matchType: MatchType): Promise<void> {
+  if (isStaticDeployment()) {
+    await fsUpdateMatchType(matchId, matchType);
+    notifyDataMutated();
+    return;
+  }
+  await sqlApiRequest('PATCH', `/api/admin/matches/${encodeURIComponent(matchId)}/match-type`, {
+    matchType,
+  });
 }
 
 export async function swapMatchSides(matchId: string): Promise<void> {
-  requireCurrentUid();
-  try {
-    const snap = await getDoc(doc(db, 'matches', matchId));
-    if (!snap.exists()) throw new Error('Hilir tidak ditemukan.');
-    const match = mapMatchDoc(snap.id, snap.data() as Record<string, unknown>);
-    if (match.isBay || (!match.jalurKiriId && !match.jalurKananId)) {
-      throw new Error('Hilir belum memiliki jalur untuk ditukar posisinya.');
-    }
-    const nextWinnerSide =
-      match.winnerSide === 'kiri' ? 'kanan' : match.winnerSide === 'kanan' ? 'kiri' : match.winnerSide;
-    await updateDoc(doc(db, 'matches', matchId), {
-      jalurKiriId: match.jalurKananId,
-      jalurKiriName: match.jalurKananName,
-      jalurKiriAsal: match.jalurKananAsal,
-      jalurKananId: match.jalurKiriId,
-      jalurKananName: match.jalurKiriName,
-      jalurKananAsal: match.jalurKiriAsal,
-      winnerSide: nextWinnerSide,
-      updatedAt: serverTimestamp(),
-    });
+  if (isStaticDeployment()) {
+    await fsSwapMatchSides(matchId);
     notifyDataMutated();
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('Hilir')) throw err;
-    handleFirestoreError(err, OperationType.UPDATE, `matches/${matchId}`);
+    return;
   }
+  await sqlApiRequest('POST', `/api/admin/matches/${encodeURIComponent(matchId)}/swap`);
 }
 
 export async function setMatchWinner(
   matchId: string,
   winnerSide: 'kiri' | 'kanan' | 'none'
 ): Promise<void> {
-  requireCurrentUid();
-  try {
-    const matchSnap = await getDoc(doc(db, 'matches', matchId));
-    if (!matchSnap.exists()) throw new Error('Hilir tidak ditemukan.');
-    const match = mapMatchDoc(matchSnap.id, matchSnap.data() as Record<string, unknown>);
-    if (match.isBay || !match.jalurKananId) {
-      throw new Error('Hilir merupakan BAY atau belum memiliki lawan cabut undi.');
-    }
-
-    const winnerJalurId =
-      winnerSide === 'kiri'
-        ? match.jalurKiriId
-        : winnerSide === 'kanan'
-        ? match.jalurKananId
-        : '';
-    const winnerJalurName =
-      winnerSide === 'kiri'
-        ? match.jalurKiriName
-        : winnerSide === 'kanan'
-        ? match.jalurKananName
-        : '';
-
-    const updatePayload: Record<string, unknown> = {
-      winnerSide,
-      winnerJalurId,
-      winnerJalurName,
-      updatedAt: serverTimestamp(),
-    };
-    if (winnerSide !== 'none') {
-      updatePayload.isRacing = false;
-    }
-
-    await updateDoc(doc(db, 'matches', matchId), updatePayload);
-    await recalculateAllJalurPoints();
-    await appendAuditLog(
-      winnerSide === 'none' ? 'Reset Hasil Hilir' : 'Tetapkan Pemenang Hilir',
-      matchId,
-      `${match.jalurKiriName} vs ${match.jalurKananName}`,
-      winnerSide === 'none'
-        ? `Hasil Hilir ke-${match.matchOrder} direset.`
-        : `Pemenang Hilir ke-${match.matchOrder}: ${winnerJalurName}.`
-    );
+  if (isStaticDeployment()) {
+    await fsSetMatchWinner(matchId, winnerSide);
     notifyDataMutated();
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('Hilir')) throw err;
-    handleFirestoreError(err, OperationType.UPDATE, `matches/${matchId}`);
+    return;
   }
+  await sqlApiRequest('POST', `/api/admin/matches/${encodeURIComponent(matchId)}/winner`, {
+    winnerSide,
+  });
 }
 
 export async function setMatchRacing(
   matchId: string,
   isRacing: boolean
 ): Promise<{ ok: boolean; isRacing: boolean; version: number }> {
-  requireCurrentUid();
-  try {
-    const snap = await getDoc(doc(db, 'matches', matchId));
-    if (!snap.exists()) throw new Error('Hilir tidak ditemukan.');
-    const match = mapMatchDoc(snap.id, snap.data() as Record<string, unknown>);
-    if (isRacing) {
-      if (match.isBay || !match.jalurKiriId || !match.jalurKananId) {
-        throw new Error(
-          'Hilir harus memiliki pasangan Jalan Kiri dan Jalan Kanan sebelum ditandai sedang berpacu.'
-        );
-      }
-      if (match.winnerSide !== 'none') {
-        throw new Error(
-          'Hilir sudah memiliki pemenang. Reset hasil terlebih dahulu jika ingin menandai sedang berpacu.'
-        );
-      }
-    }
-    await updateDoc(doc(db, 'matches', matchId), {
-      isRacing,
-      updatedAt: serverTimestamp(),
-    });
+  if (isStaticDeployment()) {
+    await fsSetMatchRacing(matchId, isRacing);
     notifyDataMutated();
     return { ok: true, isRacing, version: localVersion };
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('Hilir')) throw err;
-    handleFirestoreError(err, OperationType.UPDATE, `matches/${matchId}`);
   }
+  return sqlApiRequest<{ ok: boolean; isRacing: boolean; version: number }>(
+    'PATCH',
+    `/api/admin/matches/${encodeURIComponent(matchId)}/racing`,
+    { isRacing }
+  );
 }
 
 export async function deletePacuMatch(matchId: string): Promise<void> {
-  requireCurrentUid();
-  try {
-    await deleteDoc(doc(db, 'matches', matchId));
-    await recalculateAllJalurPoints();
+  if (isStaticDeployment()) {
+    await fsDeletePacuMatch(matchId);
     notifyDataMutated();
-  } catch (e) {
-    handleFirestoreError(e, OperationType.DELETE, `matches/${matchId}`);
+    return;
   }
+  await sqlApiRequest('DELETE', `/api/admin/matches/${encodeURIComponent(matchId)}`);
 }
 
 export async function crownEventChampion(
@@ -2302,27 +1734,18 @@ export async function crownEventChampion(
   championId: string,
   championName: string
 ): Promise<void> {
-  requireCurrentUid();
-  try {
-    await updateDoc(doc(db, 'events', eventId), {
-      championJalurId: championId,
-      championJalurName: cleanStr(championName, SCHEMA_LIMITS.JALUR_NAME_MAX),
-      status: 'Selesai',
-      updatedAt: serverTimestamp(),
-    });
-    await appendAuditLog(
-      'Tetapkan Juara Iven',
-      eventId,
-      championName,
-      `${championName} ditetapkan sebagai Juara Iven.`
-    );
+  if (isStaticDeployment()) {
+    await fsCrownEventChampion(eventId, championId, championName);
     notifyDataMutated();
-  } catch (e) {
-    handleFirestoreError(e, OperationType.UPDATE, `events/${eventId}`);
+    return;
   }
+  await sqlApiRequest('POST', `/api/admin/events/${encodeURIComponent(eventId)}/champion`, {
+    championId,
+    championName,
+  });
 }
 
-// --- Announcements ---
+// --- Announcements, Suggestions & Articles Admin ---
 
 export async function adminCreateAnnouncement(input: {
   title: string;
@@ -2330,60 +1753,160 @@ export async function adminCreateAnnouncement(input: {
   category: AnnouncementCategory;
   published: boolean;
 }): Promise<string> {
-  const user = auth.currentUser;
-  if (!user) throw new Error('Sesi login diperlukan.');
   const err = validateAnnouncementInput(input);
   if (err) throw new Error(err);
-
-  const id = newDocId('ann');
-  try {
-    await setDoc(doc(db, 'announcements', id), {
-      title: cleanStr(input.title, SCHEMA_LIMITS.ANNOUNCEMENT_TITLE_MAX),
-      content: cleanStr(input.content, SCHEMA_LIMITS.ANNOUNCEMENT_CONTENT_MAX),
-      category: input.category,
-      authorId: user.uid,
-      authorName:
-        cleanStr(user.displayName || user.email || 'Administrator', SCHEMA_LIMITS.DISPLAY_NAME_MAX) ||
-        'Administrator',
-      published: Boolean(input.published),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await appendAuditLog(
-      'Buat Pengumuman',
-      id,
-      input.title,
-      `Pengumuman "${input.title}" dibuat.`
-    );
+  if (isStaticDeployment()) {
+    const id = await fsCreateAnnouncement(input);
     notifyDataMutated();
     return id;
-  } catch (e) {
-    handleFirestoreError(e, OperationType.CREATE, `announcements/${id}`);
   }
+  const data = await sqlApiRequest<{ id: string }>('POST', '/api/admin/announcements', input);
+  return data.id;
 }
 
 export async function adminToggleAnnouncementPublish(
   id: string,
   published: boolean
 ): Promise<void> {
-  requireCurrentUid();
-  try {
-    await updateDoc(doc(db, 'announcements', id), {
-      published: Boolean(published),
-      updatedAt: serverTimestamp(),
-    });
+  if (isStaticDeployment()) {
+    await fsToggleAnnouncementPublish(id, published);
     notifyDataMutated();
-  } catch (e) {
-    handleFirestoreError(e, OperationType.UPDATE, `announcements/${id}`);
+    return;
   }
+  await sqlApiRequest('PATCH', `/api/admin/announcements/${encodeURIComponent(id)}`, {
+    published: Boolean(published),
+  });
 }
 
 export async function adminDeleteAnnouncement(id: string): Promise<void> {
-  requireCurrentUid();
-  try {
-    await deleteDoc(doc(db, 'announcements', id));
+  if (isStaticDeployment()) {
+    await fsDeleteAnnouncement(id);
     notifyDataMutated();
-  } catch (e) {
-    handleFirestoreError(e, OperationType.DELETE, `announcements/${id}`);
+    return;
   }
+  await sqlApiRequest('DELETE', `/api/admin/announcements/${encodeURIComponent(id)}`);
+}
+
+export async function adminFetchSuggestions(): Promise<{ items: Suggestion[] }> {
+  if (isStaticDeployment()) {
+    const items = await fsFetchAdminSuggestions();
+    return { items };
+  }
+  return sqlApiRequest<{ items: Suggestion[] }>('GET', '/api/admin/suggestions');
+}
+
+export async function adminUpdateSuggestionStatus(
+  id: string,
+  status: SuggestionStatus
+): Promise<void> {
+  if (isStaticDeployment()) {
+    await fsUpdateSuggestionStatus(id, status);
+    notifyDataMutated();
+    return;
+  }
+  await sqlApiRequest('PATCH', `/api/admin/suggestions/${encodeURIComponent(id)}`, { status });
+}
+
+export async function adminDeleteSuggestion(id: string): Promise<void> {
+  if (isStaticDeployment()) {
+    await fsDeleteSuggestion(id);
+    notifyDataMutated();
+    return;
+  }
+  await sqlApiRequest('DELETE', `/api/admin/suggestions/${encodeURIComponent(id)}`);
+}
+
+export async function adminCreateArticle(input: {
+  title: string;
+  category: ArticleCategory;
+  summary: string;
+  content: string;
+  imageUrl?: string;
+  published: boolean;
+}): Promise<string> {
+  const err = validateArticleInput(input);
+  if (err) throw new Error(err);
+  if (isStaticDeployment()) {
+    const id = await fsCreateArticle(input);
+    notifyDataMutated();
+    return id;
+  }
+  const data = await sqlApiRequest<{ id: string }>('POST', '/api/admin/articles', input);
+  return data.id;
+}
+
+export async function adminUpdateArticle(
+  id: string,
+  input: Partial<{
+    title: string;
+    category: ArticleCategory;
+    summary: string;
+    content: string;
+    imageUrl: string;
+    published: boolean;
+  }>
+): Promise<void> {
+  if (isStaticDeployment()) {
+    await fsUpdateArticle(id, input);
+    notifyDataMutated();
+    return;
+  }
+  await sqlApiRequest('PATCH', `/api/admin/articles/${encodeURIComponent(id)}`, input);
+}
+
+export async function adminDeleteArticle(id: string): Promise<void> {
+  if (isStaticDeployment()) {
+    await fsDeleteArticle(id);
+    notifyDataMutated();
+    return;
+  }
+  await sqlApiRequest('DELETE', `/api/admin/articles/${encodeURIComponent(id)}`);
+}
+
+export async function adminGenerateMatchSummaryDraft(event: PacuEvent, eventMatches: PacuMatch[]): Promise<{
+  title: string;
+  category: ArticleCategory;
+  summary: string;
+  content: string;
+  imageUrl: string;
+}> {
+  if (!isStaticDeployment()) {
+    try {
+      const data = await sqlApiRequest<{
+        draft: {
+          title: string;
+          category: ArticleCategory;
+          summary: string;
+          content: string;
+          imageUrl: string;
+        };
+      }>('POST', '/api/admin/articles/generate-summary', { eventId: event.id });
+      if (data?.draft) return data.draft;
+    } catch {
+      // fallback to local deterministic builder
+    }
+  }
+  const decided = eventMatches.filter((m) => m.winnerSide === 'kiri' || m.winnerSide === 'kanan');
+  const kiriWins = decided.filter((m) => m.winnerSide === 'kiri').length;
+  const kananWins = decided.filter((m) => m.winnerSide === 'kanan').length;
+  const highlights = decided
+    .slice(0, 6)
+    .map(
+      (m) =>
+        `• Hilir ${m.matchOrder} (Putaran ${m.roundNumber}): ${m.jalurKiriName} vs ${m.jalurKananName} — Pemenang: ${m.winnerJalurName}`
+    )
+    .join('\n');
+
+  const summary = `Rekap resmi ${event.namaIven} di ${event.lokasi}: ${event.participantIds.length} jalur bertanding, ${decided.length} hilir selesai dengan statistik Jalan Kiri ${kiriWins} menang vs Jalan Kanan ${kananWins} menang.`;
+  return {
+    title: `Laporan Hasil ${event.namaIven}: ${
+      event.championJalurName ? `${event.championJalurName} Juara` : `${decided.length} Hilir Tuntas`
+    }`.slice(0, SCHEMA_LIMITS.ARTICLE_TITLE_MAX),
+    category: 'Berita',
+    summary: summary.slice(0, SCHEMA_LIMITS.ARTICLE_SUMMARY_MAX),
+    content: `${summary}\n\n${
+      event.championJalurName ? `Podium Utama diraih oleh jalur ${event.championJalurName}.\n\n` : ''
+    }Ringkasan Hilir Terakhir:\n${highlights || 'Belum ada hilir yang diputuskan.'}`,
+    imageUrl: event.fotoUrl || '/src/assets/images/event_pacu_banner_1796617677098.jpg',
+  };
 }

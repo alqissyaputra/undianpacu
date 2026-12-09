@@ -1,23 +1,121 @@
 import React, { useEffect, useState } from 'react';
-import { Award, CheckCircle2, Eye, GitBranch, Lock, RotateCcw, Save } from 'lucide-react';
-import { resetAdminLandingConfig, updateAdminLandingConfig } from '../lib/apiService';
+import {
+  Award,
+  Check,
+  CheckCircle2,
+  Eye,
+  FileText,
+  GitBranch,
+  Globe,
+  Lock,
+  Megaphone,
+  Palette,
+  Plus,
+  RotateCcw,
+  Save,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import { THEME_PRESET_OPTIONS, useTheme } from '../context/ThemeContext';
+import {
+  resetAdminLandingConfig,
+  updateAdminLandingConfig,
+  updateAdminPortalSettings,
+  updateAdminSponsorConfig,
+  updateAdminThemeConfig,
+} from '../lib/apiService';
 import { formatDateTime } from '../lib/format';
+import { computeThemeCssVars, resolveThemeColors, sanitizeHexColor } from '../lib/themeUtils';
 import { SCHEMA_LIMITS, validateLandingInput } from '../lib/validation';
-import { DEFAULT_HERO_IMAGE_PATH, DEFAULT_LANDING_CONFIG, LandingConfig } from '../types/models';
+import DEFAULT_HERO_IMAGE_PATH from '../assets/images/pacu_hero_crimson_gold_1796619009897.jpg';
+import {
+  CustomThemeColors,
+  DEFAULT_CUSTOM_THEME_COLORS,
+  DEFAULT_LANDING_CONFIG,
+  DEFAULT_PORTAL_SETTINGS,
+  DEFAULT_TUKANG_CATEGORIES,
+  LandingConfig,
+  PortalSettingsConfig,
+  SponsorConfig,
+  SponsorItem,
+  ThemeConfig,
+  ThemePresetId,
+} from '../types/models';
 import { ImagePickerField } from './ImagePickerField';
 import { SafeMediaImage } from './SafeMediaImage';
 
 interface LandingAppearancePanelProps {
   config: LandingConfig;
+  sponsorConfig: SponsorConfig;
+  themeConfig: ThemeConfig;
+  portalSettings: PortalSettingsConfig;
   loading: boolean;
   onSaved: (next: LandingConfig) => void;
+  onSavedSponsor: (next: SponsorConfig) => void;
+  onSavedTheme: (next: ThemeConfig) => void;
+  onSavedPortalSettings: (next: PortalSettingsConfig) => void;
 }
 
 export function LandingAppearancePanel({
   config,
+  sponsorConfig,
+  themeConfig,
+  portalSettings,
   loading,
   onSaved,
+  onSavedSponsor,
+  onSavedTheme,
+  onSavedPortalSettings,
 }: LandingAppearancePanelProps) {
+  const { applyThemeSelection } = useTheme();
+
+  // --- Unified Portal Settings Draft (#9, #20 + Tukang Title/Categories + All Titles/Copy) ---
+  const toPortalDraft = (
+    src: PortalSettingsConfig
+  ): Omit<PortalSettingsConfig, 'updatedAt'> => {
+    const { updatedAt: _omit, ...rest } = { ...DEFAULT_PORTAL_SETTINGS, ...src };
+    return {
+      ...rest,
+      tukangCategories:
+        Array.isArray(src.tukangCategories) && src.tukangCategories.length > 0
+          ? [...src.tukangCategories]
+          : [...DEFAULT_TUKANG_CATEGORIES],
+    };
+  };
+
+  const [portalDraft, setPortalDraft] = useState<Omit<PortalSettingsConfig, 'updatedAt'>>(() =>
+    toPortalDraft(portalSettings)
+  );
+  const [newTukangCategory, setNewTukangCategory] = useState('');
+  const [copySubTab, setCopySubTab] = useState<'nav' | 'beranda' | 'pages' | 'event' | 'jalur'>('nav');
+  const [portalBusy, setPortalBusy] = useState(false);
+  const [portalNotice, setPortalNotice] = useState<string | null>(null);
+  const [tukangNotice, setTukangNotice] = useState<string | null>(null);
+  const [copyNotice, setCopyNotice] = useState<string | null>(null);
+
+  // --- Theme Color Preset & Manual Custom (#11) ---
+  const [activePreset, setActivePreset] = useState<ThemePresetId>(themeConfig.presetId);
+  const [customDraft, setCustomDraft] = useState<CustomThemeColors>(() => ({
+    ...DEFAULT_CUSTOM_THEME_COLORS,
+    ...(themeConfig.customColors || {}),
+  }));
+  const [themeBusy, setThemeBusy] = useState(false);
+  const [themeNotice, setThemeNotice] = useState<string | null>(null);
+
+  // --- Top Sponsor Slot (#7) ---
+  const [sponsorEnabled, setSponsorEnabled] = useState(sponsorConfig.enabled);
+  const [sponsorBannerTitle, setSponsorBannerTitle] = useState(sponsorConfig.bannerTitle);
+  const [sponsorBannerSubtitle, setSponsorBannerSubtitle] = useState(sponsorConfig.bannerSubtitle);
+  const [sponsorsList, setSponsorsList] = useState<SponsorItem[]>(sponsorConfig.sponsors);
+  const [newSpName, setNewSpName] = useState('');
+  const [newSpTier, setNewSpTier] = useState<'utama' | 'pendukung'>('pendukung');
+  const [newSpTagline, setNewSpTagline] = useState('');
+  const [newSpImg, setNewSpImg] = useState('');
+  const [newSpLink, setNewSpLink] = useState('');
+  const [sponsorBusy, setSponsorBusy] = useState(false);
+  const [sponsorNotice, setSponsorNotice] = useState<string | null>(null);
+
+  // --- Landing Hero & Copy ---
   const [brandTitle, setBrandTitle] = useState(config.brandTitle);
   const [heroKicker, setHeroKicker] = useState(config.heroKicker);
   const [heroTitle, setHeroTitle] = useState(config.heroTitle);
@@ -69,6 +167,194 @@ export function LandingAppearancePanel({
     applyConfigToDraft(config);
   }, [config]);
 
+  useEffect(() => {
+    setPortalDraft(toPortalDraft(portalSettings));
+  }, [portalSettings]);
+
+  useEffect(() => {
+    setActivePreset(themeConfig.presetId);
+    setCustomDraft({
+      ...DEFAULT_CUSTOM_THEME_COLORS,
+      ...(themeConfig.customColors || {}),
+    });
+  }, [themeConfig]);
+
+  useEffect(() => {
+    setSponsorEnabled(sponsorConfig.enabled);
+    setSponsorBannerTitle(sponsorConfig.bannerTitle);
+    setSponsorBannerSubtitle(sponsorConfig.bannerSubtitle);
+    setSponsorsList(sponsorConfig.sponsors);
+  }, [sponsorConfig]);
+
+  const persistPortalDraft = async (
+    draftOverride?: Omit<PortalSettingsConfig, 'updatedAt'>,
+    target: 'portal' | 'tukang' | 'copy' = 'portal'
+  ) => {
+    const payload = draftOverride || portalDraft;
+    setPortalBusy(true);
+    setPortalNotice(null);
+    setTukangNotice(null);
+    setCopyNotice(null);
+    setError(null);
+    try {
+      const res = await updateAdminPortalSettings(payload);
+      onSavedPortalSettings(res.portalSettings);
+      if (target === 'tukang') {
+        setTukangNotice(
+          `Judul "${res.portalSettings.tukangSectionTitle}" dan ${res.portalSettings.tukangCategories.length} kategori berhasil disimpan.`
+        );
+      } else if (target === 'copy') {
+        setCopyNotice('Semua judul dan tulisan portal berhasil disimpan dan langsung aktif.');
+      } else {
+        setPortalNotice(
+          payload.publicEventsEnabled
+            ? 'Pengaturan portal disimpan: Iven dan data portal tampil untuk semua pengunjung tanpa login.'
+            : 'Pengaturan portal disimpan: Pengunjung wajib login dan di-ACC untuk membuka iven.'
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan portal.');
+    } finally {
+      setPortalBusy(false);
+    }
+  };
+
+  const handleSavePortalSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await persistPortalDraft(undefined, 'portal');
+  };
+
+  const handleAddTukangCategory = () => {
+    const clean = newTukangCategory.trim().slice(0, 60);
+    if (!clean) return;
+    if (portalDraft.tukangCategories.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      setNewTukangCategory('');
+      return;
+    }
+    setPortalDraft((prev) => ({
+      ...prev,
+      tukangCategories: [...prev.tukangCategories, clean],
+    }));
+    setNewTukangCategory('');
+  };
+
+  const handleResetAllTitlesAndCategories = async () => {
+    const resetDraft: Omit<PortalSettingsConfig, 'updatedAt'> = {
+      ...toPortalDraft(DEFAULT_PORTAL_SETTINGS),
+      publicEventsEnabled: portalDraft.publicEventsEnabled,
+      nextEventTitleOverride: portalDraft.nextEventTitleOverride,
+      nextEventDateOverride: portalDraft.nextEventDateOverride,
+    };
+    setPortalDraft(resetDraft);
+    await persistPortalDraft(resetDraft, 'copy');
+  };
+
+  const handleSelectThemePreset = async (presetId: ThemePresetId) => {
+    setActivePreset(presetId);
+    applyThemeSelection(presetId, customDraft);
+    setThemeBusy(true);
+    setThemeNotice(null);
+    setError(null);
+    try {
+      const res = await updateAdminThemeConfig(presetId, customDraft);
+      onSavedTheme(res.themeConfig);
+      const label = THEME_PRESET_OPTIONS.find((o) => o.id === presetId)?.name || presetId;
+      setThemeNotice(`Tema warna portal berhasil diubah ke "${label}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal menyimpan tema warna.');
+    } finally {
+      setThemeBusy(false);
+    }
+  };
+
+  const handleCopyActivePresetToManual = () => {
+    const baseColors = resolveThemeColors(
+      activePreset === 'custom' ? 'navy-gold' : activePreset,
+      customDraft
+    );
+    setCustomDraft(baseColors);
+    setThemeNotice(
+      'Warna dari preset aktif disalin ke editor manual. Silakan sesuaikan lalu klik Terapkan Tema Manual.'
+    );
+  };
+
+  const handleSaveCustomTheme = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned: CustomThemeColors = {
+      primary: sanitizeHexColor(customDraft.primary, DEFAULT_CUSTOM_THEME_COLORS.primary),
+      accent: sanitizeHexColor(customDraft.accent, DEFAULT_CUSTOM_THEME_COLORS.accent),
+      pageBg: sanitizeHexColor(
+        customDraft.pageBg,
+        DEFAULT_CUSTOM_THEME_COLORS.pageBg || '#F8FAFC'
+      ),
+      darkPageBg: sanitizeHexColor(
+        customDraft.darkPageBg,
+        DEFAULT_CUSTOM_THEME_COLORS.darkPageBg || '#070D19'
+      ),
+    };
+    setCustomDraft(cleaned);
+    setActivePreset('custom');
+    applyThemeSelection('custom', cleaned);
+    setThemeBusy(true);
+    setThemeNotice(null);
+    setError(null);
+    try {
+      const res = await updateAdminThemeConfig('custom', cleaned);
+      onSavedTheme(res.themeConfig);
+      setThemeNotice(
+        `Tema warna manual (${cleaned.primary} / ${cleaned.accent}) berhasil disimpan dan langsung aktif di seluruh portal.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal menyimpan tema warna manual.');
+    } finally {
+      setThemeBusy(false);
+    }
+  };
+
+  const handleAddSponsor = () => {
+    if (!newSpName.trim()) return;
+    setSponsorsList((prev) => [
+      ...prev,
+      {
+        id: `sp_${Date.now()}`,
+        name: newSpName.trim(),
+        tier: newSpTier,
+        tagline: newSpTagline.trim(),
+        imageUrl: newSpImg.trim(),
+        linkUrl: newSpLink.trim(),
+      },
+    ]);
+    setNewSpName('');
+    setNewSpTagline('');
+    setNewSpImg('');
+    setNewSpLink('');
+  };
+
+  const handleSaveSponsors = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSponsorBusy(true);
+    setSponsorNotice(null);
+    setError(null);
+    try {
+      const res = await updateAdminSponsorConfig({
+        enabled: sponsorEnabled,
+        bannerTitle: sponsorBannerTitle.trim(),
+        bannerSubtitle: sponsorBannerSubtitle.trim(),
+        sponsors: sponsorsList,
+      });
+      onSavedSponsor(res.sponsorConfig);
+      setSponsorNotice(
+        sponsorEnabled
+          ? 'Slot sponsor atas web berhasil diperbarui dan ditampilkan.'
+          : 'Slot sponsor atas web dinonaktifkan.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan sponsor.');
+    } finally {
+      setSponsorBusy(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -110,9 +396,9 @@ export function LandingAppearancePanel({
       });
       onSaved(res.landingConfig);
       setConfirmReset(false);
-      setNotice('Tampilan dan foto halaman sebelum login berhasil disimpan. Pengunjung akan langsung melihat perubahan ini.');
+      setNotice('Tampilan Beranda dan halaman masuk berhasil disimpan.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal menyimpan tampilan sebelum login.');
+      setError(err instanceof Error ? err.message : 'Gagal menyimpan tampilan.');
     } finally {
       setBusy(false);
     }
@@ -127,7 +413,7 @@ export function LandingAppearancePanel({
       onSaved(res.landingConfig);
       applyConfigToDraft(res.landingConfig);
       setConfirmReset(false);
-      setNotice('Tampilan dan foto halaman sebelum login telah dikembalikan ke pengaturan bawaan.');
+      setNotice('Tampilan beranda dikembalikan ke pengaturan bawaan.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal mengembalikan tampilan bawaan.');
     } finally {
@@ -137,58 +423,1014 @@ export function LandingAppearancePanel({
 
   if (loading) {
     return (
-      <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-6 space-y-4">
-        <div className="h-6 w-56 bg-stone-200/70 dark:bg-[#1D1515] rounded animate-pulse" />
-        <div className="h-44 bg-stone-200/70 dark:bg-[#1D1515] rounded animate-pulse" />
+      <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+        <div className="h-6 w-56 bg-slate-200/70 dark:bg-slate-800 rounded animate-pulse" />
+        <div className="h-44 bg-slate-200/70 dark:bg-slate-800 rounded animate-pulse" />
       </div>
     );
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold text-stone-900 dark:text-stone-100">
-            Atur Tampilan Sebelum Login
+          <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
+            Tema Warna, Slot Sponsor, Akses Publik &amp; Beranda
           </h1>
-          <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">
-            Sesuaikan foto utama, judul sambutan, pengumuman singkat, dan kartu informasi yang tampil sebelum pengguna masuk.
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+            Atur skema warna portal, slot sponsor bagian atas, akses iven tanpa login, serta teks dan foto Beranda utama.
           </p>
         </div>
         {config.updatedAt ? (
-          <span className="text-xs font-mono text-stone-600 dark:text-stone-400 tabular-nums whitespace-nowrap">
-            Terakhir diubah: {formatDateTime(config.updatedAt)}
+          <span className="text-xs font-mono text-slate-500 tabular-nums whitespace-nowrap">
+            Diperbarui: {formatDateTime(config.updatedAt)}
           </span>
         ) : null}
       </div>
 
-      {/* Live Preview */}
-      <section className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden">
-        <div className="px-6 py-3.5 border-b border-stone-200 dark:border-[#2A1D1D] flex items-center justify-between gap-3">
+      {error && (
+        <div className="p-3.5 text-sm text-red-800 bg-red-50 border border-red-200 dark:text-red-200 dark:bg-red-950/60 rounded-xl">
+          {error}
+        </div>
+      )}
+
+      {/* #11: TEMA WARNA PORTAL (BERBAGAI WARNA OLEH ADMIN) */}
+      <section className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Eye className="w-4 h-4 text-red-700 dark:text-amber-400 shrink-0" />
-            <h2 className="font-display text-sm font-bold text-stone-900 dark:text-stone-100">
-              Pratinjau Langsung Halaman Masuk
+            <Palette className="w-5 h-5 text-theme-accent" />
+            <div>
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                Tema Warna Portal (Berlaku untuk Semua Pengunjung)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Pilih palet warna utama portal. Perubahan langsung diterapkan di seluruh halaman.
+              </p>
+            </div>
+          </div>
+          {themeBusy && <span className="text-xs text-theme-accent font-semibold">Menyimpan...</span>}
+        </div>
+
+        <div className="p-6 space-y-6">
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Pilihan Preset Warna ({THEME_PRESET_OPTIONS.length} Tema Siap Pakai)
+              </p>
+              {activePreset === 'custom' && (
+                <span className="text-[11px] font-bold px-2.5 py-0.5 rounded bg-theme-soft text-theme-primary border">
+                  Saat Ini Menggunakan Tema Manual
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+              {THEME_PRESET_OPTIONS.map((opt) => {
+                const selected = activePreset === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={themeBusy}
+                    onClick={() => void handleSelectThemePreset(opt.id)}
+                    className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
+                      selected
+                        ? 'border-amber-500 ring-2 ring-amber-400/50 bg-theme-soft'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 hover:border-amber-400/60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-2.5">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="w-5 h-5 rounded-md border border-white/40 shadow-xs"
+                          style={{ backgroundColor: opt.primarySwatch }}
+                        />
+                        <span
+                          className="w-5 h-5 rounded-md border border-white/40 shadow-xs"
+                          style={{ backgroundColor: opt.accentSwatch }}
+                        />
+                      </div>
+                      {selected && <Check className="w-4 h-4 text-theme-primary" />}
+                    </div>
+                    <p className="font-display text-xs font-bold text-slate-900 dark:text-white leading-snug">
+                      {opt.name}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400 leading-snug line-clamp-2">
+                      {opt.description}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Manual Custom Color Theme Builder */}
+          <form
+            onSubmit={(e) => void handleSaveCustomTheme(e)}
+            className={`p-5 rounded-xl border space-y-4 ${
+              activePreset === 'custom'
+                ? 'border-amber-500 ring-2 ring-amber-400/40 bg-theme-soft'
+                : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40'
+            }`}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                  Atur Tema Warna Manual (Kustom)
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Pilih kombinasi warna utama, aksen, dan latar halaman sesuka hati menggunakan pemilih warna atau kode HEX.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCopyActivePresetToManual}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Salin dari Preset</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Warna Utama (Primary)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    aria-label="Pilih Warna Utama"
+                    value={sanitizeHexColor(customDraft.primary, '#1E3A8A')}
+                    onChange={(e) =>
+                      setCustomDraft((prev) => ({ ...prev, primary: e.target.value.toUpperCase() }))
+                    }
+                    className="w-10 h-9 p-0.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 cursor-pointer shrink-0"
+                  />
+                  <input
+                    type="text"
+                    value={customDraft.primary}
+                    maxLength={7}
+                    onChange={(e) =>
+                      setCustomDraft((prev) => ({ ...prev, primary: e.target.value.toUpperCase() }))
+                    }
+                    placeholder="#1E3A8A"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Warna Aksen / Sorotan
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    aria-label="Pilih Warna Aksen"
+                    value={sanitizeHexColor(customDraft.accent, '#F59E0B')}
+                    onChange={(e) =>
+                      setCustomDraft((prev) => ({ ...prev, accent: e.target.value.toUpperCase() }))
+                    }
+                    className="w-10 h-9 p-0.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 cursor-pointer shrink-0"
+                  />
+                  <input
+                    type="text"
+                    value={customDraft.accent}
+                    maxLength={7}
+                    onChange={(e) =>
+                      setCustomDraft((prev) => ({ ...prev, accent: e.target.value.toUpperCase() }))
+                    }
+                    placeholder="#F59E0B"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Latar Halaman Terang
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    aria-label="Pilih Latar Terang"
+                    value={sanitizeHexColor(customDraft.pageBg, '#F8FAFC')}
+                    onChange={(e) =>
+                      setCustomDraft((prev) => ({ ...prev, pageBg: e.target.value.toUpperCase() }))
+                    }
+                    className="w-10 h-9 p-0.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 cursor-pointer shrink-0"
+                  />
+                  <input
+                    type="text"
+                    value={customDraft.pageBg || '#F8FAFC'}
+                    maxLength={7}
+                    onChange={(e) =>
+                      setCustomDraft((prev) => ({ ...prev, pageBg: e.target.value.toUpperCase() }))
+                    }
+                    placeholder="#F8FAFC"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Latar Halaman Gelap
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    aria-label="Pilih Latar Gelap"
+                    value={sanitizeHexColor(customDraft.darkPageBg, '#070D19')}
+                    onChange={(e) =>
+                      setCustomDraft((prev) => ({
+                        ...prev,
+                        darkPageBg: e.target.value.toUpperCase(),
+                      }))
+                    }
+                    className="w-10 h-9 p-0.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 cursor-pointer shrink-0"
+                  />
+                  <input
+                    type="text"
+                    value={customDraft.darkPageBg || '#070D19'}
+                    maxLength={7}
+                    onChange={(e) =>
+                      setCustomDraft((prev) => ({
+                        ...prev,
+                        darkPageBg: e.target.value.toUpperCase(),
+                      }))
+                    }
+                    placeholder="#070D19"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+              <div className="flex items-center gap-3">
+                <span className="text-xs text-slate-500 dark:text-slate-400">Pratinjau:</span>
+                <span
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold shadow-xs"
+                  style={{
+                    backgroundColor: sanitizeHexColor(customDraft.primary, '#1E3A8A'),
+                    color: computeThemeCssVars('custom', customDraft)['--theme-on-primary'],
+                  }}
+                >
+                  <span>Tombol Utama</span>
+                  <span
+                    className="w-2.5 h-2.5 rounded-full"
+                    style={{
+                      backgroundColor: sanitizeHexColor(customDraft.accent, '#F59E0B'),
+                    }}
+                  />
+                </span>
+              </div>
+
+              <button
+                type="submit"
+                disabled={themeBusy}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-bold bg-theme-primary disabled:opacity-50 rounded-lg cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{themeBusy ? 'Menyimpan...' : 'Terapkan & Simpan Tema Manual'}</span>
+              </button>
+            </div>
+          </form>
+
+          {themeNotice && (
+            <p className="text-xs text-emerald-700 dark:text-emerald-300 font-medium flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{themeNotice}</span>
+            </p>
+          )}
+        </div>
+      </section>
+
+      {/* #9 & #20: AKSES PUBLIK TANPA LOGIN + CTA & COUNTDOWN BERANDA */}
+      <section className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2">
+          <Globe className="w-5 h-5 text-theme-accent" />
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+              Akses Iven Tanpa Login, Tombol CTA &amp; Hitung Mundur Beranda
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Aktifkan agar menu Iven, Profil Jalur, H2H, dan Beranda dapat dilihat langsung tanpa login.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={(e) => void handleSavePortalSettings(e)} className="p-6 space-y-5">
+          <label className="flex items-start gap-3 p-4 rounded-xl border border-amber-400/50 bg-amber-50/50 dark:bg-amber-950/20 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={portalDraft.publicEventsEnabled}
+              onChange={(e) =>
+                setPortalDraft((prev) => ({ ...prev, publicEventsEnabled: e.target.checked }))
+              }
+              className="mt-0.5 w-4 h-4 rounded accent-amber-500"
+            />
+            <div>
+              <p className="text-sm font-bold text-slate-900 dark:text-white">
+                Aktif untuk Semua — Tampilkan Menu Iven &amp; Portal Tanpa Login
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                Jika dicentang, pengunjung dapat langsung membuka Iven, Undian, Profil Jalur, dan Statistik tanpa login. Jika dimatikan, pengunjung wajib masuk &amp; di-ACC Admin.
+              </p>
+            </div>
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Tombol CTA 1 (Hero)
+              </label>
+              <input
+                type="text"
+                maxLength={40}
+                value={portalDraft.heroCtaPrimaryText}
+                onChange={(e) =>
+                  setPortalDraft((prev) => ({ ...prev, heroCtaPrimaryText: e.target.value }))
+                }
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Tombol CTA 2 (Hero)
+              </label>
+              <input
+                type="text"
+                maxLength={40}
+                value={portalDraft.heroCtaSecondaryText}
+                onChange={(e) =>
+                  setPortalDraft((prev) => ({ ...prev, heroCtaSecondaryText: e.target.value }))
+                }
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Tombol CTA 3 (Live)
+              </label>
+              <input
+                type="text"
+                maxLength={40}
+                value={portalDraft.heroCtaLiveText}
+                onChange={(e) =>
+                  setPortalDraft((prev) => ({ ...prev, heroCtaLiveText: e.target.value }))
+                }
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Judul Event Berikutnya (Opsional, Kosongkan = Otomatis dari Iven)
+              </label>
+              <input
+                type="text"
+                maxLength={120}
+                value={portalDraft.nextEventTitleOverride || ''}
+                onChange={(e) =>
+                  setPortalDraft((prev) => ({ ...prev, nextEventTitleOverride: e.target.value }))
+                }
+                placeholder="Otomatis menggunakan iven mendatang terdekat"
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Tanggal Target Hitung Mundur (Opsional, YYYY-MM-DD)
+              </label>
+              <input
+                type="date"
+                value={portalDraft.nextEventDateOverride || ''}
+                onChange={(e) =>
+                  setPortalDraft((prev) => ({ ...prev, nextEventDateOverride: e.target.value }))
+                }
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+          </div>
+
+          {portalNotice && (
+            <p className="text-xs text-emerald-700 dark:text-emerald-300 font-medium flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{portalNotice}</span>
+            </p>
+          )}
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={portalBusy}
+              className="inline-flex items-center gap-2 px-5 py-2 text-xs font-bold rounded-lg bg-theme-primary disabled:opacity-50 cursor-pointer"
+            >
+              <Save className="w-4 h-4" />
+              <span>{portalBusy ? 'Menyimpan...' : 'Simpan Pengaturan Akses & Beranda'}</span>
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {/* JUDUL & KATEGORI DAFTAR NAMA TUKANG / PERSONEL JALUR */}
+      <section className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2">
+          <Users className="w-5 h-5 text-theme-accent" />
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+              Judul &amp; Kategori Daftar Nama Tukang / Personel Jalur
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Ubah judul bagian daftar tukang, label satuan, dan ubah atau tambah kategori peran (misalnya Tukang Tari menjadi Togak Luan).
+            </p>
+          </div>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void persistPortalDraft(undefined, 'tukang');
+          }}
+          className="p-6 space-y-5"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Judul Bagian di Profil Jalur
+              </label>
+              <input
+                type="text"
+                maxLength={80}
+                value={portalDraft.tukangSectionTitle}
+                onChange={(e) =>
+                  setPortalDraft((prev) => ({ ...prev, tukangSectionTitle: e.target.value }))
+                }
+                placeholder="Contoh: Daftar Nama Tukang / Kru Jalur"
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Label Satuan Jumlah (di Kartu &amp; Tombol Admin)
+              </label>
+              <input
+                type="text"
+                maxLength={40}
+                value={portalDraft.tukangUnitLabel}
+                onChange={(e) =>
+                  setPortalDraft((prev) => ({ ...prev, tukangUnitLabel: e.target.value }))
+                }
+                placeholder="Contoh: Tukang / Personel / Kru"
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              Teks Jika Daftar Personel Masih Kosong
+            </label>
+            <input
+              type="text"
+              maxLength={240}
+              value={portalDraft.tukangEmptyText}
+              onChange={(e) =>
+                setPortalDraft((prev) => ({ ...prev, tukangEmptyText: e.target.value }))
+              }
+              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                Daftar Kategori Peran ({portalDraft.tukangCategories.length}) — Klik teks untuk mengganti nama kategori:
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {portalDraft.tukangCategories.map((cat, idx) => (
+                <div
+                  key={idx}
+                  className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg p-1.5"
+                >
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={cat}
+                    onChange={(e) => {
+                      const next = [...portalDraft.tukangCategories];
+                      next[idx] = e.target.value;
+                      setPortalDraft((prev) => ({ ...prev, tukangCategories: next }));
+                    }}
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded"
+                  />
+                  <button
+                    type="button"
+                    disabled={portalDraft.tukangCategories.length <= 1}
+                    onClick={() =>
+                      setPortalDraft((prev) => ({
+                        ...prev,
+                        tukangCategories: prev.tukangCategories.filter((_, i) => i !== idx),
+                      }))
+                    }
+                    title="Hapus kategori ini"
+                    className="p-1.5 text-slate-400 hover:text-red-600 disabled:opacity-30 cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <input
+                type="text"
+                maxLength={60}
+                value={newTukangCategory}
+                onChange={(e) => setNewTukangCategory(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddTukangCategory();
+                  }
+                }}
+                placeholder="Tambah kategori baru (mis. Togak Luan, Tukang Onjai)..."
+                className="flex-1 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+              <button
+                type="button"
+                onClick={handleAddTukangCategory}
+                disabled={!newTukangCategory.trim()}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg bg-amber-500 text-slate-950 disabled:opacity-40 cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Tambah Kategori</span>
+              </button>
+            </div>
+          </div>
+
+          {tukangNotice && (
+            <p className="text-xs text-emerald-700 dark:text-emerald-300 font-medium flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{tukangNotice}</span>
+            </p>
+          )}
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={portalBusy}
+              className="inline-flex items-center gap-2 px-5 py-2 text-xs font-bold rounded-lg bg-theme-primary disabled:opacity-50 cursor-pointer"
+            >
+              <Save className="w-4 h-4" />
+              <span>{portalBusy ? 'Menyimpan...' : 'Simpan Judul & Kategori Tukang'}</span>
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {/* UBAH SEMUA JUDUL & TULISAN MENU PORTAL */}
+      <section className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <FileText className="w-5 h-5 text-theme-accent shrink-0" />
+            <div>
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                Ubah Semua Judul &amp; Tulisan Portal
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Sesuaikan seluruh nama menu navigasi, judul bagian beranda, judul halaman, hingga detail profil jalur.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-lg overflow-x-auto">
+            {[
+              { id: 'nav' as const, label: 'Menu Navigasi' },
+              { id: 'beranda' as const, label: 'Bagian Beranda' },
+              { id: 'pages' as const, label: 'Judul Halaman' },
+              { id: 'event' as const, label: 'Menu Event' },
+              { id: 'jalur' as const, label: 'Profil Jalur' },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setCopySubTab(t.id)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap cursor-pointer ${
+                  copySubTab === t.id
+                    ? 'bg-theme-primary'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void persistPortalDraft(undefined, 'copy');
+          }}
+          className="p-6 space-y-5"
+        >
+          {copySubTab === 'nav' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {(
+                [
+                  ['navBerandaLabel', 'Menu Beranda'],
+                  ['navKompetisiLabel', 'Dropdown Kompetisi'],
+                  ['navEventsLabel', 'Submenu Iven & Undian'],
+                  ['navLiveLabel', 'Submenu Live Center'],
+                  ['navDataCenterLabel', 'Dropdown Data Center'],
+                  ['navJalurLabel', 'Submenu Profil Jalur & Tukang'],
+                  ['navPoinLabel', 'Submenu Poin Jalur'],
+                  ['navH2hLabel', 'Submenu Head to Head'],
+                  ['navHallOfFameLabel', 'Submenu Hall of Fame'],
+                  ['navMediaLabel', 'Dropdown Media'],
+                  ['navMediaSubLabel', 'Submenu Artikel & Galeri'],
+                  ['navCommunityLabel', 'Menu Community'],
+                  ['navSaranLabel', 'Menu Saran'],
+                  ['navTebakCtaLabel', 'Tombol Cepat Kanan Atas'],
+                ] as const
+              ).map(([field, label]) => (
+                <div key={field}>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {label}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={portalDraft[field]}
+                    onChange={(e) =>
+                      setPortalDraft((prev) => ({ ...prev, [field]: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {copySubTab === 'beranda' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {(
+                [
+                  ['nextEventBadgeLabel', 'Label Kartu Event Berikutnya'],
+                  ['kpiEventLabel', 'Judul Kartu Statistik 1 (Event)'],
+                  ['kpiJalurLabel', 'Judul Kartu Statistik 2 (Jalur)'],
+                  ['kpiJalurSubLabel', 'Keterangan Kartu Statistik 2'],
+                  ['kpiMatchLabel', 'Judul Kartu Statistik 3 (Pertandingan)'],
+                  ['kpiUserLabel', 'Judul Kartu Statistik 4 (Pengguna)'],
+                  ['kpiUserSubLabel', 'Keterangan Kartu Statistik 4'],
+                  ['insightSectionTitle', 'Judul Bagian Race Insight'],
+                  ['insightSectionSubtitle', 'Subjudul Bagian Race Insight'],
+                  ['upcomingEventsSectionTitle', 'Judul Bagian Event Mendatang'],
+                  ['finishedEventsSectionTitle', 'Judul Bagian Rekapan Event Selesai'],
+                  ['leaderboardSectionTitle', 'Judul Widget Leaderboard'],
+                  ['mediaSectionTitle', 'Judul Bagian Media & Artikel'],
+                ] as const
+              ).map(([field, label]) => (
+                <div key={field}>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {label}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={240}
+                    value={portalDraft[field]}
+                    onChange={(e) =>
+                      setPortalDraft((prev) => ({ ...prev, [field]: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {copySubTab === 'pages' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {(
+                [
+                  ['eventsPageTitle', 'Judul Halaman Iven & Undian'],
+                  ['eventsPageSubtitle', 'Keterangan Halaman Iven'],
+                  ['livePageTitle', 'Judul Halaman Live Center'],
+                  ['livePageSubtitle', 'Keterangan Halaman Live Center'],
+                  ['jalurDirPageTitle', 'Judul Halaman Direktori Jalur'],
+                  ['jalurDirPageSubtitle', 'Keterangan Halaman Direktori Jalur'],
+                  ['poinPageTitle', 'Judul Halaman Poin Jalur'],
+                  ['poinPageSubtitle', 'Keterangan Halaman Poin Jalur'],
+                  ['h2hPageTitle', 'Judul Halaman Head to Head'],
+                  ['h2hPageSubtitle', 'Keterangan Halaman Head to Head'],
+                  ['hallOfFamePageTitle', 'Judul Halaman Hall of Fame'],
+                  ['hallOfFamePageSubtitle', 'Keterangan Halaman Hall of Fame'],
+                  ['mediaPageTitle', 'Judul Halaman Media Center'],
+                  ['mediaPageSubtitle', 'Keterangan Halaman Media Center'],
+                  ['communityPageTitle', 'Judul Halaman Community'],
+                  ['communityPageSubtitle', 'Keterangan Halaman Community'],
+                  ['saranPageTitle', 'Judul Halaman Saran'],
+                  ['saranPageSubtitle', 'Keterangan Halaman Saran'],
+                  ['profilePageTitle', 'Judul Halaman Profil Saya'],
+                  ['profilePageSubtitle', 'Keterangan Halaman Profil Saya'],
+                ] as const
+              ).map(([field, label]) => (
+                <div key={field}>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {label}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={260}
+                    value={portalDraft[field]}
+                    onChange={(e) =>
+                      setPortalDraft((prev) => ({ ...prev, [field]: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {copySubTab === 'event' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {(
+                [
+                  ['eventTabInfoLabel', 'Tombol Tab 1 (Info Event)'],
+                  ['eventTabPesertaLabel', 'Tombol Tab 2 (Peserta)'],
+                  ['eventTabUndianLabel', 'Tombol Tab 3 (Undian)'],
+                  ['eventTabStatistikLabel', 'Tombol Tab 4 (Statistik Jalan)'],
+                  ['eventTabPrestasiLabel', 'Tombol Tab 5 (Prestasi)'],
+                  ['eventTabCetakLabel', 'Tombol Tab 6 (Cetak Undian)'],
+                ] as const
+              ).map(([field, label]) => (
+                <div key={field}>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {label}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={50}
+                    value={portalDraft[field]}
+                    onChange={(e) =>
+                      setPortalDraft((prev) => ({ ...prev, [field]: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {copySubTab === 'jalur' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {(
+                [
+                  ['jalurNextMatchSectionTitle', 'Judul Bagian Lawan Selanjutnya'],
+                  ['jalurWinsSectionTitle', 'Judul Bagian Iven Dimenangkan'],
+                  ['jalurHistorySectionTitle', 'Judul Bagian Riwayat Pertandingan'],
+                  ['jalurGallerySectionTitle', 'Judul Bagian Galeri Foto Jalur'],
+                ] as const
+              ).map(([field, label]) => (
+                <div key={field}>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {label}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={portalDraft[field]}
+                    onChange={(e) =>
+                      setPortalDraft((prev) => ({ ...prev, [field]: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {copyNotice && (
+            <p className="text-xs text-emerald-700 dark:text-emerald-300 font-medium flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{copyNotice}</span>
+            </p>
+          )}
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <button
+              type="button"
+              disabled={portalBusy}
+              onClick={() => void handleResetAllTitlesAndCategories()}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Kembalikan Judul &amp; Kategori ke Bawaan</span>
+            </button>
+            <button
+              type="submit"
+              disabled={portalBusy}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2 text-xs font-bold rounded-lg bg-theme-primary disabled:opacity-50 cursor-pointer"
+            >
+              <Save className="w-4 h-4" />
+              <span>{portalBusy ? 'Menyimpan...' : 'Simpan Semua Judul & Tulisan'}</span>
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {/* #7: SLOT SPONSOR ATAS WEB */}
+      <section className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2">
+          <Megaphone className="w-5 h-5 text-theme-accent" />
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+              Slot Sponsor Atas Web (Gambar &amp; Tulisan — Bisa Dinonaktifkan)
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Tampilkan sponsor utama &amp; pendukung di bagian paling atas portal, atau nonaktifkan kapan saja.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={(e) => void handleSaveSponsors(e)} className="p-6 space-y-5">
+          <label className="inline-flex items-center gap-2.5 text-sm font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={sponsorEnabled}
+              onChange={(e) => setSponsorEnabled(e.target.checked)}
+              className="w-4 h-4 rounded accent-amber-500"
+            />
+            <span>Aktifkan Slot Sponsor di Bagian Atas Web</span>
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Judul Bagian Sponsor
+              </label>
+              <input
+                type="text"
+                maxLength={140}
+                value={sponsorBannerTitle}
+                onChange={(e) => setSponsorBannerTitle(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Subjudul Sponsor
+              </label>
+              <input
+                type="text"
+                maxLength={200}
+                value={sponsorBannerSubtitle}
+                onChange={(e) => setSponsorBannerSubtitle(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+          </div>
+
+          {/* Existing Sponsors */}
+          <div className="space-y-2.5">
+            <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+              Daftar Mitra Sponsor ({sponsorsList.length})
+            </p>
+            {sponsorsList.map((sp, idx) => (
+              <div
+                key={sp.id}
+                className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 flex items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  {sp.imageUrl && (
+                    <img
+                      src={sp.imageUrl}
+                      alt={sp.name}
+                      className="w-12 h-10 rounded-lg object-cover border border-slate-300 dark:border-slate-700 shrink-0"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      [{sp.tier === 'utama' ? 'Sponsor Utama' : 'Pendukung'}] {sp.name}
+                    </p>
+                    <p className="text-[11px] text-slate-500 truncate">{sp.tagline || '-'}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSponsorsList((prev) => prev.filter((_, i) => i !== idx))}
+                  className="p-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50 rounded cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+
+          {/* Add New Sponsor */}
+          <div className="p-4 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 space-y-3">
+            <p className="text-xs font-bold text-theme-accent">Tambah Slot Sponsor Baru</p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <input
+                type="text"
+                value={newSpName}
+                onChange={(e) => setNewSpName(e.target.value)}
+                placeholder="Nama Sponsor *"
+                className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+              <select
+                value={newSpTier}
+                onChange={(e) => setNewSpTier(e.target.value as 'utama' | 'pendukung')}
+                className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              >
+                <option value="utama">Sponsor Utama (Banner Besar)</option>
+                <option value="pendukung">Sponsor Pendukung</option>
+              </select>
+              <input
+                type="text"
+                value={newSpTagline}
+                onChange={(e) => setNewSpTagline(e.target.value)}
+                placeholder="Teks / Tagline Sponsor"
+                className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+            <ImagePickerField
+              label="Gambar / Logo Sponsor"
+              value={newSpImg}
+              onChange={setNewSpImg}
+              aspectClass="aspect-[16/9]"
+            />
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+              <input
+                type="url"
+                value={newSpLink}
+                onChange={(e) => setNewSpLink(e.target.value)}
+                placeholder="Tautan URL Sponsor (opsional, https://...)"
+                className="flex-1 px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+              <button
+                type="button"
+                onClick={handleAddSponsor}
+                disabled={!newSpName.trim()}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg bg-amber-500 text-slate-950 disabled:opacity-40 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Tambah Sponsor ke Daftar</span>
+              </button>
+            </div>
+          </div>
+
+          {sponsorNotice && (
+            <p className="text-xs text-emerald-700 dark:text-emerald-300 font-medium flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{sponsorNotice}</span>
+            </p>
+          )}
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={sponsorBusy}
+              className="inline-flex items-center gap-2 px-5 py-2 text-xs font-bold rounded-lg bg-theme-primary disabled:opacity-50 cursor-pointer"
+            >
+              <Save className="w-4 h-4" />
+              <span>{sponsorBusy ? 'Menyimpan...' : 'Simpan Slot Sponsor'}</span>
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {/* Live Preview Hero & Copy */}
+      <section className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-6 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Eye className="w-4 h-4 text-theme-accent shrink-0" />
+            <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+              Pratinjau &amp; Editor Konten Beranda / Halaman Login
             </h2>
           </div>
-          <span className="text-xs text-stone-500 dark:text-stone-400">
+          <span className="text-xs text-slate-500">
             {brandTitle || DEFAULT_LANDING_CONFIG.brandTitle}
           </span>
         </div>
 
-        <div className="p-6 bg-[#FAF7F4] dark:bg-[#0B0909]">
+        <div className="p-6 bg-slate-50 dark:bg-slate-950">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-            <div className="lg:col-span-6 bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-6 flex flex-col justify-between">
+            <div className="lg:col-span-6 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between">
               <div>
                 {heroKicker.trim() ? (
-                  <p className="text-xs font-semibold text-red-700 dark:text-amber-300">
-                    {heroKicker}
-                  </p>
+                  <p className="text-xs font-semibold text-theme-accent">{heroKicker}</p>
                 ) : null}
-                <h3 className="mt-2 font-display text-xl sm:text-2xl font-bold text-stone-900 dark:text-stone-100 leading-tight">
+                <h3 className="mt-2 font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-white leading-tight">
                   {heroTitle || DEFAULT_LANDING_CONFIG.heroTitle}
                 </h3>
-                <p className="mt-2 text-xs sm:text-sm text-stone-700 dark:text-stone-300 leading-relaxed">
+                <p className="mt-2 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                   {heroDescription || DEFAULT_LANDING_CONFIG.heroDescription}
                 </p>
 
@@ -199,13 +1441,13 @@ export function LandingAppearancePanel({
                 ) : null}
               </div>
 
-              <div className="mt-5 pt-4 border-t border-stone-200 dark:border-[#2A1D1D] flex items-center justify-between text-xs text-stone-500 dark:text-stone-400">
-                <span>Formulir Masuk &amp; Daftar Akun</span>
-                <span className="font-medium text-red-700 dark:text-amber-300">Aktif di sebelah kanan/bawah</span>
+              <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500">
+                <span>Brand: {brandTitle}</span>
+                <span className="font-medium text-theme-primary">Aktif di Beranda &amp; Login</span>
               </div>
             </div>
 
-            <div className="lg:col-span-6 relative rounded-xl overflow-hidden border border-stone-200 dark:border-[#2A1D1D] bg-stone-900 dark:bg-[#141010] min-h-[240px]">
+            <div className="lg:col-span-6 relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900 min-h-[220px]">
               <SafeMediaImage
                 src={heroImageUrl}
                 fallbackSrc={DEFAULT_HERO_IMAGE_PATH}
@@ -230,38 +1472,36 @@ export function LandingAppearancePanel({
 
           {showFeatureCards && (
             <div className="mt-5 grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-4">
-                <div className="flex items-center gap-2 text-red-700 dark:text-amber-300">
+              <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                <div className="flex items-center gap-2 text-theme-primary">
                   <GitBranch className="w-4 h-4 shrink-0" />
-                  <p className="font-display text-sm font-semibold text-stone-900 dark:text-stone-100 truncate">
+                  <p className="font-display text-sm font-semibold truncate">
                     {card1Title || DEFAULT_LANDING_CONFIG.card1Title}
                   </p>
                 </div>
-                <p className="mt-1.5 text-xs text-stone-600 dark:text-stone-400 line-clamp-2">
+                <p className="mt-1.5 text-xs text-slate-500 line-clamp-2">
                   {card1Description || DEFAULT_LANDING_CONFIG.card1Description}
                 </p>
               </div>
-
-              <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-4">
-                <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300">
+              <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                <div className="flex items-center gap-2 text-theme-accent">
                   <Award className="w-4 h-4 shrink-0" />
-                  <p className="font-display text-sm font-semibold text-stone-900 dark:text-stone-100 truncate">
+                  <p className="font-display text-sm font-semibold truncate">
                     {card2Title || DEFAULT_LANDING_CONFIG.card2Title}
                   </p>
                 </div>
-                <p className="mt-1.5 text-xs text-stone-600 dark:text-stone-400 line-clamp-2">
+                <p className="mt-1.5 text-xs text-slate-500 line-clamp-2">
                   {card2Description || DEFAULT_LANDING_CONFIG.card2Description}
                 </p>
               </div>
-
-              <div className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-4">
-                <div className="flex items-center gap-2 text-red-700 dark:text-red-400">
+              <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+                <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
                   <Lock className="w-4 h-4 shrink-0" />
-                  <p className="font-display text-sm font-semibold text-stone-900 dark:text-stone-100 truncate">
+                  <p className="font-display text-sm font-semibold truncate">
                     {card3Title || DEFAULT_LANDING_CONFIG.card3Title}
                   </p>
                 </div>
-                <p className="mt-1.5 text-xs text-stone-600 dark:text-stone-400 line-clamp-2">
+                <p className="mt-1.5 text-xs text-slate-500 line-clamp-2">
                   {card3Description || DEFAULT_LANDING_CONFIG.card3Description}
                 </p>
               </div>
@@ -270,383 +1510,187 @@ export function LandingAppearancePanel({
         </div>
       </section>
 
-      {/* Editor Form */}
+      {/* Hero & Copy Editor Form */}
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        className="bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden"
+        className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
       >
-        <div className="h-0.5 bg-gradient-to-r from-red-700 via-amber-400 to-red-700" />
-        <div className="p-6 lg:p-8 space-y-8">
-          {/* Section 1: Hero Photo */}
+        <div className="h-1 bg-theme-stripe" />
+        <div className="p-6 lg:p-8 space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <div className="lg:col-span-4">
-              <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">
-                1. Foto Utama Halaman Masuk
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                1. Foto Utama Beranda &amp; Halaman Masuk
               </h2>
-              <p className="mt-1 text-xs text-stone-600 dark:text-stone-400 leading-relaxed">
-                Unggah poster iven, foto pacu jalur terbaru, atau masukkan tautan gambar. Kosongkan jika ingin memakai foto bawaan.
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                Unggah poster atau foto utama beranda portal.
               </p>
             </div>
-
             <div className="lg:col-span-8 space-y-4">
               <ImagePickerField
-                label="Foto yang Ditampilkan Sebelum Login"
+                label="Foto Utama Hero"
                 value={heroImageUrl}
                 onChange={setHeroImageUrl}
                 fallbackPreview={DEFAULT_HERO_IMAGE_PATH}
                 aspectClass="aspect-[16/9]"
-                helperText="Format JPG, PNG, atau WebP. Jika menggunakan poster acara yang sudah ada teksnya, nonaktifkan teks overlay di bawah."
               />
-
-              <div>
-                <label
-                  htmlFor="landingImgAlt"
-                  className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1"
-                >
-                  Deskripsi Singkat Foto (Alt Text)
-                </label>
-                <input
-                  id="landingImgAlt"
-                  type="text"
-                  maxLength={SCHEMA_LIMITS.LANDING_ALT_MAX}
-                  value={heroImageAlt}
-                  onChange={(e) => setHeroImageAlt(e.target.value)}
-                  placeholder="Contoh: Perlombaan Pacu Jalur Tepian Narosa"
-                  className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400 placeholder:text-stone-500"
-                />
-              </div>
-
-              <label className="inline-flex items-center gap-2.5 text-sm text-stone-800 dark:text-stone-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={showPhotoOverlay}
-                  onChange={(e) => setShowPhotoOverlay(e.target.checked)}
-                  className="w-4 h-4 rounded border-stone-300 dark:border-[#332424] bg-[#FAF7F4] dark:bg-[#0B0909] accent-red-700 dark:accent-amber-400"
-                />
-                <span>Tampilkan teks &amp; gradasi gelap di atas foto</span>
-              </label>
-
-              {showPhotoOverlay && (
-                <div className="grid grid-cols-1 gap-4 pt-1">
-                  <div>
-                    <label
-                      htmlFor="overlayKicker"
-                      className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1"
-                    >
-                      Baris Keterangan Kuning di Atas Foto
-                    </label>
-                    <input
-                      id="overlayKicker"
-                      type="text"
-                      maxLength={SCHEMA_LIMITS.LANDING_KICKER_MAX}
-                      value={heroOverlayKicker}
-                      onChange={(e) => setHeroOverlayKicker(e.target.value)}
-                      className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="overlayText"
-                      className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1"
-                    >
-                      Kalimat Utama di Atas Foto
-                    </label>
-                    <textarea
-                      id="overlayText"
-                      rows={2}
-                      maxLength={SCHEMA_LIMITS.LANDING_DESC_MAX}
-                      value={heroOverlayText}
-                      onChange={(e) => setHeroOverlayText(e.target.value)}
-                      className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
-                    />
-                  </div>
-                </div>
-              )}
+              <input
+                type="text"
+                maxLength={SCHEMA_LIMITS.LANDING_ALT_MAX}
+                value={heroImageAlt}
+                onChange={(e) => setHeroImageAlt(e.target.value)}
+                placeholder="Alt text gambar..."
+                className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
             </div>
           </div>
 
-          <hr className="border-stone-200 dark:border-[#2A1D1D]" />
+          <hr className="border-slate-200 dark:border-slate-800" />
 
-          {/* Section 2: Hero Welcome Copy */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <div className="lg:col-span-4">
-              <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">
-                2. Judul &amp; Sambutan Utama
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                2. Judul, Keterangan &amp; Pengumuman Beranda
               </h2>
-              <p className="mt-1 text-xs text-stone-600 dark:text-stone-400 leading-relaxed">
-                Teks yang tampil di bilah atas dan di atas formulir masuk pengguna.
-              </p>
             </div>
-
             <div className="lg:col-span-8 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label
-                    htmlFor="landingBrand"
-                    className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1"
-                  >
-                    Nama Portal (Header)
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Nama Portal (Navbar)
                   </label>
                   <input
-                    id="landingBrand"
                     type="text"
                     required
                     minLength={2}
                     maxLength={SCHEMA_LIMITS.LANDING_BRAND_MAX}
                     value={brandTitle}
                     onChange={(e) => setBrandTitle(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
+                    className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
                 <div>
-                  <label
-                    htmlFor="landingKicker"
-                    className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1"
-                  >
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                     Subjudul Kecil (Kicker)
                   </label>
                   <input
-                    id="landingKicker"
                     type="text"
                     maxLength={SCHEMA_LIMITS.LANDING_KICKER_MAX}
                     value={heroKicker}
                     onChange={(e) => setHeroKicker(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
+                    className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
               </div>
 
               <div>
-                <label
-                  htmlFor="landingTitle"
-                  className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1"
-                >
-                  Judul Utama Halaman Login
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Judul Utama Beranda
                 </label>
                 <input
-                  id="landingTitle"
                   type="text"
                   required
                   minLength={3}
                   maxLength={SCHEMA_LIMITS.LANDING_TITLE_MAX}
                   value={heroTitle}
                   onChange={(e) => setHeroTitle(e.target.value)}
-                  className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
+                  className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
               </div>
 
               <div>
-                <label
-                  htmlFor="landingDesc"
-                  className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1"
-                >
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Deskripsi Sambutan
                 </label>
                 <textarea
-                  id="landingDesc"
                   rows={3}
                   required
                   minLength={5}
                   maxLength={SCHEMA_LIMITS.LANDING_DESC_MAX}
                   value={heroDescription}
                   onChange={(e) => setHeroDescription(e.target.value)}
-                  className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
+                  className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
               </div>
 
               <div>
-                <label
-                  htmlFor="landingNotice"
-                  className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1"
-                >
-                  Papan Pengumuman Publik Sebelum Login (Opsional)
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Papan Pengumuman Singkat di Beranda (Opsional)
                 </label>
                 <input
-                  id="landingNotice"
                   type="text"
                   maxLength={SCHEMA_LIMITS.LANDING_NOTICE_MAX}
                   value={noticeText}
                   onChange={(e) => setNoticeText(e.target.value)}
-                  placeholder="Contoh: Technical meeting & cabut undi dimulai pukul 09.00 WIB di Gedung Pancasila."
-                  className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400 placeholder:text-stone-500"
+                  placeholder="Contoh: Technical meeting & cabut undi dimulai pukul 09.00 WIB..."
+                  className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
               </div>
-            </div>
-          </div>
 
-          <hr className="border-stone-200 dark:border-[#2A1D1D]" />
-
-          {/* Section 3: Feature Cards & Footer */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            <div className="lg:col-span-4">
-              <h2 className="font-display text-base font-bold text-stone-900 dark:text-stone-100">
-                3. Kartu Fitur &amp; Footer
-              </h2>
-              <p className="mt-1 text-xs text-stone-600 dark:text-stone-400 leading-relaxed">
-                Sesuaikan tiga kotak informasi di bawah halaman login atau sembunyikan jika ingin tampilan lebih ringkas.
-              </p>
-            </div>
-
-            <div className="lg:col-span-8 space-y-5">
-              <label className="inline-flex items-center gap-2.5 text-sm text-stone-800 dark:text-stone-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={showFeatureCards}
-                  onChange={(e) => setShowFeatureCards(e.target.checked)}
-                  className="w-4 h-4 rounded border-stone-300 dark:border-[#332424] bg-[#FAF7F4] dark:bg-[#0B0909] accent-red-700 dark:accent-amber-400"
-                />
-                <span>Tampilkan 3 kartu informasi di bagian bawah halaman masuk</span>
-              </label>
-
-              {showFeatureCards && (
-                <div className="space-y-4">
-                  <div className="p-4 rounded-xl bg-[#FAF7F4] dark:bg-[#0E0B0B] border border-stone-200 dark:border-[#2A1D1D] space-y-3">
-                    <p className="text-xs font-semibold text-red-700 dark:text-amber-300">Kartu 1</p>
-                    <input
-                      type="text"
-                      maxLength={SCHEMA_LIMITS.LANDING_CARD_TITLE_MAX}
-                      value={card1Title}
-                      onChange={(e) => setCard1Title(e.target.value)}
-                      placeholder="Judul kartu 1"
-                      className="w-full px-3 py-1.5 text-sm bg-white text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
-                    />
-                    <textarea
-                      rows={2}
-                      maxLength={SCHEMA_LIMITS.LANDING_CARD_DESC_MAX}
-                      value={card1Description}
-                      onChange={(e) => setCard1Description(e.target.value)}
-                      placeholder="Keterangan kartu 1"
-                      className="w-full px-3 py-1.5 text-sm bg-white text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
-                    />
-                  </div>
-
-                  <div className="p-4 rounded-xl bg-[#FAF7F4] dark:bg-[#0E0B0B] border border-stone-200 dark:border-[#2A1D1D] space-y-3">
-                    <p className="text-xs font-semibold text-red-700 dark:text-amber-300">Kartu 2</p>
-                    <input
-                      type="text"
-                      maxLength={SCHEMA_LIMITS.LANDING_CARD_TITLE_MAX}
-                      value={card2Title}
-                      onChange={(e) => setCard2Title(e.target.value)}
-                      placeholder="Judul kartu 2"
-                      className="w-full px-3 py-1.5 text-sm bg-white text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
-                    />
-                    <textarea
-                      rows={2}
-                      maxLength={SCHEMA_LIMITS.LANDING_CARD_DESC_MAX}
-                      value={card2Description}
-                      onChange={(e) => setCard2Description(e.target.value)}
-                      placeholder="Keterangan kartu 2"
-                      className="w-full px-3 py-1.5 text-sm bg-white text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
-                    />
-                  </div>
-
-                  <div className="p-4 rounded-xl bg-[#FAF7F4] dark:bg-[#0E0B0B] border border-stone-200 dark:border-[#2A1D1D] space-y-3">
-                    <p className="text-xs font-semibold text-red-700 dark:text-amber-300">Kartu 3</p>
-                    <input
-                      type="text"
-                      maxLength={SCHEMA_LIMITS.LANDING_CARD_TITLE_MAX}
-                      value={card3Title}
-                      onChange={(e) => setCard3Title(e.target.value)}
-                      placeholder="Judul kartu 3"
-                      className="w-full px-3 py-1.5 text-sm bg-white text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
-                    />
-                    <textarea
-                      rows={2}
-                      maxLength={SCHEMA_LIMITS.LANDING_CARD_DESC_MAX}
-                      value={card3Description}
-                      onChange={(e) => setCard3Description(e.target.value)}
-                      placeholder="Keterangan kartu 3"
-                      className="w-full px-3 py-1.5 text-sm bg-white text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label
-                    htmlFor="footerLeft"
-                    className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1"
-                  >
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                     Teks Footer Kiri
                   </label>
                   <input
-                    id="footerLeft"
                     type="text"
                     maxLength={SCHEMA_LIMITS.LANDING_FOOTER_MAX}
                     value={footerLeftText}
                     onChange={(e) => setFooterLeftText(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
+                    className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
                 <div>
-                  <label
-                    htmlFor="footerRight"
-                    className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1"
-                  >
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                     Teks Footer Kanan
                   </label>
                   <input
-                    id="footerRight"
                     type="text"
                     maxLength={SCHEMA_LIMITS.LANDING_FOOTER_MAX}
                     value={footerRightText}
                     onChange={(e) => setFooterRightText(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm bg-[#FAF7F4] text-stone-900 border border-stone-300 focus:border-red-700 dark:bg-[#0B0909] dark:text-stone-100 dark:border-[#332424] rounded-lg focus:outline-none dark:focus:border-amber-400"
+                    className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
               </div>
             </div>
           </div>
 
-          {error && (
-            <div
-              role="alert"
-              className="p-3.5 text-sm text-red-800 bg-red-50 border border-red-200 dark:text-red-200 dark:bg-red-950/60 dark:border-red-800/70 rounded-lg"
-            >
-              {error}
-            </div>
-          )}
-
           {notice && (
-            <div
-              role="status"
-              className="p-3.5 text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 dark:text-emerald-200 dark:bg-emerald-950/60 dark:border-emerald-700/60 rounded-lg flex items-center gap-2"
-            >
+            <div className="p-3.5 text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 dark:text-emerald-200 dark:bg-emerald-950/60 rounded-lg flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>{notice}</span>
             </div>
           )}
 
-          <div className="pt-4 border-t border-stone-200 dark:border-[#2A1D1D] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             {!confirmReset ? (
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => setConfirmReset(true)}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg cursor-pointer"
               >
-                <RotateCcw className="w-4 h-4 shrink-0" />
+                <RotateCcw className="w-4 h-4" />
                 <span>Kembalikan ke Bawaan</span>
               </button>
             ) : (
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-medium text-red-700 dark:text-amber-300">
-                  Yakin reset foto &amp; teks ke bawaan?
+                  Yakin reset foto &amp; teks beranda?
                 </span>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void handleReset()}
-                  className="px-3 py-1.5 text-xs font-semibold text-white bg-red-700 hover:bg-red-600 disabled:opacity-50 rounded-md cursor-pointer"
+                  className="px-3 py-1.5 text-xs font-semibold text-white bg-red-700 rounded-md cursor-pointer"
                 >
                   Ya, Reset
                 </button>
                 <button
                   type="button"
-                  disabled={busy}
                   onClick={() => setConfirmReset(false)}
-                  className="px-3 py-1.5 text-xs font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-300 dark:bg-[#1B1414] dark:hover:bg-[#261C1C] dark:border-[#332424] rounded-md cursor-pointer"
+                  className="px-3 py-1.5 text-xs font-medium border rounded-md cursor-pointer"
                 >
                   Batal
                 </button>
@@ -656,10 +1700,10 @@ export function LandingAppearancePanel({
             <button
               type="submit"
               disabled={busy}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-red-700 hover:bg-red-600 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-bold rounded-lg bg-theme-primary disabled:opacity-50 cursor-pointer"
             >
-              <Save className="w-4 h-4 shrink-0" />
-              <span>{busy ? 'Menyimpan...' : 'Simpan Tampilan Login'}</span>
+              <Save className="w-4 h-4" />
+              <span>{busy ? 'Menyimpan...' : 'Simpan Konten Beranda'}</span>
             </button>
           </div>
         </div>

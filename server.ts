@@ -1,11 +1,102 @@
-import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import { GoogleGenAI, Type } from '@google/genai';
 import dotenv from 'dotenv';
+import { and, desc, eq, gt, ne } from 'drizzle-orm';
 import express from 'express';
-import type { Request, Response, NextFunction } from 'express';
 import { createServer as createViteServer } from 'vite';
+import {
+  ApiError,
+  appendAuditLogDb,
+  articles,
+  bumpDataVersion,
+  cleanStr,
+  cleanupEmptyWaitingSlotsForJalurDb,
+  db,
+  deleteUserDb,
+  events,
+  formatJalurAsal,
+  getAdminOverviewDb,
+  getDataVersion,
+  getEventDrawDb,
+  getHeadToHeadDb,
+  getJalurMatchesDb,
+  getLandingConfigDb,
+  getPortalDataDb,
+  getPortalSettingsDb,
+  getPublicPortalDataDb,
+  getSponsorConfigDb,
+  getThemeConfigDb,
+  getUserByUidDb,
+  getWatermarkConfigDb,
+  HEX_COLOR_PATTERN,
+  isSafeImageUrl,
+  isValidIdParam,
+  jalur,
+  jalurPhotos,
+  LIMITS,
+  mapArticleRow,
+  mapDbUserToProfile,
+  mapPredictionRow,
+  mapRedemptionRow,
+  mapSuggestionRow,
+  matches,
+  newId,
+  normalizeLandingConfig,
+  normalizePortalSettings,
+  normalizeSponsorConfig,
+  normalizeThemeConfig,
+  predictions,
+  recalculateAllJalurPointsDb,
+  removeJalurFromSubsequentRoundsDb,
+  resolveMatchPredictionsDb,
+  rewardRedemptions,
+  rounds,
+  saveLandingConfigDb,
+  savePortalSettingsDb,
+  saveSponsorConfigDb,
+  saveThemeConfigDb,
+  saveWatermarkConfigDb,
+  seedInitialDataIfEmptyDb,
+  suggestions,
+  updateUserApprovalDb,
+  updateUserDepartmentDb,
+  updateUserPhotoDb,
+  updateUserProfileDb,
+  updateUserRoleDb,
+  updateUserStatusDb,
+  users,
+  announcements,
+} from './src/db/repository.ts';
+import {
+  isBootstrappedAdminEmail,
+  isUserAdmin,
+  requireAdmin,
+  requireApproved,
+  requireAuth,
+  type AuthRequest,
+} from './src/middleware/auth.ts';
+import {
+  DEFAULT_LANDING_CONFIG,
+  DEFAULT_PDF_WATERMARK_CONFIG,
+  DEFAULT_REWARD_CATALOG,
+  type AccountStatus,
+  type AnnouncementCategory,
+  type ApprovalStatus,
+  type ArticleCategory,
+  type EventBookingSlot,
+  type EventChampionEntry,
+  type EventGalleryItem,
+  type EventStatus,
+  type LandingConfig,
+  type MatchType,
+  type PdfWatermarkColor,
+  type PdfWatermarkConfig,
+  type PdfWatermarkLayout,
+  type SuggestionStatus,
+  type TukangMember,
+  type UserRole,
+} from './src/types/models.ts';
+import { computeAutoPodiumFromMatches } from './src/lib/podiumUtils.ts';
 
 dotenv.config();
 
@@ -30,1045 +121,408 @@ function getGeminiClient(): GoogleGenAI {
 
 const PORT = Number(process.env.PORT) || 3000;
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'alkissaputra@gmail.com').trim().toLowerCase();
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
-const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DB_PATH = path.resolve(DATA_DIR, 'undian-pacu-db.json');
-
-const LIMITS = {
-  ID_PATTERN: /^[a-zA-Z0-9_-]+$/,
-  EMAIL_PATTERN: /^[^@\s]+@[^@\s]+\.[^@\s]+$/,
-  DISPLAY_NAME_MIN: 1,
-  DISPLAY_NAME_MAX: 80,
-  EMAIL_MAX: 120,
-  DEPARTMENT_MAX: 60,
-  PHONE_MAX: 24,
-  JALUR_NAME_MIN: 2,
-  JALUR_NAME_MAX: 80,
-  DESA_MIN: 2,
-  DESA_MAX: 80,
-  KECAMATAN_MIN: 2,
-  KECAMATAN_MAX: 80,
-  KABUPATEN_MIN: 2,
-  KABUPATEN_MAX: 80,
-  ALAMAT_SINGKAT_MAX: 60,
-  EVENT_NAME_MIN: 3,
-  EVENT_NAME_MAX: 120,
-  LOKASI_MIN: 2,
-  LOKASI_MAX: 120,
-  DATE_MIN: 4,
-  DATE_MAX: 30,
-  WIN_POINTS_MIN: 1,
-  WIN_POINTS_MAX: 10000,
-  ROUND_NAME_MIN: 2,
-  ROUND_NAME_MAX: 80,
-  DAY_NUMBER_MAX: 30,
-  MATCH_NOTE_MAX: 300,
-  ANNOUNCEMENT_TITLE_MIN: 3,
-  ANNOUNCEMENT_TITLE_MAX: 120,
-  ANNOUNCEMENT_CONTENT_MIN: 5,
-  ANNOUNCEMENT_CONTENT_MAX: 2000,
-  IMAGE_URL_MAX: 180000,
-  CAPTION_MAX: 160,
-  AUDIT_ACTION_MAX: 80,
-  AUDIT_TARGET_LABEL_MAX: 120,
-  AUDIT_DETAILS_MAX: 500,
-  LANDING_BRAND_MAX: 60,
-  LANDING_KICKER_MAX: 140,
-  LANDING_TITLE_MAX: 140,
-  LANDING_DESC_MAX: 500,
-  LANDING_NOTICE_MAX: 240,
-  LANDING_ALT_MAX: 140,
-  LANDING_CARD_TITLE_MAX: 90,
-  LANDING_CARD_DESC_MAX: 320,
-  LANDING_FOOTER_MAX: 120,
-  WATERMARK_TEXT_MAX: 80,
-  WATERMARK_SUBTEXT_MAX: 100,
-  WATERMARK_OPACITY_MIN: 0.05,
-  WATERMARK_OPACITY_MAX: 0.45,
-  WATERMARK_ANGLE_MIN: -60,
-  WATERMARK_ANGLE_MAX: 60,
-  WATERMARK_FONT_MIN: 20,
-  WATERMARK_FONT_MAX: 72,
-  KOP_HEADER_MAX: 120,
-  KOP_TITLE_MAX: 140,
-  KOP_SUBLINE_MAX: 160,
-} as const;
-
-const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
-
-type UserRole = 'admin' | 'user';
-type AccountStatus = 'active' | 'suspended';
-type ApprovalStatus = 'pending' | 'approved' | 'rejected';
-type EventStatus = 'Akan Datang' | 'Berlangsung' | 'Selesai';
-type WinnerSide = 'kiri' | 'kanan' | 'bay' | 'none';
-type AnnouncementCategory = 'Umum' | 'Keamanan' | 'Pemeliharaan' | 'Kebijakan';
-type PdfWatermarkColor = 'red' | 'amber' | 'slate' | 'black';
-type PdfWatermarkLayout = 'diagonal' | 'tiled';
-
-interface StoredUser {
-  uid: string;
-  displayName: string;
-  email: string;
-  photoURL: string;
-  department: string;
-  phone: string;
-  role: UserRole;
-  status: AccountStatus;
-  approvalStatus: ApprovalStatus;
-  passwordHash: string;
-  passwordSalt: string;
-  tokenVersion?: number;
-  passwordResetRequestedAt?: number | null;
-  createdAt: number;
-  updatedAt: number;
+function sendRouteError(res: express.Response, err: unknown, fallbackMessage: string): void {
+  if (err instanceof ApiError) {
+    res.status(err.status).json({ error: err.message });
+    return;
+  }
+  console.error(fallbackMessage, err);
+  res.status(500).json({ error: fallbackMessage });
 }
 
-interface StoredJalur {
-  id: string;
-  namaJalur: string;
-  desaAsal: string;
-  kecamatanAsal: string;
-  kabupatenAsal: string;
-  alamatSingkat?: string;
-  fotoUrl: string;
-  totalPoints: number;
-  totalWins: number;
-  totalEvents: number;
-  createdBy: string;
-  createdAt: number;
-  updatedAt: number;
+async function syncEventAutoPodiumDb(
+  eventId: string,
+  options?: { resetPrevWinnerId?: string }
+): Promise<void> {
+  const [evRows, evMatches] = await Promise.all([
+    db.select().from(events).where(eq(events.id, eventId)).limit(1),
+    db.select().from(matches).where(eq(matches.eventId, eventId)),
+  ]);
+  const ev = evRows[0];
+  if (!ev) return;
+
+  const existingChamps: EventChampionEntry[] = Array.isArray(ev.champions) ? ev.champions : [];
+  const auto = computeAutoPodiumFromMatches(evMatches, existingChamps);
+
+  if (auto.isFinalConcluded && auto.podium.length > 0) {
+    const autoIds = new Set(auto.podium.map((c) => c.jalurId));
+    const maxAutoRank = Math.max(...auto.podium.map((c) => c.rank));
+    const extraManual = existingChamps.filter(
+      (c) => c.rank > maxAutoRank && c.jalurId && !autoIds.has(c.jalurId)
+    );
+    const merged = [...auto.podium, ...extraManual].sort((a, b) => a.rank - b.rank).slice(0, 20);
+    const firstPlace = merged.find((c) => c.rank === 1) || merged[0];
+
+    await db
+      .update(events)
+      .set({
+        champions: merged,
+        championJalurId: firstPlace?.jalurId || '',
+        championJalurName: firstPlace?.jalurName || '',
+        updatedAt: Date.now(),
+      })
+      .where(eq(events.id, eventId));
+    return;
+  }
+
+  if (
+    options?.resetPrevWinnerId &&
+    !auto.isFinalConcluded &&
+    ev.championJalurId === options.resetPrevWinnerId
+  ) {
+    await db
+      .update(events)
+      .set({
+        champions: [],
+        championJalurId: '',
+        championJalurName: '',
+        updatedAt: Date.now(),
+      })
+      .where(eq(events.id, eventId));
+  }
 }
 
-interface StoredJalurPhoto {
-  id: string;
-  jalurId: string;
-  imageUrl: string;
-  caption: string;
-  uploadedBy: string;
-  createdAt: number;
-}
+const VALID_MATCH_TYPES: MatchType[] = [
+  'regular',
+  'final_segitiga',
+  'perebutan_juara_2',
+  'perebutan_juara_3_4',
+  'perebutan_juara_3_4_cabut_undi',
+];
 
-interface StoredEvent {
-  id: string;
-  namaIven: string;
-  lokasi: string;
-  tanggalMulai: string;
-  tanggalSelesai?: string;
-  fotoUrl: string;
-  winPoints: number;
-  status: EventStatus;
-  currentRound: number;
-  participantIds: string[];
-  championJalurId: string;
-  championJalurName: string;
-  createdBy: string;
-  createdAt: number;
-  updatedAt: number;
-}
-
-interface StoredRound {
-  id: string;
-  eventId: string;
-  dayNumber: number;
-  roundNumber: number;
-  roundName: string;
-  targetJalurCount?: number;
-  createdAt: number;
-  updatedAt: number;
-}
-
-interface StoredMatch {
-  id: string;
-  eventId: string;
-  roundId: string;
-  roundNumber: number;
-  matchOrder: number;
-  jalurKiriId: string;
-  jalurKiriName: string;
-  jalurKiriAsal: string;
-  jalurKananId: string;
-  jalurKananName: string;
-  jalurKananAsal: string;
-  isBay: boolean;
-  isRacing?: boolean;
-  winnerSide: WinnerSide;
-  winnerJalurId: string;
-  winnerJalurName: string;
-  keterangan: string;
-  createdAt: number;
-  updatedAt: number;
-}
-
-interface StoredAnnouncement {
-  id: string;
-  title: string;
-  content: string;
-  category: AnnouncementCategory;
-  authorId: string;
-  authorName: string;
-  published: boolean;
-  createdAt: number;
-  updatedAt: number;
-}
-
-interface StoredAuditLog {
-  id: string;
-  actorId: string;
-  actorName: string;
-  action: string;
-  targetId: string;
-  targetLabel: string;
-  details: string;
-  createdAt: number;
-}
-
-interface StoredLandingConfig {
-  brandTitle: string;
-  heroKicker: string;
-  heroTitle: string;
-  heroDescription: string;
-  noticeText: string;
-  heroImageUrl: string;
-  heroImageAlt: string;
-  showPhotoOverlay: boolean;
-  heroOverlayKicker: string;
-  heroOverlayText: string;
-  showFeatureCards: boolean;
-  card1Title: string;
-  card1Description: string;
-  card2Title: string;
-  card2Description: string;
-  card3Title: string;
-  card3Description: string;
-  footerLeftText: string;
-  footerRightText: string;
-  updatedAt: number | null;
-}
-
-const DEFAULT_LANDING_CONFIG: StoredLandingConfig = {
-  brandTitle: 'Undian Pacu',
-  heroKicker: 'Sistem Undian Pacu Jalur · Bagan Gugur Real-Time · Klasemen Poin',
-  heroTitle: 'Undian Pacu — Portal Resmi Iven & Jalur',
-  heroDescription:
-    'Pantau jadwal pertandingan Jalan Kiri dan Jalan Kanan secara real-time dengan sistem gugur, klasemen poin kemenangan lintas iven, serta profil lengkap desa, kecamatan, dan kabupaten setiap jalur.',
-  noticeText: '',
-  heroImageUrl: '',
-  heroImageAlt: 'Perlombaan tradisional Pacu Jalur',
-  showPhotoOverlay: true,
-  heroOverlayKicker: 'Jalan Kiri vs Jalan Kanan · Sistem Gugur & Bay · Ranking Poin Jalur',
-  heroOverlayText:
-    'Pantau pasangan hilir tiap putaran, pemenang real-time, dan klasemen poin seluruh jalur dalam satu tempat.',
-  showFeatureCards: true,
-  card1Title: '01. Iven & Bagan Sistem Gugur',
-  card1Description:
-    'Menampilkan pasangan Jalan Kiri vs Jalan Kanan (atau Bay jika tanpa lawan), nama tiap putaran, serta hasil pemenang pertandingan secara real-time.',
-  card2Title: '02. Profil Jalur & Ranking Poin',
-  card2Description:
-    'Menampilkan profil lengkap tiap jalur mulai dari nama jalur, desa, kecamatan, kabupaten asal, galeri foto, hingga peringkat poin akumulatif lintas iven.',
-  card3Title: '03. Login Wajib Verifikasi ACC',
-  card3Description:
-    'Setiap akun baru wajib mendapat persetujuan ACC terlebih dahulu sebelum dapat mengakses data iven. Pengguna dapat mengatur profil, ubah nama, serta meminta reset kata sandi.',
-  footerLeftText: 'Undian Pacu · Sistem Iven & Klasemen Jalur',
-  footerRightText: 'Autentikasi Terverifikasi & Pembaruan Real-Time',
-  updatedAt: null,
-};
-
-function normalizeLandingConfig(raw?: Partial<StoredLandingConfig> | null): StoredLandingConfig {
-  const src = raw && typeof raw === 'object' ? raw : {};
-  const strOrDefault = (val: unknown, fallback: string, maxLen: number): string => {
-    if (typeof val !== 'string') return fallback;
-    const cleaned = val.trim().slice(0, maxLen);
-    return cleaned || fallback;
-  };
-  const strOrEmpty = (val: unknown, maxLen: number): string => {
-    if (typeof val !== 'string') return '';
-    return val.trim().slice(0, maxLen);
-  };
-
-  return {
-    brandTitle: strOrDefault(src.brandTitle, DEFAULT_LANDING_CONFIG.brandTitle, LIMITS.LANDING_BRAND_MAX),
-    heroKicker: strOrEmpty(src.heroKicker, LIMITS.LANDING_KICKER_MAX) || (src.heroKicker === '' ? '' : DEFAULT_LANDING_CONFIG.heroKicker),
-    heroTitle: strOrDefault(src.heroTitle, DEFAULT_LANDING_CONFIG.heroTitle, LIMITS.LANDING_TITLE_MAX),
-    heroDescription: strOrDefault(src.heroDescription, DEFAULT_LANDING_CONFIG.heroDescription, LIMITS.LANDING_DESC_MAX),
-    noticeText: strOrEmpty(src.noticeText, LIMITS.LANDING_NOTICE_MAX),
-    heroImageUrl:
-      typeof src.heroImageUrl === 'string' && isSafeImageUrl(src.heroImageUrl)
-        ? src.heroImageUrl.trim().slice(0, LIMITS.IMAGE_URL_MAX)
-        : '',
-    heroImageAlt: strOrDefault(src.heroImageAlt, DEFAULT_LANDING_CONFIG.heroImageAlt, LIMITS.LANDING_ALT_MAX),
-    showPhotoOverlay: typeof src.showPhotoOverlay === 'boolean' ? src.showPhotoOverlay : DEFAULT_LANDING_CONFIG.showPhotoOverlay,
-    heroOverlayKicker:
-      src.heroOverlayKicker === ''
-        ? ''
-        : strOrDefault(src.heroOverlayKicker, DEFAULT_LANDING_CONFIG.heroOverlayKicker, LIMITS.LANDING_KICKER_MAX),
-    heroOverlayText:
-      src.heroOverlayText === ''
-        ? ''
-        : strOrDefault(src.heroOverlayText, DEFAULT_LANDING_CONFIG.heroOverlayText, LIMITS.LANDING_DESC_MAX),
-    showFeatureCards: typeof src.showFeatureCards === 'boolean' ? src.showFeatureCards : DEFAULT_LANDING_CONFIG.showFeatureCards,
-    card1Title: strOrDefault(src.card1Title, DEFAULT_LANDING_CONFIG.card1Title, LIMITS.LANDING_CARD_TITLE_MAX),
-    card1Description: strOrDefault(src.card1Description, DEFAULT_LANDING_CONFIG.card1Description, LIMITS.LANDING_CARD_DESC_MAX),
-    card2Title: strOrDefault(src.card2Title, DEFAULT_LANDING_CONFIG.card2Title, LIMITS.LANDING_CARD_TITLE_MAX),
-    card2Description: strOrDefault(src.card2Description, DEFAULT_LANDING_CONFIG.card2Description, LIMITS.LANDING_CARD_DESC_MAX),
-    card3Title: strOrDefault(src.card3Title, DEFAULT_LANDING_CONFIG.card3Title, LIMITS.LANDING_CARD_TITLE_MAX),
-    card3Description: strOrDefault(src.card3Description, DEFAULT_LANDING_CONFIG.card3Description, LIMITS.LANDING_CARD_DESC_MAX),
-    footerLeftText: strOrDefault(src.footerLeftText, DEFAULT_LANDING_CONFIG.footerLeftText, LIMITS.LANDING_FOOTER_MAX),
-    footerRightText: strOrDefault(src.footerRightText, DEFAULT_LANDING_CONFIG.footerRightText, LIMITS.LANDING_FOOTER_MAX),
-    updatedAt: typeof src.updatedAt === 'number' ? src.updatedAt : null,
-  };
-}
-
-interface StoredPdfWatermarkConfig {
-  enabled: boolean;
-  text: string;
-  subtext: string;
-  color: PdfWatermarkColor;
-  opacity: number;
-  angle: number;
-  fontSize: number;
-  layout: PdfWatermarkLayout;
-  kopHeaderLine: string;
-  kopTitle: string;
-  kopSubLine: string;
-  exportPrimaryColor: string;
-  exportAccentColor: string;
-  updatedAt: number | null;
-}
-
-const DEFAULT_PDF_WATERMARK_CONFIG: StoredPdfWatermarkConfig = {
-  enabled: true,
-  text: 'UNDIAN PACU RESMI',
-  subtext: 'Dokumen Jadwal & Hasil Aduan Pacu',
-  color: 'red',
-  opacity: 0.14,
-  angle: -32,
-  fontSize: 42,
-  layout: 'diagonal',
-  kopHeaderLine: 'PANITIA PELAKSANA FESTIVAL PACU JALUR',
-  kopTitle: '',
-  kopSubLine: '',
-  exportPrimaryColor: '#991B1B',
-  exportAccentColor: '#F59E0B',
-  updatedAt: null,
-};
-
-function normalizeHexColor(val: unknown, fallback: string): string {
-  if (typeof val !== 'string') return fallback;
-  const cleaned = val.trim().toUpperCase();
-  return HEX_COLOR_PATTERN.test(cleaned) ? cleaned : fallback;
-}
-
-function normalizePdfWatermarkConfig(raw?: Partial<StoredPdfWatermarkConfig> | null): StoredPdfWatermarkConfig {
-  const src = raw && typeof raw === 'object' ? raw : {};
-  const enabled = typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_PDF_WATERMARK_CONFIG.enabled;
-  const textRaw = typeof src.text === 'string' ? src.text.trim().slice(0, LIMITS.WATERMARK_TEXT_MAX) : '';
-  const text = textRaw || (src.text === '' && !enabled ? '' : DEFAULT_PDF_WATERMARK_CONFIG.text);
-  const subtext =
-    typeof src.subtext === 'string'
-      ? src.subtext.trim().slice(0, LIMITS.WATERMARK_SUBTEXT_MAX)
-      : DEFAULT_PDF_WATERMARK_CONFIG.subtext;
-  const color: PdfWatermarkColor =
-    src.color === 'red' || src.color === 'amber' || src.color === 'slate' || src.color === 'black'
-      ? src.color
-      : DEFAULT_PDF_WATERMARK_CONFIG.color;
-  const layout: PdfWatermarkLayout =
-    src.layout === 'diagonal' || src.layout === 'tiled' ? src.layout : DEFAULT_PDF_WATERMARK_CONFIG.layout;
-  const opacityNum = typeof src.opacity === 'number' && Number.isFinite(src.opacity) ? src.opacity : DEFAULT_PDF_WATERMARK_CONFIG.opacity;
-  const opacity = Math.min(LIMITS.WATERMARK_OPACITY_MAX, Math.max(LIMITS.WATERMARK_OPACITY_MIN, Number(opacityNum.toFixed(2))));
-  const angleNum = typeof src.angle === 'number' && Number.isFinite(src.angle) ? Math.round(src.angle) : DEFAULT_PDF_WATERMARK_CONFIG.angle;
-  const angle = Math.min(LIMITS.WATERMARK_ANGLE_MAX, Math.max(LIMITS.WATERMARK_ANGLE_MIN, angleNum));
-  const fontNum = typeof src.fontSize === 'number' && Number.isFinite(src.fontSize) ? Math.round(src.fontSize) : DEFAULT_PDF_WATERMARK_CONFIG.fontSize;
-  const fontSize = Math.min(LIMITS.WATERMARK_FONT_MAX, Math.max(LIMITS.WATERMARK_FONT_MIN, fontNum));
-
-  const kopHeaderLine =
-    typeof src.kopHeaderLine === 'string'
-      ? src.kopHeaderLine.trim().slice(0, LIMITS.KOP_HEADER_MAX)
-      : DEFAULT_PDF_WATERMARK_CONFIG.kopHeaderLine;
-  const kopTitle =
-    typeof src.kopTitle === 'string'
-      ? src.kopTitle.trim().slice(0, LIMITS.KOP_TITLE_MAX)
-      : DEFAULT_PDF_WATERMARK_CONFIG.kopTitle;
-  const kopSubLine =
-    typeof src.kopSubLine === 'string'
-      ? src.kopSubLine.trim().slice(0, LIMITS.KOP_SUBLINE_MAX)
-      : DEFAULT_PDF_WATERMARK_CONFIG.kopSubLine;
-  const exportPrimaryColor = normalizeHexColor(
-    src.exportPrimaryColor,
-    DEFAULT_PDF_WATERMARK_CONFIG.exportPrimaryColor
+function isSpecialPlayoffType(matchType: string | null | undefined): boolean {
+  return (
+    matchType === 'perebutan_juara_2' ||
+    matchType === 'perebutan_juara_3_4' ||
+    matchType === 'perebutan_juara_3_4_cabut_undi'
   );
-  const exportAccentColor = normalizeHexColor(
-    src.exportAccentColor,
-    DEFAULT_PDF_WATERMARK_CONFIG.exportAccentColor
+}
+
+async function syncSemifinalFollowupMatchesDb(eventId: string, roundNumber: number): Promise<void> {
+  const [evRows, roundRows, matchRows] = await Promise.all([
+    db.select().from(events).where(eq(events.id, eventId)).limit(1),
+    db.select().from(rounds).where(eq(rounds.eventId, eventId)),
+    db.select().from(matches).where(eq(matches.eventId, eventId)),
+  ]);
+  const ev = evRows[0];
+  if (!ev) return;
+
+  const currRound = roundRows.find((r) => r.roundNumber === roundNumber);
+  const currMatches = matchRows
+    .filter((m) => m.roundNumber === roundNumber)
+    .sort((a, b) => a.matchOrder - b.matchOrder);
+  const mainCurr = currMatches.filter((m) => !isSpecialPlayoffType(m.matchType));
+  const hasThirdInCurr = currMatches.some(
+    (m) => m.matchType === 'perebutan_juara_3_4' || m.matchType === 'perebutan_juara_3_4_cabut_undi'
   );
 
-  return {
-    enabled,
-    text,
-    subtext,
-    color,
-    opacity,
-    angle,
-    fontSize,
-    layout,
-    kopHeaderLine,
-    kopTitle,
-    kopSubLine,
-    exportPrimaryColor,
-    exportAccentColor,
-    updatedAt: typeof src.updatedAt === 'number' ? src.updatedAt : null,
-  };
-}
+  const isSemifinalRound =
+    mainCurr.length === 2 &&
+    !hasThirdInCurr &&
+    currMatches.every((m) => !m.isBay && Boolean(m.jalurKiriId) && Boolean(m.jalurKananId)) &&
+    (!currRound?.targetJalurCount || currRound.targetJalurCount === 4);
 
-interface AppDatabase {
-  version: number;
-  adminCredentialHash: string;
-  adminCredentialSalt: string;
-  landingConfig: StoredLandingConfig;
-  pdfWatermarkConfig: StoredPdfWatermarkConfig;
-  users: StoredUser[];
-  jalur: StoredJalur[];
-  jalurPhotos: StoredJalurPhoto[];
-  events: StoredEvent[];
-  rounds: StoredRound[];
-  matches: StoredMatch[];
-  announcements: StoredAnnouncement[];
-  auditLogs: StoredAuditLog[];
-}
+  if (!isSemifinalRound) return;
 
-function createEmptyDb(): AppDatabase {
-  return {
-    version: 1,
-    adminCredentialHash: '',
-    adminCredentialSalt: '',
-    landingConfig: { ...DEFAULT_LANDING_CONFIG },
-    pdfWatermarkConfig: { ...DEFAULT_PDF_WATERMARK_CONFIG },
-    users: [],
-    jalur: [],
-    jalurPhotos: [],
-    events: [],
-    rounds: [],
-    matches: [],
-    announcements: [],
-    auditLogs: [],
-  };
-}
-
-function ensureDataDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-}
-
-function loadDb(): AppDatabase {
-  ensureDataDir();
-  if (!fs.existsSync(DB_PATH)) {
-    const initial = createEmptyDb();
-    saveDb(initial);
-    return initial;
-  }
-  try {
-    const raw = fs.readFileSync(DB_PATH, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<AppDatabase>;
-    return {
-      version: typeof parsed.version === 'number' ? parsed.version : 1,
-      adminCredentialHash: typeof parsed.adminCredentialHash === 'string' ? parsed.adminCredentialHash : '',
-      adminCredentialSalt: typeof parsed.adminCredentialSalt === 'string' ? parsed.adminCredentialSalt : '',
-      landingConfig: normalizeLandingConfig(parsed.landingConfig),
-      pdfWatermarkConfig: normalizePdfWatermarkConfig(parsed.pdfWatermarkConfig),
-      users: Array.isArray(parsed.users)
-        ? parsed.users.map((u) => ({
-            ...u,
-            tokenVersion: typeof u.tokenVersion === 'number' ? u.tokenVersion : 1,
-            passwordResetRequestedAt:
-              typeof u.passwordResetRequestedAt === 'number' ? u.passwordResetRequestedAt : null,
-          }))
-        : [],
-      jalur: Array.isArray(parsed.jalur)
-        ? parsed.jalur.map((j) => ({
-            ...j,
-            kabupatenAsal: typeof j.kabupatenAsal === 'string' ? j.kabupatenAsal : '',
-            alamatSingkat: typeof j.alamatSingkat === 'string' ? j.alamatSingkat : '',
-          }))
-        : [],
-      jalurPhotos: Array.isArray(parsed.jalurPhotos) ? parsed.jalurPhotos : [],
-      events: Array.isArray(parsed.events)
-        ? parsed.events.map((ev) => ({
-            ...ev,
-            tanggalSelesai: typeof ev.tanggalSelesai === 'string' ? ev.tanggalSelesai : ev.tanggalMulai || '',
-          }))
-        : [],
-      rounds: Array.isArray(parsed.rounds)
-        ? parsed.rounds.map((r) => ({
-            ...r,
-            dayNumber: typeof r.dayNumber === 'number' && r.dayNumber >= 1 ? r.dayNumber : 1,
-          }))
-        : [],
-      matches: Array.isArray(parsed.matches)
-        ? parsed.matches.map((m) => ({
-            ...m,
-            isRacing: Boolean(m.isRacing) && m.winnerSide === 'none' && !m.isBay,
-            keterangan: typeof m.keterangan === 'string' ? m.keterangan : '',
-          }))
-        : [],
-      announcements: Array.isArray(parsed.announcements) ? parsed.announcements : [],
-      auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
-    };
-  } catch {
-    return createEmptyDb();
-  }
-}
-
-function saveDb(db: AppDatabase): void {
-  ensureDataDir();
-  const tmpPath = `${DB_PATH}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
-  fs.renameSync(tmpPath, DB_PATH);
-}
-
-let store: AppDatabase = loadDb();
-
-function commitDb(): void {
-  store.version += 1;
-  saveDb(store);
-}
-
-// --- Security & Validation Helpers ---
-
-function cleanStr(val: unknown, maxLen: number): string {
-  if (typeof val !== 'string') return '';
-  return val.trim().slice(0, maxLen);
-}
-
-function isValidIdParam(id: unknown): id is string {
-  return typeof id === 'string' && id.length >= 1 && id.length <= 128 && LIMITS.ID_PATTERN.test(id);
-}
-
-function isSafeImageUrl(val: unknown): val is string {
-  if (typeof val !== 'string') return false;
-  const trimmed = val.trim();
-  if (!trimmed) return true;
-  if (trimmed.length > LIMITS.IMAGE_URL_MAX) return false;
-  if (/^https?:\/\/\S+$/i.test(trimmed)) return trimmed.length <= 1500;
-  if (/^\/src\/assets\/[a-zA-Z0-9_./-]+$/.test(trimmed)) return trimmed.length <= 500;
-  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) return true;
-  return false;
-}
-
-function newId(prefix = 'id'): string {
-  return `${prefix}_${crypto.randomBytes(8).toString('hex')}`;
-}
-
-function hashPassword(password: string, salt?: string): { hash: string; salt: string } {
-  const usedSalt = salt || crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, usedSalt, 64).toString('hex');
-  return { hash: derived, salt: usedSalt };
-}
-
-function verifyPasswordHash(password: string, storedHash: string, storedSalt: string): boolean {
-  if (!storedHash || !storedSalt) return false;
-  const derived = crypto.scryptSync(password, storedSalt, 64);
-  const expected = Buffer.from(storedHash, 'hex');
-  if (derived.length !== expected.length) return false;
-  return crypto.timingSafeEqual(derived, expected);
-}
-
-function verifyEnvPassword(password: string, envPassword: string): boolean {
-  const a = crypto.createHash('sha256').update(password).digest();
-  const b = crypto.createHash('sha256').update(envPassword).digest();
-  return crypto.timingSafeEqual(a, b);
-}
-
-function signSessionToken(uid: string, tokenVersion = 1): string {
-  const payload = Buffer.from(
-    JSON.stringify({
-      uid,
-      tv: tokenVersion,
-      exp: Date.now() + SESSION_TTL_MS,
-      nonce: crypto.randomBytes(8).toString('hex'),
-    }),
-    'utf8'
-  ).toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
-  return `${payload}.${sig}`;
-}
-
-function verifySessionToken(token: string): { uid: string; tv: number } | null {
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const [payload, sig] = parts;
-  if (!payload || !sig) return null;
-  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
-  const sigBuf = Buffer.from(sig, 'utf8');
-  const expectedBuf = Buffer.from(expectedSig, 'utf8');
-  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
-    return null;
-  }
-  try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
-      uid?: string;
-      tv?: number;
-      exp?: number;
-    };
-    if (!parsed.uid || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) {
-      return null;
-    }
-    return {
-      uid: parsed.uid,
-      tv: typeof parsed.tv === 'number' ? parsed.tv : 1,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function sanitizeUser(u: StoredUser) {
-  return {
-    uid: u.uid,
-    displayName: u.displayName,
-    email: u.email,
-    photoURL: u.photoURL,
-    department: u.department,
-    phone: u.phone,
-    role: u.role,
-    status: u.status,
-    approvalStatus: u.approvalStatus,
-    passwordResetRequestedAt: u.passwordResetRequestedAt || null,
-    createdAt: u.createdAt,
-    updatedAt: u.updatedAt,
-  };
-}
-
-function isBootstrappedAdminEmail(email: string): boolean {
-  return email.trim().toLowerCase() === ADMIN_EMAIL;
-}
-
-function isUserAdmin(u: StoredUser): boolean {
-  return isBootstrappedAdminEmail(u.email) || u.role === 'admin';
-}
-
-function isUserApproved(u: StoredUser): boolean {
-  return u.status === 'active' && (isUserAdmin(u) || u.approvalStatus === 'approved');
-}
-
-function getEnvAdminPassword(): string {
-  return (process.env.ADMIN_PASSWORD || '').trim();
-}
-
-function needsAdminBootstrap(): boolean {
-  return !getEnvAdminPassword() && !store.adminCredentialHash;
-}
-
-function appendAuditLog(
-  actorId: string,
-  actorName: string,
-  action: string,
-  targetId: string,
-  targetLabel: string,
-  details: string
-): void {
-  store.auditLogs.unshift({
-    id: newId('log'),
-    actorId,
-    actorName: cleanStr(actorName, LIMITS.DISPLAY_NAME_MAX) || 'Administrator',
-    action: cleanStr(action, LIMITS.AUDIT_ACTION_MAX),
-    targetId,
-    targetLabel: cleanStr(targetLabel, LIMITS.AUDIT_TARGET_LABEL_MAX) || targetId,
-    details: cleanStr(details, LIMITS.AUDIT_DETAILS_MAX),
-    createdAt: Date.now(),
-  });
-  if (store.auditLogs.length > 300) {
-    store.auditLogs = store.auditLogs.slice(0, 300);
-  }
-}
-
-function recalculateAllJalurPointsInStore(): void {
-  const eventPointsMap = new Map<string, number>();
-  const eventParticipationCount = new Map<string, number>();
-
-  for (const ev of store.events) {
-    eventPointsMap.set(ev.id, Number(ev.winPoints) || 0);
-    for (const jId of ev.participantIds || []) {
-      eventParticipationCount.set(jId, (eventParticipationCount.get(jId) || 0) + 1);
-    }
-  }
-
-  const winsMap = new Map<string, number>();
-  const pointsMap = new Map<string, number>();
-
-  for (const m of store.matches) {
-    if ((m.winnerSide === 'kiri' || m.winnerSide === 'kanan') && m.winnerJalurId) {
-      const pts = eventPointsMap.get(m.eventId) || 0;
-      winsMap.set(m.winnerJalurId, (winsMap.get(m.winnerJalurId) || 0) + 1);
-      pointsMap.set(m.winnerJalurId, (pointsMap.get(m.winnerJalurId) || 0) + pts);
-    }
-  }
-
+  const bothDecided = mainCurr.every((m) => m.winnerSide === 'kiri' || m.winnerSide === 'kanan');
+  const nextRoundNum = roundNumber + 1;
+  let nextRound = roundRows.find((r) => r.roundNumber === nextRoundNum);
+  const nextMatches = matchRows
+    .filter((m) => m.roundNumber === nextRoundNum)
+    .sort((a, b) => a.matchOrder - b.matchOrder);
   const now = Date.now();
-  for (const j of store.jalur) {
-    const nextWins = winsMap.get(j.id) || 0;
-    const nextPoints = pointsMap.get(j.id) || 0;
-    const nextEvents = eventParticipationCount.get(j.id) || 0;
-    if (j.totalWins !== nextWins || j.totalPoints !== nextPoints || j.totalEvents !== nextEvents) {
-      j.totalWins = nextWins;
-      j.totalPoints = nextPoints;
-      j.totalEvents = nextEvents;
-      j.updatedAt = now;
-    }
-  }
-}
 
-function formatJalurAsal(j: StoredJalur): string {
-  return [j.desaAsal, j.kecamatanAsal, j.kabupatenAsal].filter(Boolean).join(', ');
-}
-
-function cleanupEmptyWaitingSlotsForJalur(
-  eventId: string,
-  roundNumber: number,
-  jalurId: string,
-  excludeMatchId?: string
-): void {
-  if (!jalurId) return;
-  store.matches = store.matches.filter((m) => {
-    if (m.id === excludeMatchId) return true;
-    if (m.eventId !== eventId || m.roundNumber !== roundNumber) return true;
-    const isWaitingSolo = !m.isBay && !m.jalurKananId && m.jalurKiriId === jalurId;
-    return !isWaitingSolo;
-  });
-}
-
-function removeJalurFromSubsequentRounds(
-  eventId: string,
-  fromRoundNumber: number,
-  jalurId: string
-): void {
-  if (!jalurId) return;
-  const affectedMatches = store.matches
-    .filter(
-      (m) =>
-        m.eventId === eventId &&
-        m.roundNumber > fromRoundNumber &&
-        (m.jalurKiriId === jalurId || m.jalurKananId === jalurId)
-    )
-    .sort((a, b) => a.roundNumber - b.roundNumber);
-
-  for (const m of affectedMatches) {
-    if (m.winnerJalurId === jalurId) {
-      removeJalurFromSubsequentRounds(eventId, m.roundNumber, jalurId);
-    }
-
-    if (!m.jalurKananId && m.jalurKiriId === jalurId) {
-      store.matches = store.matches.filter((item) => item.id !== m.id);
-      continue;
-    }
-
-    if (m.winnerSide === 'none') {
-      if (m.jalurKananId === jalurId) {
-        m.jalurKananId = '';
-        m.jalurKananName = '';
-        m.jalurKananAsal = '';
-        m.updatedAt = Date.now();
-      } else if (m.jalurKiriId === jalurId && m.jalurKananId) {
-        m.jalurKiriId = m.jalurKananId;
-        m.jalurKiriName = m.jalurKananName;
-        m.jalurKiriAsal = m.jalurKananAsal;
-        m.jalurKananId = '';
-        m.jalurKananName = '';
-        m.jalurKananAsal = '';
-        m.updatedAt = Date.now();
+  if (!bothDecided) {
+    const activeSemiJalur = new Set<string>();
+    for (const sm of mainCurr) {
+      if (sm.winnerSide !== 'none') {
+        const wId = sm.winnerSide === 'kiri' ? sm.jalurKiriId : sm.jalurKananId;
+        const lId = sm.winnerSide === 'kiri' ? sm.jalurKananId : sm.jalurKiriId;
+        if (wId) activeSemiJalur.add(wId);
+        if (lId) activeSemiJalur.add(lId);
       }
     }
-  }
-}
-
-function ensureBootstrappedAdminUserRecord(hash = '', salt = ''): StoredUser {
-  const existing = store.users.find((u) => u.email.toLowerCase() === ADMIN_EMAIL);
-  const now = Date.now();
-  if (existing) {
-    existing.role = 'admin';
-    existing.approvalStatus = 'approved';
-    existing.status = 'active';
-    if (hash && salt) {
-      existing.passwordHash = hash;
-      existing.passwordSalt = salt;
+    for (const nm of nextMatches) {
+      if (
+        (nm.matchType === 'perebutan_juara_3_4' || nm.matchType === 'perebutan_juara_3_4_cabut_undi') &&
+        nm.winnerSide === 'none'
+      ) {
+        const keepKiri = Boolean(nm.jalurKiriId && activeSemiJalur.has(nm.jalurKiriId));
+        const keepKanan = Boolean(nm.jalurKananId && activeSemiJalur.has(nm.jalurKananId));
+        if (!keepKiri || !keepKanan) {
+          await db
+            .update(matches)
+            .set({
+              ...(keepKiri ? {} : { jalurKiriId: '', jalurKiriName: '', jalurKiriAsal: '' }),
+              ...(keepKanan ? {} : { jalurKananId: '', jalurKananName: '', jalurKananAsal: '' }),
+              updatedAt: now,
+            })
+            .where(eq(matches.id, nm.id));
+        }
+      }
     }
-    existing.updatedAt = now;
-    return existing;
+    return;
   }
 
-  const created: StoredUser = {
-    uid: newId('usr'),
-    displayName: 'Administrator',
-    email: ADMIN_EMAIL,
-    photoURL: '',
-    department: 'Panitia Undian Pacu',
-    phone: '',
-    role: 'admin',
-    status: 'active',
-    approvalStatus: 'approved',
-    passwordHash: hash,
-    passwordSalt: salt,
-    tokenVersion: 1,
-    passwordResetRequestedAt: null,
-    createdAt: now,
-    updatedAt: now,
+  const pick = (m: typeof matches.$inferSelect, winner: boolean) => {
+    const side = winner ? m.winnerSide : m.winnerSide === 'kiri' ? 'kanan' : 'kiri';
+    return side === 'kiri'
+      ? { id: m.jalurKiriId, name: m.jalurKiriName, asal: m.jalurKiriAsal }
+      : { id: m.jalurKananId, name: m.jalurKananName, asal: m.jalurKananAsal };
   };
-  store.users.unshift(created);
-  return created;
-}
 
-// --- Express Middleware ---
+  const w1 = pick(mainCurr[0], true);
+  const l1 = pick(mainCurr[0], false);
+  const w2 = pick(mainCurr[1], true);
+  const l2 = pick(mainCurr[1], false);
 
-interface AuthedRequest extends Request {
-  authUser?: StoredUser;
-}
-
-function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
-  const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Sesi login diperlukan.' });
-    return;
+  if (!nextRound) {
+    const newRndId = newId('rnd');
+    const insertedRound = {
+      id: newRndId,
+      eventId,
+      dayNumber: currRound?.dayNumber || 1,
+      roundNumber: nextRoundNum,
+      roundName: 'Final & Juara 3-4',
+      targetJalurCount: 4,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.insert(rounds).values(insertedRound);
+    await db
+      .update(events)
+      .set({
+        currentRound: Math.max(ev.currentRound, nextRoundNum),
+        updatedAt: now,
+      })
+      .where(eq(events.id, eventId));
+    nextRound = insertedRound;
   }
-  const token = authHeader.slice(7).trim();
-  const verified = verifySessionToken(token);
-  if (!verified) {
-    res.status(401).json({ error: 'Sesi login tidak valid atau sudah berakhir.' });
-    return;
+
+  const existingThird = nextMatches.find(
+    (m) => m.matchType === 'perebutan_juara_3_4' || m.matchType === 'perebutan_juara_3_4_cabut_undi'
+  );
+  const existingFinal = nextMatches.find((m) => !isSpecialPlayoffType(m.matchType));
+
+  const usedOrders = new Set(nextMatches.map((m) => m.matchOrder));
+  const nextFreeOrder = () => {
+    let o = 1;
+    while (usedOrders.has(o)) o += 1;
+    usedOrders.add(o);
+    return o;
+  };
+
+  if (!existingThird) {
+    await db.insert(matches).values({
+      id: newId('mch'),
+      eventId,
+      roundId: nextRound.id,
+      roundNumber: nextRoundNum,
+      matchOrder: nextFreeOrder(),
+      jalurKiriId: l1.id,
+      jalurKiriName: l1.name,
+      jalurKiriAsal: l1.asal,
+      jalurKananId: l2.id,
+      jalurKananName: l2.name,
+      jalurKananAsal: l2.asal,
+      isBay: false,
+      isRacing: false,
+      matchType: 'perebutan_juara_3_4',
+      winnerSide: 'none',
+      winnerJalurId: '',
+      winnerJalurName: '',
+      keterangan: 'Perebutan Juara 3 & 4 (Kalah Semifinal)',
+      createdAt: now,
+      updatedAt: now,
+    });
+  } else if (existingThird.winnerSide === 'none') {
+    await db
+      .update(matches)
+      .set({
+        jalurKiriId: l1.id,
+        jalurKiriName: l1.name,
+        jalurKiriAsal: l1.asal,
+        jalurKananId: l2.id,
+        jalurKananName: l2.name,
+        jalurKananAsal: l2.asal,
+        isBay: false,
+        updatedAt: now,
+      })
+      .where(eq(matches.id, existingThird.id));
   }
-  const user = store.users.find((u) => u.uid === verified.uid);
-  if (!user || (user.tokenVersion || 1) !== verified.tv) {
-    res.status(401).json({ error: 'Sesi login sudah berakhir atau sandi telah diperbarui.' });
-    return;
+
+  if (!existingFinal) {
+    await db.insert(matches).values({
+      id: newId('mch'),
+      eventId,
+      roundId: nextRound.id,
+      roundNumber: nextRoundNum,
+      matchOrder: nextFreeOrder(),
+      jalurKiriId: w1.id,
+      jalurKiriName: w1.name,
+      jalurKiriAsal: w1.asal,
+      jalurKananId: w2.id,
+      jalurKananName: w2.name,
+      jalurKananAsal: w2.asal,
+      isBay: false,
+      isRacing: false,
+      matchType: 'regular',
+      winnerSide: 'none',
+      winnerJalurId: '',
+      winnerJalurName: '',
+      keterangan: 'Final (Perebutan Juara 1 & 2)',
+      createdAt: now,
+      updatedAt: now,
+    });
+  } else if (existingFinal.winnerSide === 'none' && !existingFinal.isBay) {
+    await db
+      .update(matches)
+      .set({
+        jalurKiriId: w1.id,
+        jalurKiriName: w1.name,
+        jalurKiriAsal: w1.asal,
+        jalurKananId: w2.id,
+        jalurKananName: w2.name,
+        jalurKananAsal: w2.asal,
+        isBay: false,
+        updatedAt: now,
+      })
+      .where(eq(matches.id, existingFinal.id));
   }
-  req.authUser = user;
-  next();
 }
 
-function requireApproved(req: AuthedRequest, res: Response, next: NextFunction): void {
-  requireAuth(req, res, () => {
-    const u = req.authUser!;
-    if (!isUserApproved(u)) {
-      res.status(403).json({ error: 'Akun Anda belum mendapatkan persetujuan ACC Administrator atau sedang ditangguhkan.' });
-      return;
-    }
-    next();
-  });
-}
-
-function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
-  requireAuth(req, res, () => {
-    const u = req.authUser!;
-    if (u.status !== 'active' || !isUserAdmin(u)) {
-      res.status(403).json({ error: 'Akses ditolak. Diperlukan hak akses Administrator.' });
-      return;
-    }
-    next();
-  });
+function parseTukangArray(raw: unknown): TukangMember[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .slice(0, 80)
+    .map((item) => ({
+      nama: cleanStr(item.nama, 80),
+      peran: cleanStr(item.peran || 'Anggota', 60) || 'Anggota',
+    }))
+    .filter((t) => t.nama.length >= 1);
 }
 
 async function startServer(): Promise<void> {
+  await seedInitialDataIfEmptyDb();
+
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '2mb' }));
 
-  // --- Public Pre-Login Config Route ---
+  // --- Public Pre-Login Config & Portal Routes ---
 
-  app.get('/api/public/landing', (_req, res) => {
-    res.json({
-      version: store.version,
-      landingConfig: store.landingConfig,
-    });
+  app.get('/api/public/landing', async (_req, res) => {
+    try {
+      const data = await getLandingConfigDb();
+      res.json(data);
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memuat konfigurasi tampilan halaman depan.');
+    }
   });
 
-  // --- Auth Routes ---
+  app.get('/api/public/portal', async (_req, res) => {
+    try {
+      const data = await getPublicPortalDataDb(false);
+      res.json(data);
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memuat data portal publik.');
+    }
+  });
+
+  app.get('/api/public/events/:eventId/draw', async (req, res) => {
+    const { eventId } = req.params;
+    if (!isValidIdParam(eventId)) {
+      res.status(400).json({ error: 'ID iven tidak valid.' });
+      return;
+    }
+    try {
+      const portalSettings = await getPortalSettingsDb();
+      if (!portalSettings.publicEventsEnabled) {
+        res.status(403).json({ error: 'Akses iven publik sedang dinonaktifkan admin. Silakan login terlebih dahulu.' });
+        return;
+      }
+      const data = await getEventDrawDb(eventId);
+      res.json(data);
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memuat bagan undian publik.');
+    }
+  });
+
+  app.get('/api/public/jalur/:jalurId/matches', async (req, res) => {
+    const { jalurId } = req.params;
+    if (!isValidIdParam(jalurId)) {
+      res.status(400).json({ error: 'ID jalur tidak valid.' });
+      return;
+    }
+    try {
+      const portalSettings = await getPortalSettingsDb();
+      if (!portalSettings.publicEventsEnabled) {
+        res.status(403).json({ error: 'Akses publik sedang dinonaktifkan admin.' });
+        return;
+      }
+      const data = await getJalurMatchesDb(jalurId);
+      res.json(data);
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memuat riwayat pertandingan jalur.');
+    }
+  });
+
+  app.get('/api/public/head-to-head', async (req, res) => {
+    const jalurAId = typeof req.query.jalurA === 'string' ? req.query.jalurA.trim() : '';
+    const jalurBId = typeof req.query.jalurB === 'string' ? req.query.jalurB.trim() : '';
+    if (!isValidIdParam(jalurAId) || !isValidIdParam(jalurBId) || jalurAId === jalurBId) {
+      res.status(400).json({ error: 'Pilih dua jalur berbeda yang valid.' });
+      return;
+    }
+    try {
+      const portalSettings = await getPortalSettingsDb();
+      if (!portalSettings.publicEventsEnabled) {
+        res.status(403).json({ error: 'Akses publik sedang dinonaktifkan admin.' });
+        return;
+      }
+      const data = await getHeadToHeadDb(jalurAId, jalurBId);
+      res.json(data);
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memuat data Head to Head publik.');
+    }
+  });
 
   app.get('/api/auth/admin-status', (_req, res) => {
     res.json({
       adminEmail: ADMIN_EMAIL,
-      needsBootstrap: needsAdminBootstrap(),
-      envOverrideActive: Boolean(getEnvAdminPassword()),
+      needsBootstrap: false,
+      envOverrideActive: false,
     });
   });
 
-  app.post('/api/auth/admin-bootstrap', (req, res) => {
-    if (!needsAdminBootstrap()) {
-      res.status(409).json({ error: 'Kata sandi Administrator sudah diaktifkan sebelumnya.' });
-      return;
+  // --- Authenticated Profile & Sync Routes ---
+
+  app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const version = await getDataVersion();
+      res.json({ user: mapDbUserToProfile(req.dbUser!), version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memuat profil pengguna.');
     }
-
-    const email = cleanStr(req.body?.email, LIMITS.EMAIL_MAX).toLowerCase();
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-
-    if (email !== ADMIN_EMAIL) {
-      res.status(400).json({ error: `Email Administrator awal harus ${ADMIN_EMAIL}.` });
-      return;
-    }
-    if (password.length < 6 || password.length > 128) {
-      res.status(400).json({ error: 'Kata sandi Administrator minimal 6 karakter.' });
-      return;
-    }
-
-    const { hash, salt } = hashPassword(password);
-    store.adminCredentialHash = hash;
-    store.adminCredentialSalt = salt;
-    const adminUser = ensureBootstrappedAdminUserRecord(hash, salt);
-    appendAuditLog(
-      adminUser.uid,
-      adminUser.displayName,
-      'Aktivasi Admin Pertama',
-      adminUser.uid,
-      adminUser.email,
-      'Kredensial Administrator lokal diaktifkan untuk pertama kali.'
-    );
-    commitDb();
-
-    const token = signSessionToken(adminUser.uid, adminUser.tokenVersion || 1);
-    res.json({ token, user: sanitizeUser(adminUser), version: store.version });
   });
 
-  app.post('/api/auth/login', (req, res) => {
-    const email = cleanStr(req.body?.email, LIMITS.EMAIL_MAX).toLowerCase();
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-
-    if (!email || !LIMITS.EMAIL_PATTERN.test(email) || !password) {
-      res.status(400).json({ error: 'Masukkan alamat email dan kata sandi yang valid.' });
-      return;
+  app.get('/api/sync', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const version = await getDataVersion();
+      res.json({ user: mapDbUserToProfile(req.dbUser!), version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menyinkronkan data sesi.');
     }
-
-    const envAdminPass = getEnvAdminPassword();
-
-    if (isBootstrappedAdminEmail(email)) {
-      if (envAdminPass) {
-        if (!verifyEnvPassword(password, envAdminPass)) {
-          res.status(401).json({ error: 'Email atau kata sandi tidak sesuai.' });
-          return;
-        }
-        const adminUser = ensureBootstrappedAdminUserRecord();
-        commitDb();
-        const token = signSessionToken(adminUser.uid, adminUser.tokenVersion || 1);
-        res.json({ token, user: sanitizeUser(adminUser), version: store.version });
-        return;
-      }
-
-      if (!store.adminCredentialHash || !store.adminCredentialSalt) {
-        res.status(401).json({
-          error: 'Akun Administrator belum diaktifkan. Silakan atur kata sandi admin pertama kali di formulir /admin1.',
-        });
-        return;
-      }
-
-      if (!verifyPasswordHash(password, store.adminCredentialHash, store.adminCredentialSalt)) {
-        res.status(401).json({ error: 'Email atau kata sandi tidak sesuai.' });
-        return;
-      }
-
-      const adminUser = ensureBootstrappedAdminUserRecord();
-      commitDb();
-      const token = signSessionToken(adminUser.uid, adminUser.tokenVersion || 1);
-      res.json({ token, user: sanitizeUser(adminUser), version: store.version });
-      return;
-    }
-
-    const found = store.users.find((u) => u.email.toLowerCase() === email);
-    if (!found || !verifyPasswordHash(password, found.passwordHash, found.passwordSalt)) {
-      res.status(401).json({ error: 'Email atau kata sandi tidak sesuai.' });
-      return;
-    }
-
-    const token = signSessionToken(found.uid, found.tokenVersion || 1);
-    res.json({ token, user: sanitizeUser(found), version: store.version });
   });
 
-  app.post('/api/auth/register', (req, res) => {
-    const displayName = cleanStr(req.body?.displayName, LIMITS.DISPLAY_NAME_MAX);
-    const email = cleanStr(req.body?.email, LIMITS.EMAIL_MAX).toLowerCase();
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-
-    if (displayName.length < LIMITS.DISPLAY_NAME_MIN) {
-      res.status(400).json({ error: 'Nama lengkap wajib diisi.' });
-      return;
-    }
-    if (!email || !LIMITS.EMAIL_PATTERN.test(email)) {
-      res.status(400).json({ error: 'Format alamat email tidak valid.' });
-      return;
-    }
-    if (isBootstrappedAdminEmail(email)) {
-      res.status(400).json({ error: 'Alamat email ini tidak dapat didaftarkan melalui formulir pengguna.' });
-      return;
-    }
-    if (password.length < 6 || password.length > 128) {
-      res.status(400).json({ error: 'Kata sandi minimal 6 karakter.' });
-      return;
-    }
-    if (store.users.some((u) => u.email.toLowerCase() === email)) {
-      res.status(409).json({ error: 'Alamat email ini sudah terdaftar. Silakan masuk menggunakan akun tersebut.' });
-      return;
-    }
-
-    const { hash, salt } = hashPassword(password);
-    const now = Date.now();
-    const newUser: StoredUser = {
-      uid: newId('usr'),
-      displayName,
-      email,
-      photoURL: '',
-      department: '',
-      phone: '',
-      role: 'user',
-      status: 'active',
-      approvalStatus: 'pending',
-      passwordHash: hash,
-      passwordSalt: salt,
-      tokenVersion: 1,
-      passwordResetRequestedAt: null,
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    store.users.unshift(newUser);
-    commitDb();
-
-    const token = signSessionToken(newUser.uid, newUser.tokenVersion || 1);
-    res.status(201).json({ token, user: sanitizeUser(newUser), version: store.version });
-  });
-
-  app.post('/api/auth/request-password-reset', (req, res) => {
-    const email = cleanStr(req.body?.email, LIMITS.EMAIL_MAX).toLowerCase();
-    if (!email || !LIMITS.EMAIL_PATTERN.test(email)) {
-      res.status(400).json({ error: 'Masukkan alamat email yang valid.' });
-      return;
-    }
-
-    const found = store.users.find(
-      (u) => u.email.toLowerCase() === email && !isBootstrappedAdminEmail(u.email) && u.status === 'active'
-    );
-    if (found) {
-      found.passwordResetRequestedAt = Date.now();
-      found.updatedAt = Date.now();
-      commitDb();
-    }
-
-    res.json({
-      ok: true,
-      message:
-        'Jika alamat email terdaftar dan aktif, permintaan reset sandi telah dikirim ke Administrator untuk diproses.',
-    });
-  });
-
-  app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
-    res.json({ user: sanitizeUser(req.authUser!), version: store.version });
-  });
-
-  app.get('/api/sync', requireAuth, (req: AuthedRequest, res) => {
-    res.json({ user: sanitizeUser(req.authUser!), version: store.version });
-  });
-
-  app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
-    const user = req.authUser!;
-    if (user.status !== 'active') {
+  app.patch('/api/profile', requireAuth, async (req: AuthRequest, res) => {
+    const dbUser = req.dbUser!;
+    if (dbUser.status !== 'active') {
       res.status(403).json({ error: 'Akun sedang ditangguhkan.' });
       return;
     }
+
     const displayName = cleanStr(req.body?.displayName, LIMITS.DISPLAY_NAME_MAX);
     const department = cleanStr(req.body?.department, LIMITS.DEPARTMENT_MAX);
     const phone = cleanStr(req.body?.phone, LIMITS.PHONE_MAX);
@@ -1078,121 +532,106 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    user.displayName = displayName;
-    user.department = department;
-    user.phone = phone;
-    user.updatedAt = Date.now();
-    commitDb();
-
-    res.json({ user: sanitizeUser(user), version: store.version });
+    try {
+      const updated = await updateUserProfileDb(dbUser.uid, displayName, department, phone);
+      res.json(updated);
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui profil pengguna.');
+    }
   });
 
-  app.post('/api/auth/change-password', requireAuth, (req: AuthedRequest, res) => {
-    const user = req.authUser!;
-    if (user.status !== 'active') {
-      res.status(403).json({ error: 'Akun sedang ditangguhkan.' });
+  // --- Suggestions (Auth / Approved Users) ---
+
+  app.get('/api/suggestions/mine', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(suggestions)
+        .where(eq(suggestions.userId, req.dbUser!.uid))
+        .orderBy(desc(suggestions.createdAt));
+      res.json({ items: rows.map(mapSuggestionRow) });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memuat riwayat saran Anda.');
+    }
+  });
+
+  app.post('/api/suggestions', requireAuth, async (req: AuthRequest, res) => {
+    const subject = cleanStr(req.body?.subject, LIMITS.SUGGESTION_SUBJECT_MAX);
+    const message = cleanStr(req.body?.message, LIMITS.SUGGESTION_MESSAGE_MAX);
+    if (subject.length < LIMITS.SUGGESTION_SUBJECT_MIN || message.length < LIMITS.SUGGESTION_MESSAGE_MIN) {
+      res.status(400).json({ error: 'Subjek (min 3 karakter) dan isi saran (min 5 karakter) wajib diisi.' });
       return;
     }
-
-    const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
-    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
-
-    if (newPassword.length < 6 || newPassword.length > 128) {
-      res.status(400).json({ error: 'Kata sandi baru minimal 6 karakter.' });
-      return;
-    }
-
-    if (isBootstrappedAdminEmail(user.email) && getEnvAdminPassword()) {
-      res.status(400).json({
-        error: 'Kata sandi Administrator sedang dikelola melalui variabel lingkungan ADMIN_PASSWORD.',
+    const now = Date.now();
+    const id = newId('sug');
+    try {
+      await db.insert(suggestions).values({
+        id,
+        userId: req.dbUser!.uid,
+        userName: req.dbUser!.displayName,
+        userEmail: req.dbUser!.email,
+        subject,
+        message,
+        status: 'Baru',
+        createdAt: now,
+        updatedAt: now,
       });
-      return;
+      const version = await bumpDataVersion();
+      res.status(201).json({ id, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal mengirim saran ke admin.');
     }
-
-    const currentValid =
-      isBootstrappedAdminEmail(user.email) && store.adminCredentialHash
-        ? verifyPasswordHash(currentPassword, store.adminCredentialHash, store.adminCredentialSalt)
-        : verifyPasswordHash(currentPassword, user.passwordHash, user.passwordSalt);
-
-    if (!currentValid) {
-      res.status(401).json({ error: 'Kata sandi saat ini tidak sesuai.' });
-      return;
-    }
-
-    const { hash, salt } = hashPassword(newPassword);
-    user.passwordHash = hash;
-    user.passwordSalt = salt;
-    user.tokenVersion = (user.tokenVersion || 1) + 1;
-    user.passwordResetRequestedAt = null;
-    user.updatedAt = Date.now();
-    if (isBootstrappedAdminEmail(user.email)) {
-      store.adminCredentialHash = hash;
-      store.adminCredentialSalt = salt;
-    }
-    commitDb();
-
-    const refreshedToken = signSessionToken(user.uid, user.tokenVersion);
-    res.json({ ok: true, token: refreshedToken, version: store.version });
   });
 
-  // --- Approved User Portal Read Routes ---
+  // --- Approved User Portal Read & Community Routes ---
 
-  app.get('/api/portal-data', requireApproved, (req: AuthedRequest, res) => {
-    const admin = isUserAdmin(req.authUser!);
-    const events = [...store.events].sort((a, b) => b.createdAt - a.createdAt);
-    const jalur = [...store.jalur].sort((a, b) => {
-      if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
-      if (b.totalWins !== a.totalWins) return b.totalWins - a.totalWins;
-      return a.namaJalur.localeCompare(b.namaJalur, 'id');
-    });
-    const jalurPhotos = [...store.jalurPhotos].sort((a, b) => b.createdAt - a.createdAt);
-    const announcements = store.announcements
-      .filter((a) => admin || a.published)
-      .sort((a, b) => b.createdAt - a.createdAt);
-
-    res.json({ version: store.version, events, jalur, jalurPhotos, announcements });
+  app.get('/api/portal-data', requireApproved, async (req: AuthRequest, res) => {
+    try {
+      const data = await getPortalDataDb(isUserAdmin(req.dbUser!));
+      res.json(data);
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memuat data portal utama.');
+    }
   });
 
-  app.get('/api/events/:eventId/draw', requireApproved, (req, res) => {
+  app.get('/api/events/:eventId/draw', requireApproved, async (req, res) => {
     const { eventId } = req.params;
     if (!isValidIdParam(eventId)) {
       res.status(400).json({ error: 'ID iven tidak valid.' });
       return;
     }
-    const rounds = store.rounds
-      .filter((r) => r.eventId === eventId)
-      .sort((a, b) => a.roundNumber - b.roundNumber);
-    const matches = store.matches
-      .filter((m) => m.eventId === eventId)
-      .sort((a, b) =>
-        a.roundNumber !== b.roundNumber ? a.roundNumber - b.roundNumber : a.matchOrder - b.matchOrder
-      );
-
-    res.json({
-      version: store.version,
-      rounds,
-      matches,
-      pdfWatermarkConfig: store.pdfWatermarkConfig,
-    });
+    try {
+      const data = await getEventDrawDb(eventId);
+      res.json(data);
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memuat bagan undian iven.');
+    }
   });
 
-  app.get('/api/watermark', requireApproved, (_req, res) => {
-    res.json({ version: store.version, pdfWatermarkConfig: store.pdfWatermarkConfig });
+  app.get('/api/watermark', requireApproved, async (_req, res) => {
+    try {
+      const data = await getWatermarkConfigDb();
+      res.json(data);
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memuat pengaturan kop dan watermark PDF.');
+    }
   });
 
-  app.get('/api/jalur/:jalurId/matches', requireApproved, (req, res) => {
+  app.get('/api/jalur/:jalurId/matches', requireApproved, async (req, res) => {
     const { jalurId } = req.params;
     if (!isValidIdParam(jalurId)) {
       res.status(400).json({ error: 'ID jalur tidak valid.' });
       return;
     }
-    const matches = store.matches
-      .filter((m) => m.jalurKiriId === jalurId || m.jalurKananId === jalurId)
-      .sort((a, b) => b.roundNumber - a.roundNumber);
-    res.json({ version: store.version, matches });
+    try {
+      const data = await getJalurMatchesDb(jalurId);
+      res.json(data);
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memuat riwayat pertandingan jalur.');
+    }
   });
 
-  app.get('/api/head-to-head', requireApproved, (req, res) => {
+  app.get('/api/head-to-head', requireApproved, async (req, res) => {
     const jalurAId = typeof req.query.jalurA === 'string' ? req.query.jalurA.trim() : '';
     const jalurBId = typeof req.query.jalurB === 'string' ? req.query.jalurB.trim() : '';
 
@@ -1204,97 +643,194 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'Jalur pertama dan kedua tidak boleh sama.' });
       return;
     }
+    try {
+      const data = await getHeadToHeadDb(jalurAId, jalurBId);
+      res.json(data);
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memuat data Head to Head.');
+    }
+  });
 
-    const jalurA = store.jalur.find((j) => j.id === jalurAId);
-    const jalurB = store.jalur.find((j) => j.id === jalurBId);
-    if (!jalurA || !jalurB) {
-      res.status(404).json({ error: 'Salah satu jalur tidak ditemukan.' });
+  // Requirement #2: Approved user submits gallery photo (pending ACC Admin)
+  app.post('/api/jalur/:jalurId/photos', requireApproved, async (req: AuthRequest, res) => {
+    const { jalurId } = req.params;
+    if (!isValidIdParam(jalurId)) {
+      res.status(400).json({ error: 'ID jalur tidak valid.' });
+      return;
+    }
+    const imageUrl = cleanStr(req.body?.imageUrl, LIMITS.IMAGE_URL_MAX);
+    const caption = cleanStr(req.body?.caption || '', LIMITS.CAPTION_MAX);
+    if (!imageUrl || imageUrl.length < 5 || !isSafeImageUrl(imageUrl)) {
+      res.status(400).json({ error: 'Unggahan foto atau tautan gambar tidak valid.' });
       return;
     }
 
-    const eventMap = new Map(store.events.map((e) => [e.id, e]));
-    const roundMap = new Map(store.rounds.map((r) => [r.id, r]));
-
-    const h2hMatches = store.matches
-      .filter(
-        (m) =>
-          (m.jalurKiriId === jalurAId && m.jalurKananId === jalurBId) ||
-          (m.jalurKiriId === jalurBId && m.jalurKananId === jalurAId)
-      )
-      .sort((a, b) => b.createdAt - a.createdAt)
-      .map((m) => {
-        const ev = eventMap.get(m.eventId);
-        const rnd = roundMap.get(m.roundId);
-        return {
-          ...m,
-          eventName: ev?.namaIven || 'Iven Pacu',
-          eventStatus: ev?.status || ('Berlangsung' as EventStatus),
-          eventLokasi: ev?.lokasi || '',
-          eventTanggal:
-            ev?.tanggalSelesai && ev.tanggalSelesai !== ev.tanggalMulai
-              ? `${ev.tanggalMulai} s/d ${ev.tanggalSelesai}`
-              : ev?.tanggalMulai || '',
-          winPoints: ev?.winPoints || 0,
-          dayNumber: rnd?.dayNumber || 1,
-          roundName: rnd?.roundName || `Putaran ${m.roundNumber}`,
-        };
+    try {
+      const jRows = await db.select().from(jalur).where(eq(jalur.id, jalurId)).limit(1);
+      if (!jRows[0]) {
+        res.status(404).json({ error: 'Jalur tidak ditemukan.' });
+        return;
+      }
+      const isAdminActor = isUserAdmin(req.dbUser!);
+      const id = newId('pho');
+      await db.insert(jalurPhotos).values({
+        id,
+        jalurId,
+        imageUrl,
+        caption,
+        uploadedBy: req.dbUser!.uid,
+        uploadedByName: req.dbUser!.displayName,
+        approvalStatus: isAdminActor ? 'approved' : 'pending',
+        createdAt: Date.now(),
       });
-
-    let aWins = 0;
-    let bWins = 0;
-    let pendingCount = 0;
-    for (const m of h2hMatches) {
-      if (m.winnerJalurId === jalurAId) aWins += 1;
-      else if (m.winnerJalurId === jalurBId) bWins += 1;
-      else pendingCount += 1;
+      const version = await bumpDataVersion();
+      res.status(201).json({
+        id,
+        approvalStatus: isAdminActor ? 'approved' : 'pending',
+        version,
+      });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal mengirim foto ke galeri jalur.');
     }
-
-    res.json({
-      version: store.version,
-      jalurA,
-      jalurB,
-      summary: {
-        totalMeetings: h2hMatches.length,
-        aWins,
-        bWins,
-        pendingCount,
-      },
-      matches: h2hMatches,
-    });
   });
 
-  // --- Admin Routes ---
-
-  app.get('/api/admin/overview', requireAdmin, (_req, res) => {
-    const users = [...store.users]
-      .sort((a, b) => b.createdAt - a.createdAt)
-      .map(sanitizeUser);
-    const events = [...store.events].sort((a, b) => b.createdAt - a.createdAt);
-    const jalur = [...store.jalur].sort((a, b) => {
-      if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
-      if (b.totalWins !== a.totalWins) return b.totalWins - a.totalWins;
-      return a.namaJalur.localeCompare(b.namaJalur, 'id');
-    });
-    const jalurPhotos = [...store.jalurPhotos].sort((a, b) => b.createdAt - a.createdAt);
-    const announcements = [...store.announcements].sort((a, b) => b.createdAt - a.createdAt);
-    const auditLogs = store.auditLogs.slice(0, 100);
-
-    res.json({
-      version: store.version,
-      users,
-      events,
-      jalur,
-      jalurPhotos,
-      announcements,
-      auditLogs,
-      landingConfig: store.landingConfig,
-      pdfWatermarkConfig: store.pdfWatermarkConfig,
-    });
+  // Gamification Predictions & Rewards
+  app.get('/api/predictions', requireApproved, async (req: AuthRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(predictions)
+        .where(eq(predictions.userId, req.dbUser!.uid))
+        .orderBy(desc(predictions.createdAt));
+      res.json({ items: rows.map(mapPredictionRow) });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memuat riwayat tebak pemenang.');
+    }
   });
 
-  // --- Pre-Login Landing Config Admin Routes ---
+  app.post('/api/predictions', requireApproved, async (req: AuthRequest, res) => {
+    const eventId = cleanStr(req.body?.eventId, 128);
+    const matchId = cleanStr(req.body?.matchId, 128);
+    const predictedJalurId = cleanStr(req.body?.predictedJalurId, 128);
+    if (!isValidIdParam(eventId) || !isValidIdParam(matchId) || !isValidIdParam(predictedJalurId)) {
+      res.status(400).json({ error: 'Parameter prediksi tidak valid.' });
+      return;
+    }
+    try {
+      const mRows = await db.select().from(matches).where(eq(matches.id, matchId)).limit(1);
+      const m = mRows[0];
+      if (!m || m.isBay || m.winnerSide !== 'none') {
+        res.status(400).json({ error: 'Hilir sudah selesai atau tidak valid untuk ditebak.' });
+        return;
+      }
+      if (predictedJalurId !== m.jalurKiriId && predictedJalurId !== m.jalurKananId) {
+        res.status(400).json({ error: 'Jalur pilihan tidak bertanding pada hilir ini.' });
+        return;
+      }
+      const predictedJalurName =
+        predictedJalurId === m.jalurKiriId ? m.jalurKiriName : m.jalurKananName;
 
-  app.put('/api/admin/landing', requireAdmin, (req: AuthedRequest, res) => {
+      const existing = await db
+        .select()
+        .from(predictions)
+        .where(and(eq(predictions.userId, req.dbUser!.uid), eq(predictions.matchId, matchId)))
+        .limit(1);
+
+      const now = Date.now();
+      if (existing[0]) {
+        await db
+          .update(predictions)
+          .set({ predictedJalurId, predictedJalurName, updatedAt: now })
+          .where(eq(predictions.id, existing[0].id));
+        const version = await bumpDataVersion();
+        res.json({ id: existing[0].id, version });
+        return;
+      }
+
+      const id = newId('prd');
+      await db.insert(predictions).values({
+        id,
+        userId: req.dbUser!.uid,
+        userName: req.dbUser!.displayName,
+        eventId,
+        matchId,
+        predictedJalurId,
+        predictedJalurName,
+        status: 'pending',
+        pointsAwarded: 0,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const version = await bumpDataVersion();
+      res.status(201).json({ id, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menyimpan tebakan pemenang.');
+    }
+  });
+
+  app.get('/api/rewards/redemptions', requireApproved, async (req: AuthRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(rewardRedemptions)
+        .where(eq(rewardRedemptions.userId, req.dbUser!.uid))
+        .orderBy(desc(rewardRedemptions.createdAt));
+      res.json({ items: rows.map(mapRedemptionRow) });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memuat riwayat penukaran poin.');
+    }
+  });
+
+  app.post('/api/rewards/redeem', requireApproved, async (req: AuthRequest, res) => {
+    const rewardId = cleanStr(req.body?.rewardId, 80);
+    const rewardItem = DEFAULT_REWARD_CATALOG.find((r) => r.id === rewardId);
+    if (!rewardItem) {
+      res.status(404).json({ error: 'Item hadiah tidak ditemukan.' });
+      return;
+    }
+    try {
+      const dbUser = req.dbUser!;
+      if ((dbUser.points || 0) < rewardItem.costPoints) {
+        res.status(400).json({ error: `Poin Anda belum mencukupi (${rewardItem.costPoints} poin diperlukan).` });
+        return;
+      }
+      const now = Date.now();
+      const nextPoints = (dbUser.points || 0) - rewardItem.costPoints;
+      await db
+        .update(users)
+        .set({ points: nextPoints, updatedAt: now })
+        .where(eq(users.uid, dbUser.uid));
+
+      const id = newId('rdm');
+      await db.insert(rewardRedemptions).values({
+        id,
+        userId: dbUser.uid,
+        userName: dbUser.displayName,
+        rewardId: rewardItem.id,
+        rewardTitle: rewardItem.title,
+        costPoints: rewardItem.costPoints,
+        status: 'Diproses Panitia',
+        createdAt: now,
+      });
+      const version = await bumpDataVersion();
+      res.status(201).json({ id, remainingPoints: nextPoints, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menukar poin hadiah.');
+    }
+  });
+
+  // --- Admin Overview & Settings Routes ---
+
+  app.get('/api/admin/overview', requireAdmin, async (_req, res) => {
+    try {
+      const data = await getAdminOverviewDb();
+      res.json(data);
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memuat ringkasan data administrator.');
+    }
+  });
+
+  app.put('/api/admin/landing', requireAdmin, async (req: AuthRequest, res) => {
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
     const brandTitle = cleanStr(body.brandTitle, LIMITS.LANDING_BRAND_MAX);
     const heroKicker = cleanStr(body.heroKicker ?? '', LIMITS.LANDING_KICKER_MAX);
@@ -1340,7 +876,7 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const updated: StoredLandingConfig = {
+    const updated: LandingConfig = normalizeLandingConfig({
       brandTitle,
       heroKicker,
       heroTitle,
@@ -1361,340 +897,385 @@ async function startServer(): Promise<void> {
       footerLeftText,
       footerRightText,
       updatedAt: Date.now(),
-    };
+    });
 
-    store.landingConfig = updated;
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Ubah Tampilan Sebelum Login',
-      'landing_config',
-      brandTitle,
-      `Tampilan & foto halaman sebelum login diperbarui oleh ${req.authUser!.displayName}.`
-    );
-    commitDb();
-    res.json({ ok: true, landingConfig: store.landingConfig, version: store.version });
+    try {
+      const version = await saveLandingConfigDb(updated);
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Ubah Tampilan Beranda',
+        'landing_config',
+        brandTitle,
+        `Tampilan beranda & hero diperbarui oleh ${req.dbUser!.displayName}.`
+      );
+      res.json({ ok: true, landingConfig: updated, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menyimpan tampilan beranda.');
+    }
   });
 
-  app.post('/api/admin/landing/reset', requireAdmin, (req: AuthedRequest, res) => {
-    store.landingConfig = {
-      ...DEFAULT_LANDING_CONFIG,
-      updatedAt: Date.now(),
-    };
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Reset Tampilan Sebelum Login',
-      'landing_config',
-      DEFAULT_LANDING_CONFIG.brandTitle,
-      'Tampilan & foto halaman sebelum login dikembalikan ke pengaturan bawaan.'
-    );
-    commitDb();
-    res.json({ ok: true, landingConfig: store.landingConfig, version: store.version });
+  app.post('/api/admin/landing/reset', requireAdmin, async (req: AuthRequest, res) => {
+    const resetCfg: LandingConfig = { ...DEFAULT_LANDING_CONFIG, updatedAt: Date.now() };
+    try {
+      const version = await saveLandingConfigDb(resetCfg);
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Reset Tampilan Beranda',
+        'landing_config',
+        DEFAULT_LANDING_CONFIG.brandTitle,
+        'Tampilan beranda dikembalikan ke pengaturan bawaan.'
+      );
+      res.json({ ok: true, landingConfig: resetCfg, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal mereset tampilan beranda.');
+    }
   });
 
-  // --- PDF Watermark Admin Routes ---
-
-  app.put('/api/admin/watermark', requireAdmin, (req: AuthedRequest, res) => {
-    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
-    const enabled = body.enabled === undefined ? true : Boolean(body.enabled);
-    const text = cleanStr(body.text ?? '', LIMITS.WATERMARK_TEXT_MAX);
-    const subtext = cleanStr(body.subtext ?? '', LIMITS.WATERMARK_SUBTEXT_MAX);
-    const colorRaw = body.color;
-    const layoutRaw = body.layout;
-    const opacityNum = Number(body.opacity);
-    const angleNum = Number(body.angle);
-    const fontSizeNum = Number(body.fontSize);
-
-    const kopHeaderLine =
-      body.kopHeaderLine === undefined
-        ? store.pdfWatermarkConfig.kopHeaderLine
-        : cleanStr(body.kopHeaderLine, LIMITS.KOP_HEADER_MAX);
-    const kopTitle =
-      body.kopTitle === undefined
-        ? store.pdfWatermarkConfig.kopTitle
-        : cleanStr(body.kopTitle, LIMITS.KOP_TITLE_MAX);
-    const kopSubLine =
-      body.kopSubLine === undefined
-        ? store.pdfWatermarkConfig.kopSubLine
-        : cleanStr(body.kopSubLine, LIMITS.KOP_SUBLINE_MAX);
-
-    const primaryRaw =
-      body.exportPrimaryColor === undefined
-        ? store.pdfWatermarkConfig.exportPrimaryColor
-        : String(body.exportPrimaryColor).trim().toUpperCase();
-    const accentRaw =
-      body.exportAccentColor === undefined
-        ? store.pdfWatermarkConfig.exportAccentColor
-        : String(body.exportAccentColor).trim().toUpperCase();
-
-    if (enabled && text.length < 2) {
-      res.status(400).json({ error: 'Teks watermark minimal 2 karakter saat watermark diaktifkan.' });
-      return;
+  app.put('/api/admin/sponsor', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const normalized = normalizeSponsorConfig({ ...(req.body || {}), updatedAt: Date.now() });
+      const version = await saveSponsorConfigDb(normalized);
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Ubah Slot Sponsor',
+        'sponsor_config',
+        normalized.enabled ? 'Aktif' : 'Nonaktif',
+        `Slot sponsor diperbarui (${normalized.sponsors.length} mitra, status: ${normalized.enabled ? 'Aktif' : 'Nonaktif'}).`
+      );
+      res.json({ ok: true, sponsorConfig: normalized, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menyimpan konfigurasi sponsor.');
     }
-    if (!['red', 'amber', 'slate', 'black'].includes(String(colorRaw))) {
-      res.status(400).json({ error: 'Warna watermark tidak valid.' });
-      return;
-    }
-    if (!['diagonal', 'tiled'].includes(String(layoutRaw))) {
-      res.status(400).json({ error: 'Tata letak watermark tidak valid.' });
-      return;
-    }
-    if (!HEX_COLOR_PATTERN.test(primaryRaw)) {
-      res.status(400).json({ error: 'Warna utama ekspor PDF harus berformat hex (mis. #991B1B).' });
-      return;
-    }
-    if (!HEX_COLOR_PATTERN.test(accentRaw)) {
-      res.status(400).json({ error: 'Warna aksen ekspor PDF harus berformat hex (mis. #F59E0B).' });
-      return;
-    }
-    if (
-      !Number.isFinite(opacityNum) ||
-      opacityNum < LIMITS.WATERMARK_OPACITY_MIN ||
-      opacityNum > LIMITS.WATERMARK_OPACITY_MAX
-    ) {
-      res.status(400).json({ error: 'Transparansi watermark harus antara 5% hingga 45%.' });
-      return;
-    }
-    if (
-      !Number.isFinite(angleNum) ||
-      angleNum < LIMITS.WATERMARK_ANGLE_MIN ||
-      angleNum > LIMITS.WATERMARK_ANGLE_MAX
-    ) {
-      res.status(400).json({ error: 'Sudut kemiringan watermark harus antara -60° hingga 60°.' });
-      return;
-    }
-    if (
-      !Number.isFinite(fontSizeNum) ||
-      fontSizeNum < LIMITS.WATERMARK_FONT_MIN ||
-      fontSizeNum > LIMITS.WATERMARK_FONT_MAX
-    ) {
-      res.status(400).json({ error: 'Ukuran font watermark harus antara 20 hingga 72 pt.' });
-      return;
-    }
-
-    store.pdfWatermarkConfig = {
-      enabled,
-      text: text || DEFAULT_PDF_WATERMARK_CONFIG.text,
-      subtext,
-      color: colorRaw as PdfWatermarkColor,
-      opacity: Number(opacityNum.toFixed(2)),
-      angle: Math.round(angleNum),
-      fontSize: Math.round(fontSizeNum),
-      layout: layoutRaw as PdfWatermarkLayout,
-      kopHeaderLine,
-      kopTitle,
-      kopSubLine,
-      exportPrimaryColor: primaryRaw,
-      exportAccentColor: accentRaw,
-      updatedAt: Date.now(),
-    };
-
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Ubah Pengaturan Kop, Warna & Watermark PDF',
-      'pdf_watermark',
-      store.pdfWatermarkConfig.kopHeaderLine || (store.pdfWatermarkConfig.enabled ? store.pdfWatermarkConfig.text : 'Nonaktif'),
-      `Kop/Warna (${primaryRaw}/${accentRaw}) & Watermark ${
-        store.pdfWatermarkConfig.enabled
-          ? `"${store.pdfWatermarkConfig.text}" (${store.pdfWatermarkConfig.layout}, ${Math.round(store.pdfWatermarkConfig.opacity * 100)}%)`
-          : 'nonaktif'
-      } disimpan.`
-    );
-    commitDb();
-    res.json({ ok: true, pdfWatermarkConfig: store.pdfWatermarkConfig, version: store.version });
   });
 
-  app.post('/api/admin/watermark/reset', requireAdmin, (req: AuthedRequest, res) => {
-    store.pdfWatermarkConfig = {
-      ...DEFAULT_PDF_WATERMARK_CONFIG,
-      updatedAt: Date.now(),
-    };
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Reset Pengaturan Kop, Warna & Watermark PDF',
-      'pdf_watermark',
-      DEFAULT_PDF_WATERMARK_CONFIG.text,
-      'Pengaturan kop, warna ekspor, dan watermark PDF dikembalikan ke bawaan sistem.'
-    );
-    commitDb();
-    res.json({ ok: true, pdfWatermarkConfig: store.pdfWatermarkConfig, version: store.version });
+  app.put('/api/admin/theme', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const normalized = normalizeThemeConfig({ ...(req.body || {}), updatedAt: Date.now() });
+      const version = await saveThemeConfigDb(normalized);
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Ubah Tema Warna Portal',
+        'theme_config',
+        normalized.presetId,
+        `Tema warna portal diubah ke "${normalized.presetId}".`
+      );
+      res.json({ ok: true, themeConfig: normalized, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menyimpan tema warna.');
+    }
   });
 
-  app.post('/api/admin/users/:uid/approval', requireAdmin, (req: AuthedRequest, res) => {
+  app.put('/api/admin/portal-settings', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const normalized = normalizePortalSettings({ ...(req.body || {}), updatedAt: Date.now() });
+      const version = await savePortalSettingsDb(normalized);
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Pengaturan Akses Iven Publik & Beranda',
+        'portal_settings',
+        normalized.publicEventsEnabled ? 'Publik Aktif' : 'Wajib Login',
+        `Menu Iven tanpa login: ${normalized.publicEventsEnabled ? 'Aktif untuk Semua' : 'Khusus Pengguna Login'}.`
+      );
+      res.json({ ok: true, portalSettings: normalized, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menyimpan pengaturan portal.');
+    }
+  });
+
+  app.put('/api/admin/watermark', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const existing = (await getWatermarkConfigDb()).pdfWatermarkConfig;
+      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const enabled = body.enabled === undefined ? true : Boolean(body.enabled);
+      const text = cleanStr(body.text ?? '', LIMITS.WATERMARK_TEXT_MAX);
+      const subtext = cleanStr(body.subtext ?? '', LIMITS.WATERMARK_SUBTEXT_MAX);
+      const colorRaw = body.color;
+      const layoutRaw = body.layout;
+      const opacityNum = Number(body.opacity);
+      const angleNum = Number(body.angle);
+      const fontSizeNum = Number(body.fontSize);
+
+      const kopHeaderLine =
+        body.kopHeaderLine === undefined
+          ? existing.kopHeaderLine
+          : cleanStr(body.kopHeaderLine, LIMITS.KOP_HEADER_MAX);
+      const kopTitle =
+        body.kopTitle === undefined ? existing.kopTitle : cleanStr(body.kopTitle, LIMITS.KOP_TITLE_MAX);
+      const kopSubLine =
+        body.kopSubLine === undefined ? existing.kopSubLine : cleanStr(body.kopSubLine, LIMITS.KOP_SUBLINE_MAX);
+
+      const primaryRaw =
+        body.exportPrimaryColor === undefined
+          ? existing.exportPrimaryColor
+          : String(body.exportPrimaryColor).trim().toUpperCase();
+      const accentRaw =
+        body.exportAccentColor === undefined
+          ? existing.exportAccentColor
+          : String(body.exportAccentColor).trim().toUpperCase();
+
+      if (enabled && text.length < 2) {
+        res.status(400).json({ error: 'Teks watermark minimal 2 karakter saat watermark diaktifkan.' });
+        return;
+      }
+      if (!['red', 'amber', 'slate', 'black'].includes(String(colorRaw))) {
+        res.status(400).json({ error: 'Warna watermark tidak valid.' });
+        return;
+      }
+      if (!['diagonal', 'tiled'].includes(String(layoutRaw))) {
+        res.status(400).json({ error: 'Tata letak watermark tidak valid.' });
+        return;
+      }
+      if (!HEX_COLOR_PATTERN.test(primaryRaw) || !HEX_COLOR_PATTERN.test(accentRaw)) {
+        res.status(400).json({ error: 'Warna utama/aksen ekspor PDF harus berformat hex (mis. #1E3A8A).' });
+        return;
+      }
+      if (
+        !Number.isFinite(opacityNum) ||
+        opacityNum < LIMITS.WATERMARK_OPACITY_MIN ||
+        opacityNum > LIMITS.WATERMARK_OPACITY_MAX ||
+        !Number.isFinite(angleNum) ||
+        angleNum < LIMITS.WATERMARK_ANGLE_MIN ||
+        angleNum > LIMITS.WATERMARK_ANGLE_MAX ||
+        !Number.isFinite(fontSizeNum) ||
+        fontSizeNum < LIMITS.WATERMARK_FONT_MIN ||
+        fontSizeNum > LIMITS.WATERMARK_FONT_MAX
+      ) {
+        res.status(400).json({ error: 'Parameter angka watermark tidak berada dalam batas wajar.' });
+        return;
+      }
+
+      const nextCfg: PdfWatermarkConfig = {
+        enabled,
+        text: text || DEFAULT_PDF_WATERMARK_CONFIG.text,
+        subtext,
+        color: colorRaw as PdfWatermarkColor,
+        opacity: Number(opacityNum.toFixed(2)),
+        angle: Math.round(angleNum),
+        fontSize: Math.round(fontSizeNum),
+        layout: layoutRaw as PdfWatermarkLayout,
+        kopHeaderLine,
+        kopTitle,
+        kopSubLine,
+        exportPrimaryColor: primaryRaw,
+        exportAccentColor: accentRaw,
+        updatedAt: Date.now(),
+      };
+
+      const version = await saveWatermarkConfigDb(nextCfg);
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Ubah Pengaturan Kop, Warna & Watermark PDF',
+        'pdf_watermark',
+        nextCfg.kopHeaderLine || nextCfg.text,
+        `Pengaturan kop & watermark diperbarui.`
+      );
+      res.json({ ok: true, pdfWatermarkConfig: nextCfg, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menyimpan pengaturan watermark PDF.');
+    }
+  });
+
+  app.post('/api/admin/watermark/reset', requireAdmin, async (req: AuthRequest, res) => {
+    const resetCfg: PdfWatermarkConfig = { ...DEFAULT_PDF_WATERMARK_CONFIG, updatedAt: Date.now() };
+    try {
+      const version = await saveWatermarkConfigDb(resetCfg);
+      res.json({ ok: true, pdfWatermarkConfig: resetCfg, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal mereset pengaturan watermark PDF.');
+    }
+  });
+
+  // --- Admin User Management Routes ---
+
+  app.post('/api/admin/users/:uid/approval', requireAdmin, async (req: AuthRequest, res) => {
     const targetUid = req.params.uid;
     const approvalStatus = req.body?.approvalStatus as ApprovalStatus;
     if (!isValidIdParam(targetUid) || !['pending', 'approved', 'rejected'].includes(approvalStatus)) {
       res.status(400).json({ error: 'Parameter persetujuan tidak valid.' });
       return;
     }
-    const target = store.users.find((u) => u.uid === targetUid);
-    if (!target) {
-      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
-      return;
+    try {
+      const target = await getUserByUidDb(targetUid);
+      if (!target) {
+        res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+        return;
+      }
+      const version = await updateUserApprovalDb(targetUid, approvalStatus);
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        approvalStatus === 'approved' ? 'ACC Login Pengguna' : 'Ubah Status ACC Pengguna',
+        target.uid,
+        target.displayName,
+        `Status ACC untuk ${target.email} diubah menjadi ${approvalStatus}.`
+      );
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui status ACC pengguna.');
     }
-    target.approvalStatus = approvalStatus;
-    target.updatedAt = Date.now();
-
-    const label =
-      approvalStatus === 'approved'
-        ? 'ACC Login Pengguna'
-        : approvalStatus === 'rejected'
-        ? 'Tolak Login Pengguna'
-        : 'Reset Status ACC';
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      label,
-      target.uid,
-      target.displayName,
-      `Status ACC untuk ${target.email} diubah menjadi ${approvalStatus}.`
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
   });
 
-  app.post('/api/admin/users/:uid/role', requireAdmin, (req: AuthedRequest, res) => {
+  app.post('/api/admin/users/:uid/role', requireAdmin, async (req: AuthRequest, res) => {
     const targetUid = req.params.uid;
     const newRole = req.body?.role as UserRole;
     if (!isValidIdParam(targetUid) || !['admin', 'user'].includes(newRole)) {
       res.status(400).json({ error: 'Peran tidak valid.' });
       return;
     }
-    const target = store.users.find((u) => u.uid === targetUid);
-    if (!target) {
-      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
-      return;
+    try {
+      const target = await getUserByUidDb(targetUid);
+      if (!target) {
+        res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+        return;
+      }
+      if (target.uid === req.dbUser!.uid || isBootstrappedAdminEmail(target.email)) {
+        res.status(400).json({ error: 'Tidak dapat mengubah peran Administrator utama atau diri sendiri.' });
+        return;
+      }
+      const version = await updateUserRoleDb(
+        targetUid,
+        newRole,
+        newRole === 'admin' ? 'approved' : undefined
+      );
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        newRole === 'admin' ? 'Promosi ke Admin' : 'Cabut Akses Admin',
+        target.uid,
+        target.displayName,
+        `Peran akun ${target.email} diubah menjadi ${newRole}.`
+      );
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui peran pengguna.');
     }
-    if (target.uid === req.authUser!.uid || isBootstrappedAdminEmail(target.email)) {
-      res.status(400).json({ error: 'Tidak dapat mengubah peran Administrator utama atau diri sendiri.' });
-      return;
-    }
-
-    const oldRole = target.role;
-    target.role = newRole;
-    if (newRole === 'admin') {
-      target.approvalStatus = 'approved';
-    }
-    target.updatedAt = Date.now();
-
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      newRole === 'admin' ? 'Promosi ke Admin' : 'Cabut Akses Admin',
-      target.uid,
-      target.displayName,
-      `Peran akun ${target.email} diubah dari ${oldRole} menjadi ${newRole}.`
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
   });
 
-  app.post('/api/admin/users/:uid/status', requireAdmin, (req: AuthedRequest, res) => {
+  app.post('/api/admin/users/:uid/status', requireAdmin, async (req: AuthRequest, res) => {
     const targetUid = req.params.uid;
     const newStatus = req.body?.status as AccountStatus;
     if (!isValidIdParam(targetUid) || !['active', 'suspended'].includes(newStatus)) {
       res.status(400).json({ error: 'Status keaktifan tidak valid.' });
       return;
     }
-    const target = store.users.find((u) => u.uid === targetUid);
-    if (!target) {
-      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
-      return;
+    try {
+      const target = await getUserByUidDb(targetUid);
+      if (!target) {
+        res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+        return;
+      }
+      if (target.uid === req.dbUser!.uid || isBootstrappedAdminEmail(target.email)) {
+        res.status(400).json({ error: 'Tidak dapat menangguhkan akun Administrator utama atau diri sendiri.' });
+        return;
+      }
+      const version = await updateUserStatusDb(targetUid, newStatus);
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui status keaktifan pengguna.');
     }
-    if (target.uid === req.authUser!.uid || isBootstrappedAdminEmail(target.email)) {
-      res.status(400).json({ error: 'Tidak dapat menangguhkan akun Administrator utama atau diri sendiri.' });
-      return;
-    }
-
-    target.status = newStatus;
-    target.updatedAt = Date.now();
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      newStatus === 'suspended' ? 'Tangguhkan Akun' : 'Aktifkan Akun',
-      target.uid,
-      target.displayName,
-      `Status akun ${target.email} diubah menjadi ${newStatus === 'active' ? 'Aktif' : 'Ditangguhkan'}.`
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
   });
 
-  app.patch('/api/admin/users/:uid/department', requireAdmin, (req: AuthedRequest, res) => {
+  app.patch('/api/admin/users/:uid/department', requireAdmin, async (req: AuthRequest, res) => {
     const targetUid = req.params.uid;
     if (!isValidIdParam(targetUid)) {
       res.status(400).json({ error: 'ID pengguna tidak valid.' });
       return;
     }
-    const target = store.users.find((u) => u.uid === targetUid);
-    if (!target) {
-      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
-      return;
+    try {
+      const target = await getUserByUidDb(targetUid);
+      if (!target) {
+        res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+        return;
+      }
+      const cleanDept = cleanStr(req.body?.department, LIMITS.DEPARTMENT_MAX);
+      const version = await updateUserDepartmentDb(targetUid, cleanDept);
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui asal/divisi pengguna.');
     }
-    const cleanDept = cleanStr(req.body?.department, LIMITS.DEPARTMENT_MAX);
-    target.department = cleanDept;
-    target.updatedAt = Date.now();
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Perbarui Asal / Divisi',
-      target.uid,
-      target.displayName,
-      `Asal/unit untuk ${target.email} ditetapkan ke "${cleanDept || 'Belum ditentukan'}".`
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
   });
 
-  app.post('/api/admin/users/:uid/reset-password', requireAdmin, (req: AuthedRequest, res) => {
+  // Requirement #1: Admin sets user profile avatar photo
+  app.patch('/api/admin/users/:uid/photo', requireAdmin, async (req: AuthRequest, res) => {
     const targetUid = req.params.uid;
-    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
     if (!isValidIdParam(targetUid)) {
       res.status(400).json({ error: 'ID pengguna tidak valid.' });
       return;
     }
-    if (newPassword.length < 6 || newPassword.length > 128) {
-      res.status(400).json({ error: 'Kata sandi baru minimal 6 karakter.' });
+    const photoUrl = cleanStr(req.body?.photoURL ?? '', LIMITS.IMAGE_URL_MAX);
+    if (!isSafeImageUrl(photoUrl)) {
+      res.status(400).json({ error: 'Format foto profil tidak valid.' });
       return;
     }
-    const target = store.users.find((u) => u.uid === targetUid);
-    if (!target) {
-      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
-      return;
+    try {
+      const target = await getUserByUidDb(targetUid);
+      if (!target) {
+        res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+        return;
+      }
+      const version = await updateUserPhotoDb(targetUid, photoUrl);
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        photoUrl ? 'Atur Foto Profil Pengguna' : 'Kosongkan Foto Profil Pengguna',
+        target.uid,
+        target.displayName,
+        `Foto profil ${target.email} diperbarui oleh Admin.`
+      );
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui foto profil pengguna.');
     }
-    if (isBootstrappedAdminEmail(target.email)) {
-      res.status(400).json({ error: 'Gunakan menu Ubah Kata Sandi pribadi untuk akun Administrator utama.' });
-      return;
-    }
-
-    const { hash, salt } = hashPassword(newPassword);
-    target.passwordHash = hash;
-    target.passwordSalt = salt;
-    target.tokenVersion = (target.tokenVersion || 1) + 1;
-    target.passwordResetRequestedAt = null;
-    target.updatedAt = Date.now();
-
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Reset Sandi Pengguna',
-      target.uid,
-      target.displayName,
-      `Kata sandi akun ${target.email} direset oleh Administrator.`
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
   });
 
-  // --- Jalur & Photos Admin Routes ---
+  // Requirement #10: Admin deletes user account permanently
+  app.delete('/api/admin/users/:uid', requireAdmin, async (req: AuthRequest, res) => {
+    const targetUid = req.params.uid;
+    if (!isValidIdParam(targetUid)) {
+      res.status(400).json({ error: 'ID pengguna tidak valid.' });
+      return;
+    }
+    try {
+      const target = await getUserByUidDb(targetUid);
+      if (!target) {
+        res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+        return;
+      }
+      if (target.uid === req.dbUser!.uid || isBootstrappedAdminEmail(target.email)) {
+        res.status(400).json({ error: 'Tidak dapat menghapus akun Administrator utama atau akun sendiri.' });
+        return;
+      }
+      const version = await deleteUserDb(targetUid);
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Hapus Akun Pengguna',
+        target.uid,
+        target.displayName,
+        `Akun ${target.email} dihapus permanen oleh Admin.`
+      );
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menghapus akun pengguna.');
+    }
+  });
 
-  app.post('/api/admin/jalur/recalculate', requireAdmin, (_req, res) => {
-    recalculateAllJalurPointsInStore();
-    commitDb();
-    res.json({ ok: true, version: store.version });
+  // --- Jalur, Tukang & Photos Admin Routes ---
+
+  app.post('/api/admin/jalur/recalculate', requireAdmin, async (_req, res) => {
+    try {
+      await recalculateAllJalurPointsDb();
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menghitung ulang poin jalur.');
+    }
   });
 
   app.post('/api/admin/jalur/ai-parse', requireAdmin, async (req, res) => {
@@ -1712,26 +1293,18 @@ async function startServer(): Promise<void> {
         contents: `Ekstrak seluruh data jalur dari teks berikut ini:\n\n${rawText}`,
         config: {
           systemInstruction:
-            'Kamu adalah asisten panitia Pacu Jalur Indonesia yang ahli mengekstrak daftar jalur dari teks mentah (hasil salin-tempel WhatsApp, Excel, PDF, atau daftar bernomor). ' +
-            'Untuk setiap jalur yang ditemukan, ekstrak: namaJalur, desaAsal, kecamatanAsal, kabupatenAsal, dan alamatSingkat. ' +
-            'Aturan penting: ' +
-            '1) Bersihkan nomor urut di depan nama jalur (mis. "1. ", "- "). ' +
-            '2) Bersihkan prefiks label yang berulang seperti "Desa ", "Ds. ", "Kel. ", "Kec. ", "Kecamatan ", "Kab. ", "Kabupaten " sehingga hanya tersisa nama wilayahnya yang rapi dengan kapitalisasi wajar. ' +
-            '3) Jika ada judul kelompok wilayah di atas daftar (misalnya "Kecamatan Pangean:" atau "Kabupaten Kuantan Singingi"), terapkan wilayah tersebut ke jalur-jalur di bawahnya selama tidak ditimpa baris berikutnya. ' +
-            '4) Buat alamatSingkat yang ringkas untuk tabel undian (maks 30-40 karakter, misal "Pauh Angit, Pangean" atau "Sitorajo Kari, Kuanteng"). ' +
-            '5) Jika suatu kolom wilayah benar-benar tidak tercantum di teks, kembalikan string kosong "" tanpa mengarang. ' +
-            '6) Jangan menambahkan jalur fiktif yang tidak ada di teks.',
+            'Kamu adalah asisten panitia Pacu Jalur Indonesia yang ahli mengekstrak daftar jalur dari teks mentah.',
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.ARRAY,
             items: {
               type: Type.OBJECT,
               properties: {
-                namaJalur: { type: Type.STRING, description: 'Nama perahu jalur.' },
-                desaAsal: { type: Type.STRING, description: 'Nama desa atau kelurahan asal jalur.' },
-                kecamatanAsal: { type: Type.STRING, description: 'Nama kecamatan asal jalur.' },
-                kabupatenAsal: { type: Type.STRING, description: 'Nama kabupaten atau kota asal jalur.' },
-                alamatSingkat: { type: Type.STRING, description: 'Singkatan alamat ringkas untuk ekspor PDF.' },
+                namaJalur: { type: Type.STRING },
+                desaAsal: { type: Type.STRING },
+                kecamatanAsal: { type: Type.STRING },
+                kabupatenAsal: { type: Type.STRING },
+                alamatSingkat: { type: Type.STRING },
               },
               required: ['namaJalur', 'desaAsal', 'kecamatanAsal', 'kabupatenAsal'],
             },
@@ -1739,14 +1312,7 @@ async function startServer(): Promise<void> {
         },
       });
 
-      const parsedRaw = JSON.parse((response.text ?? '[]').trim()) as Array<{
-        namaJalur?: unknown;
-        desaAsal?: unknown;
-        kecamatanAsal?: unknown;
-        kabupatenAsal?: unknown;
-        alamatSingkat?: unknown;
-      }>;
-
+      const parsedRaw = JSON.parse((response.text ?? '[]').trim()) as Array<Record<string, unknown>>;
       const items = (Array.isArray(parsedRaw) ? parsedRaw : [])
         .map((row) => ({
           namaJalur: cleanStr(row?.namaJalur, LIMITS.JALUR_NAME_MAX),
@@ -1765,21 +1331,15 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/admin/jalur/bulk', requireAdmin, (req: AuthedRequest, res) => {
+  app.post('/api/admin/jalur/bulk', requireAdmin, async (req: AuthRequest, res) => {
     const rawItems: unknown[] = Array.isArray(req.body?.items) ? (req.body.items as unknown[]) : [];
     if (rawItems.length === 0 || rawItems.length > 200) {
       res.status(400).json({ error: 'Jumlah data jalur yang diimpor harus antara 1 hingga 200.' });
       return;
     }
 
-    const validated: Array<{
-      namaJalur: string;
-      desaAsal: string;
-      kecamatanAsal: string;
-      kabupatenAsal: string;
-      alamatSingkat: string;
-    }> = [];
-
+    const validated: Array<typeof jalur.$inferInsert> = [];
+    const now = Date.now();
     for (let i = 0; i < rawItems.length; i += 1) {
       const item = rawItems[i] as Record<string, unknown>;
       const namaJalur = cleanStr(item?.namaJalur, LIMITS.JALUR_NAME_MAX);
@@ -1799,47 +1359,49 @@ async function startServer(): Promise<void> {
         });
         return;
       }
-      validated.push({ namaJalur, desaAsal, kecamatanAsal, kabupatenAsal, alamatSingkat });
-    }
-
-    const now = Date.now();
-    for (const row of validated) {
-      store.jalur.push({
+      validated.push({
         id: newId('jlr'),
-        namaJalur: row.namaJalur,
-        desaAsal: row.desaAsal,
-        kecamatanAsal: row.kecamatanAsal,
-        kabupatenAsal: row.kabupatenAsal,
-        alamatSingkat: row.alamatSingkat,
+        namaJalur,
+        desaAsal,
+        kecamatanAsal,
+        kabupatenAsal,
+        alamatSingkat,
         fotoUrl: '',
+        daftarTukang: [],
         totalPoints: 0,
         totalWins: 0,
         totalEvents: 0,
-        createdBy: req.authUser!.uid,
+        createdBy: req.dbUser!.uid,
         createdAt: now,
         updatedAt: now,
       });
     }
 
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Import Massal Jalur (AI)',
-      'bulk_import',
-      `${validated.length} Jalur`,
-      `Mengimpor ${validated.length} data jalur dari analisis teks AI.`
-    );
-    commitDb();
-    res.status(201).json({ createdCount: validated.length, version: store.version });
+    try {
+      await db.insert(jalur).values(validated);
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Import Massal Jalur (AI)',
+        'bulk_import',
+        `${validated.length} Jalur`,
+        `Mengimpor ${validated.length} data jalur.`
+      );
+      const version = await bumpDataVersion();
+      res.status(201).json({ createdCount: validated.length, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal mengimpor data jalur.');
+    }
   });
 
-  app.post('/api/admin/jalur', requireAdmin, (req: AuthedRequest, res) => {
+  app.post('/api/admin/jalur', requireAdmin, async (req: AuthRequest, res) => {
     const namaJalur = cleanStr(req.body?.namaJalur, LIMITS.JALUR_NAME_MAX);
     const desaAsal = cleanStr(req.body?.desaAsal, LIMITS.DESA_MAX);
     const kecamatanAsal = cleanStr(req.body?.kecamatanAsal, LIMITS.KECAMATAN_MAX);
     const kabupatenAsal = cleanStr(req.body?.kabupatenAsal, LIMITS.KABUPATEN_MAX);
     const alamatSingkat = cleanStr(req.body?.alamatSingkat || '', LIMITS.ALAMAT_SINGKAT_MAX);
     const fotoUrl = cleanStr(req.body?.fotoUrl || '', LIMITS.IMAGE_URL_MAX);
+    const daftarTukang = parseTukangArray(req.body?.daftarTukang);
 
     if (
       namaJalur.length < LIMITS.JALUR_NAME_MIN ||
@@ -1859,42 +1421,42 @@ async function startServer(): Promise<void> {
 
     const now = Date.now();
     const id = newId('jlr');
-    store.jalur.push({
-      id,
-      namaJalur,
-      desaAsal,
-      kecamatanAsal,
-      kabupatenAsal,
-      alamatSingkat,
-      fotoUrl,
-      totalPoints: 0,
-      totalWins: 0,
-      totalEvents: 0,
-      createdBy: req.authUser!.uid,
-      createdAt: now,
-      updatedAt: now,
-    });
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Tambah Jalur',
-      id,
-      namaJalur,
-      `Jalur "${namaJalur}" (${desaAsal}, ${kecamatanAsal}, ${kabupatenAsal}) ditambahkan.`
-    );
-    commitDb();
-    res.status(201).json({ id, version: store.version });
+    try {
+      await db.insert(jalur).values({
+        id,
+        namaJalur,
+        desaAsal,
+        kecamatanAsal,
+        kabupatenAsal,
+        alamatSingkat,
+        fotoUrl,
+        daftarTukang,
+        totalPoints: 0,
+        totalWins: 0,
+        totalEvents: 0,
+        createdBy: req.dbUser!.uid,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Tambah Jalur',
+        id,
+        namaJalur,
+        `Jalur "${namaJalur}" (${desaAsal}, ${kecamatanAsal}, ${kabupatenAsal}) ditambahkan.`
+      );
+      const version = await bumpDataVersion();
+      res.status(201).json({ id, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menambahkan jalur baru.');
+    }
   });
 
-  app.patch('/api/admin/jalur/:jalurId', requireAdmin, (req: AuthedRequest, res) => {
+  app.patch('/api/admin/jalur/:jalurId', requireAdmin, async (req: AuthRequest, res) => {
     const { jalurId } = req.params;
     if (!isValidIdParam(jalurId)) {
       res.status(400).json({ error: 'ID jalur tidak valid.' });
-      return;
-    }
-    const jalur = store.jalur.find((j) => j.id === jalurId);
-    if (!jalur) {
-      res.status(404).json({ error: 'Jalur tidak ditemukan.' });
       return;
     }
 
@@ -1921,61 +1483,111 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    jalur.namaJalur = namaJalur;
-    jalur.desaAsal = desaAsal;
-    jalur.kecamatanAsal = kecamatanAsal;
-    jalur.kabupatenAsal = kabupatenAsal;
-    jalur.alamatSingkat = alamatSingkat;
-    jalur.fotoUrl = fotoUrl;
-    jalur.updatedAt = Date.now();
+    try {
+      const existing = await db.select().from(jalur).where(eq(jalur.id, jalurId)).limit(1);
+      if (!existing[0]) {
+        res.status(404).json({ error: 'Jalur tidak ditemukan.' });
+        return;
+      }
+      const nextTukang =
+        req.body?.daftarTukang !== undefined
+          ? parseTukangArray(req.body.daftarTukang)
+          : existing[0].daftarTukang;
 
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Perbarui Profil Jalur',
-      jalurId,
-      namaJalur,
-      `Data jalur diperbarui: ${namaJalur} (${desaAsal}, ${kecamatanAsal}, ${kabupatenAsal}).`
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
+      await db
+        .update(jalur)
+        .set({
+          namaJalur,
+          desaAsal,
+          kecamatanAsal,
+          kabupatenAsal,
+          alamatSingkat,
+          fotoUrl,
+          daftarTukang: nextTukang,
+          updatedAt: Date.now(),
+        })
+        .where(eq(jalur.id, jalurId));
+
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Perbarui Profil Jalur',
+        jalurId,
+        namaJalur,
+        `Data jalur diperbarui: ${namaJalur} (${desaAsal}, ${kecamatanAsal}, ${kabupatenAsal}).`
+      );
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui profil jalur.');
+    }
   });
 
-  app.delete('/api/admin/jalur/:jalurId', requireAdmin, (req: AuthedRequest, res) => {
+  // Requirement #3: Admin updates daftarTukang roster
+  app.patch('/api/admin/jalur/:jalurId/tukang', requireAdmin, async (req: AuthRequest, res) => {
     const { jalurId } = req.params;
     if (!isValidIdParam(jalurId)) {
       res.status(400).json({ error: 'ID jalur tidak valid.' });
       return;
     }
-    const idx = store.jalur.findIndex((j) => j.id === jalurId);
-    if (idx === -1) {
-      res.status(404).json({ error: 'Jalur tidak ditemukan.' });
-      return;
+    const daftarTukang = parseTukangArray(req.body?.daftarTukang);
+    try {
+      const existing = await db.select().from(jalur).where(eq(jalur.id, jalurId)).limit(1);
+      if (!existing[0]) {
+        res.status(404).json({ error: 'Jalur tidak ditemukan.' });
+        return;
+      }
+      await db
+        .update(jalur)
+        .set({ daftarTukang, updatedAt: Date.now() })
+        .where(eq(jalur.id, jalurId));
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Perbarui Daftar Nama Tukang',
+        jalurId,
+        existing[0].namaJalur,
+        `Daftar tukang (${daftarTukang.length} personel) untuk "${existing[0].namaJalur}" diperbarui.`
+      );
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menyimpan daftar nama tukang.');
     }
-    const removed = store.jalur[idx];
-    store.jalur.splice(idx, 1);
-    store.jalurPhotos = store.jalurPhotos.filter((p) => p.jalurId !== jalurId);
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Hapus Jalur',
-      jalurId,
-      removed.namaJalur,
-      `Jalur "${removed.namaJalur}" dihapus dari master data.`
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
   });
 
-  app.post('/api/admin/jalur/:jalurId/photos', requireAdmin, (req: AuthedRequest, res) => {
+  app.delete('/api/admin/jalur/:jalurId', requireAdmin, async (req: AuthRequest, res) => {
     const { jalurId } = req.params;
     if (!isValidIdParam(jalurId)) {
       res.status(400).json({ error: 'ID jalur tidak valid.' });
       return;
     }
-    const jalur = store.jalur.find((j) => j.id === jalurId);
-    if (!jalur) {
-      res.status(404).json({ error: 'Jalur tidak ditemukan.' });
+    try {
+      const existing = await db.select().from(jalur).where(eq(jalur.id, jalurId)).limit(1);
+      if (!existing[0]) {
+        res.status(404).json({ error: 'Jalur tidak ditemukan.' });
+        return;
+      }
+      await db.delete(jalur).where(eq(jalur.id, jalurId));
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Hapus Jalur',
+        jalurId,
+        existing[0].namaJalur,
+        `Jalur "${existing[0].namaJalur}" dihapus dari master data.`
+      );
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menghapus jalur.');
+    }
+  });
+
+  app.post('/api/admin/jalur/:jalurId/photos', requireAdmin, async (req: AuthRequest, res) => {
+    const { jalurId } = req.params;
+    if (!isValidIdParam(jalurId)) {
+      res.status(400).json({ error: 'ID jalur tidak valid.' });
       return;
     }
 
@@ -1986,62 +1598,103 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const id = newId('pho');
-    store.jalurPhotos.unshift({
-      id,
-      jalurId,
-      imageUrl,
-      caption,
-      uploadedBy: req.authUser!.uid,
-      createdAt: Date.now(),
-    });
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Tambah Foto Galeri Jalur',
-      jalurId,
-      jalur.namaJalur,
-      `Foto ditambahkan ke galeri jalur "${jalur.namaJalur}".`
-    );
-    commitDb();
-    res.status(201).json({ id, version: store.version });
+    try {
+      const jRows = await db.select().from(jalur).where(eq(jalur.id, jalurId)).limit(1);
+      if (!jRows[0]) {
+        res.status(404).json({ error: 'Jalur tidak ditemukan.' });
+        return;
+      }
+      const id = newId('pho');
+      await db.insert(jalurPhotos).values({
+        id,
+        jalurId,
+        imageUrl,
+        caption,
+        uploadedBy: req.dbUser!.uid,
+        uploadedByName: req.dbUser!.displayName,
+        approvalStatus: 'approved',
+        createdAt: Date.now(),
+      });
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Tambah Foto Galeri Jalur',
+        jalurId,
+        jRows[0].namaJalur,
+        `Foto ditambahkan ke galeri jalur "${jRows[0].namaJalur}".`
+      );
+      const version = await bumpDataVersion();
+      res.status(201).json({ id, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menambahkan foto galeri jalur.');
+    }
   });
 
-  app.delete('/api/admin/jalur-photos/:photoId', requireAdmin, (req: AuthedRequest, res) => {
+  // Requirement #2: Admin ACC or Reject user-uploaded photo
+  app.patch('/api/admin/jalur-photos/:photoId/approval', requireAdmin, async (req: AuthRequest, res) => {
+    const { photoId } = req.params;
+    const approvalStatus = req.body?.approvalStatus as ApprovalStatus;
+    if (!isValidIdParam(photoId) || !['pending', 'approved', 'rejected'].includes(approvalStatus)) {
+      res.status(400).json({ error: 'Parameter persetujuan foto tidak valid.' });
+      return;
+    }
+    try {
+      const pRows = await db.select().from(jalurPhotos).where(eq(jalurPhotos.id, photoId)).limit(1);
+      if (!pRows[0]) {
+        res.status(404).json({ error: 'Foto tidak ditemukan.' });
+        return;
+      }
+      await db
+        .update(jalurPhotos)
+        .set({ approvalStatus })
+        .where(eq(jalurPhotos.id, photoId));
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        approvalStatus === 'approved' ? 'ACC Foto Galeri Pengguna' : 'Tolak Foto Galeri Pengguna',
+        photoId,
+        pRows[0].caption || photoId,
+        `Foto kiriman pengguna (${pRows[0].uploadedByName || pRows[0].uploadedBy}) diubah ke status ${approvalStatus}.`
+      );
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui status moderasi foto.');
+    }
+  });
+
+  app.delete('/api/admin/jalur-photos/:photoId', requireAdmin, async (req: AuthRequest, res) => {
     const { photoId } = req.params;
     if (!isValidIdParam(photoId)) {
       res.status(400).json({ error: 'ID foto tidak valid.' });
       return;
     }
-    const idx = store.jalurPhotos.findIndex((p) => p.id === photoId);
-    if (idx === -1) {
-      res.status(404).json({ error: 'Foto tidak ditemukan.' });
-      return;
+    try {
+      const pRows = await db.select().from(jalurPhotos).where(eq(jalurPhotos.id, photoId)).limit(1);
+      if (!pRows[0]) {
+        res.status(404).json({ error: 'Foto tidak ditemukan.' });
+        return;
+      }
+      await db.delete(jalurPhotos).where(eq(jalurPhotos.id, photoId));
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menghapus foto galeri jalur.');
     }
-    const photo = store.jalurPhotos[idx];
-    const jalur = store.jalur.find((j) => j.id === photo.jalurId);
-    store.jalurPhotos.splice(idx, 1);
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Hapus Foto Galeri Jalur',
-      photoId,
-      jalur?.namaJalur || photo.jalurId,
-      `Foto pada galeri jalur "${jalur?.namaJalur || photo.jalurId}" dihapus.`
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
   });
 
-  // --- Events, Rounds, Matches Admin Routes ---
+  // --- Events, Rounds, Matches, Champions & Import Admin Routes ---
 
-  app.post('/api/admin/events', requireAdmin, (req: AuthedRequest, res) => {
+  app.post('/api/admin/events', requireAdmin, async (req: AuthRequest, res) => {
     const namaIven = cleanStr(req.body?.namaIven, LIMITS.EVENT_NAME_MAX);
     const lokasi = cleanStr(req.body?.lokasi, LIMITS.LOKASI_MAX);
     const tanggalMulai = cleanStr(req.body?.tanggalMulai, LIMITS.DATE_MAX);
     const tanggalSelesaiRaw = cleanStr(req.body?.tanggalSelesai ?? '', LIMITS.DATE_MAX);
     const tanggalSelesai = tanggalSelesaiRaw || tanggalMulai;
     const fotoUrl = cleanStr(req.body?.fotoUrl || '', LIMITS.IMAGE_URL_MAX);
+    const description = cleanStr(req.body?.description || '', LIMITS.EVENT_DESC_MAX);
+    const streamUrl = cleanStr(req.body?.streamUrl || '', 1500);
+    const estimatedJalurCount = Math.max(0, Math.min(500, Math.round(Number(req.body?.estimatedJalurCount) || 0)));
     const winPointsRaw = Number(req.body?.winPoints);
     const status = req.body?.status as EventStatus;
 
@@ -2051,10 +1704,6 @@ async function startServer(): Promise<void> {
       tanggalMulai.length < LIMITS.DATE_MIN
     ) {
       res.status(400).json({ error: 'Nama iven, lokasi tepian, dan tanggal mulai wajib diisi.' });
-      return;
-    }
-    if (tanggalSelesai.length < LIMITS.DATE_MIN) {
-      res.status(400).json({ error: 'Tanggal selesai iven tidak valid.' });
       return;
     }
     if (
@@ -2083,53 +1732,91 @@ async function startServer(): Promise<void> {
     const eventId = newId('evt');
     const roundId = newId('rnd');
 
-    store.events.unshift({
-      id: eventId,
-      namaIven,
-      lokasi,
-      tanggalMulai,
-      tanggalSelesai,
-      fotoUrl,
-      winPoints,
-      status,
-      currentRound: 1,
-      participantIds: [],
-      championJalurId: '',
-      championJalurName: '',
-      createdBy: req.authUser!.uid,
-      createdAt: now,
-      updatedAt: now,
-    });
-    store.rounds.push({
-      id: roundId,
-      eventId,
-      dayNumber: 1,
-      roundNumber: 1,
-      roundName: 'Putaran 1',
-      createdAt: now,
-      updatedAt: now,
-    });
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Buat Iven Pacu',
-      eventId,
-      namaIven,
-      `Iven "${namaIven}" di ${lokasi} (${tanggalMulai}${tanggalSelesai !== tanggalMulai ? ` s/d ${tanggalSelesai}` : ''}) dibuat dengan ${winPoints} poin/menang.`
-    );
-    commitDb();
-    res.status(201).json({ id: eventId, version: store.version });
+    try {
+      await db.insert(events).values({
+        id: eventId,
+        namaIven,
+        lokasi,
+        tanggalMulai,
+        tanggalSelesai,
+        fotoUrl,
+        description,
+        estimatedJalurCount,
+        bookingSlots: [],
+        eventGallery: [],
+        champions: [],
+        streamUrl,
+        winPoints,
+        status,
+        currentRound: 1,
+        participantIds: [],
+        championJalurId: '',
+        championJalurName: '',
+        createdBy: req.dbUser!.uid,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.insert(rounds).values({
+        id: roundId,
+        eventId,
+        dayNumber: 1,
+        roundNumber: 1,
+        roundName: 'Putaran 1',
+        targetJalurCount: estimatedJalurCount,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      // Requirement #16: If estimatedJalurCount > 0, auto-generate empty hilir slots!
+      if (estimatedJalurCount > 0) {
+        const totalHilir = Math.ceil(estimatedJalurCount / 2);
+        const hasOdd = estimatedJalurCount % 2 === 1;
+        for (let order = 1; order <= totalHilir; order += 1) {
+          const isLastBay = hasOdd && order === totalHilir;
+          await db.insert(matches).values({
+            id: newId('mch'),
+            eventId,
+            roundId,
+            roundNumber: 1,
+            matchOrder: order,
+            jalurKiriId: '',
+            jalurKiriName: '',
+            jalurKiriAsal: '',
+            jalurKananId: '',
+            jalurKananName: isLastBay ? 'BAY' : '',
+            jalurKananAsal: '',
+            isBay: isLastBay,
+            isRacing: false,
+            matchType: 'regular',
+            winnerSide: isLastBay ? 'bay' : 'none',
+            winnerJalurId: '',
+            winnerJalurName: '',
+            keterangan: '',
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      }
+
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Buat Iven Pacu',
+        eventId,
+        namaIven,
+        `Iven "${namaIven}" di ${lokasi} (${tanggalMulai}) dibuat dengan perkiraan ${estimatedJalurCount} jalur.`
+      );
+      const version = await bumpDataVersion();
+      res.status(201).json({ id: eventId, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal membuat iven pacu.');
+    }
   });
 
-  app.patch('/api/admin/events/:eventId', requireAdmin, (req: AuthedRequest, res) => {
+  app.patch('/api/admin/events/:eventId', requireAdmin, async (req: AuthRequest, res) => {
     const { eventId } = req.params;
     if (!isValidIdParam(eventId)) {
       res.status(400).json({ error: 'ID iven tidak valid.' });
-      return;
-    }
-    const ev = store.events.find((e) => e.id === eventId);
-    if (!ev) {
-      res.status(404).json({ error: 'Iven tidak ditemukan.' });
       return;
     }
 
@@ -2165,102 +1852,242 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const cleanPoints = Math.round(winPointsRaw);
-    ev.namaIven = namaIven;
-    ev.lokasi = lokasi;
-    ev.tanggalMulai = tanggalMulai;
-    ev.tanggalSelesai = tanggalSelesai;
-    ev.fotoUrl = fotoUrl;
-    ev.winPoints = cleanPoints;
-    ev.status = status;
-    ev.updatedAt = Date.now();
+    try {
+      const evRows = await db.select().from(events).where(eq(events.id, eventId)).limit(1);
+      if (!evRows[0]) {
+        res.status(404).json({ error: 'Iven tidak ditemukan.' });
+        return;
+      }
+      const existing = evRows[0];
+      const cleanPoints = Math.round(winPointsRaw);
+      const description =
+        req.body?.description !== undefined
+          ? cleanStr(req.body.description, LIMITS.EVENT_DESC_MAX)
+          : existing.description;
+      const streamUrl =
+        req.body?.streamUrl !== undefined
+          ? cleanStr(req.body.streamUrl, 1500)
+          : existing.streamUrl;
+      const estimatedJalurCount =
+        req.body?.estimatedJalurCount !== undefined
+          ? Math.max(0, Math.min(500, Math.round(Number(req.body.estimatedJalurCount) || 0)))
+          : existing.estimatedJalurCount;
 
-    recalculateAllJalurPointsInStore();
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Perbarui Iven Pacu',
-      eventId,
-      namaIven,
-      `Iven "${namaIven}" diperbarui (${tanggalMulai}${tanggalSelesai !== tanggalMulai ? ` s/d ${tanggalSelesai}` : ''}, Status: ${status}, Poin Menang: ${cleanPoints}).`
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
+      await db
+        .update(events)
+        .set({
+          namaIven,
+          lokasi,
+          tanggalMulai,
+          tanggalSelesai,
+          fotoUrl,
+          description,
+          streamUrl,
+          estimatedJalurCount,
+          winPoints: cleanPoints,
+          status,
+          updatedAt: Date.now(),
+        })
+        .where(eq(events.id, eventId));
+
+      await recalculateAllJalurPointsDb();
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui iven pacu.');
+    }
   });
 
-  app.delete('/api/admin/events/:eventId', requireAdmin, (req: AuthedRequest, res) => {
+  // Requirement #16 & #19: Update Event extended info (description, estimate, bookingSlots, eventGallery, streamUrl)
+  app.put('/api/admin/events/:eventId/details', requireAdmin, async (req: AuthRequest, res) => {
     const { eventId } = req.params;
     if (!isValidIdParam(eventId)) {
       res.status(400).json({ error: 'ID iven tidak valid.' });
       return;
     }
-    const idx = store.events.findIndex((e) => e.id === eventId);
-    if (idx === -1) {
-      res.status(404).json({ error: 'Iven tidak ditemukan.' });
-      return;
-    }
-    const removed = store.events[idx];
-    store.events.splice(idx, 1);
-    store.rounds = store.rounds.filter((r) => r.eventId !== eventId);
-    store.matches = store.matches.filter((m) => m.eventId !== eventId);
+    try {
+      const evRows = await db.select().from(events).where(eq(events.id, eventId)).limit(1);
+      if (!evRows[0]) {
+        res.status(404).json({ error: 'Iven tidak ditemukan.' });
+        return;
+      }
+      const existing = evRows[0];
+      const description =
+        req.body?.description !== undefined
+          ? cleanStr(req.body.description, LIMITS.EVENT_DESC_MAX)
+          : existing.description;
+      const streamUrl =
+        req.body?.streamUrl !== undefined ? cleanStr(req.body.streamUrl, 1500) : existing.streamUrl;
+      const estimatedJalurCount =
+        req.body?.estimatedJalurCount !== undefined
+          ? Math.max(0, Math.min(500, Math.round(Number(req.body.estimatedJalurCount) || 0)))
+          : existing.estimatedJalurCount;
 
-    recalculateAllJalurPointsInStore();
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Hapus Iven Pacu',
-      eventId,
-      removed.namaIven,
-      `Iven "${removed.namaIven}" beserta seluruh putaran & hilirnya dihapus.`
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
+      const bookingSlots: EventBookingSlot[] = Array.isArray(req.body?.bookingSlots)
+        ? (req.body.bookingSlots as Record<string, unknown>[])
+            .slice(0, 150)
+            .map((b, i) => ({
+              id: cleanStr(b.id, 60) || `bk_${i + 1}`,
+              label: cleanStr(b.label, 80) || `Slot Booking #${i + 1}`,
+              catatan: cleanStr(b.catatan || '', 120),
+            }))
+        : existing.bookingSlots;
+
+      const eventGallery: EventGalleryItem[] = Array.isArray(req.body?.eventGallery)
+        ? (req.body.eventGallery as Record<string, unknown>[])
+            .filter((g) => isSafeImageUrl(g.imageUrl))
+            .slice(0, 30)
+            .map((g, i) => ({
+              id: cleanStr(g.id, 60) || `eg_${i + 1}`,
+              imageUrl: cleanStr(g.imageUrl, LIMITS.IMAGE_URL_MAX),
+              caption: cleanStr(g.caption || '', 160),
+            }))
+            .filter((g) => g.imageUrl.length >= 5)
+        : existing.eventGallery;
+
+      await db
+        .update(events)
+        .set({
+          description,
+          streamUrl,
+          estimatedJalurCount,
+          bookingSlots,
+          eventGallery,
+          updatedAt: Date.now(),
+        })
+        .where(eq(events.id, eventId));
+
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui rincian iven.');
+    }
   });
 
-  app.put('/api/admin/events/:eventId/participants', requireAdmin, (req: AuthedRequest, res) => {
+  // Requirement #4: Menu Kelola Juara (multi-rank champions synced to Jalur profiles)
+  app.put('/api/admin/events/:eventId/champions', requireAdmin, async (req: AuthRequest, res) => {
     const { eventId } = req.params;
     if (!isValidIdParam(eventId)) {
       res.status(400).json({ error: 'ID iven tidak valid.' });
       return;
     }
-    const ev = store.events.find((e) => e.id === eventId);
-    if (!ev) {
-      res.status(404).json({ error: 'Iven tidak ditemukan.' });
-      return;
+    try {
+      const evRows = await db.select().from(events).where(eq(events.id, eventId)).limit(1);
+      if (!evRows[0]) {
+        res.status(404).json({ error: 'Iven tidak ditemukan.' });
+        return;
+      }
+      const rawChampions: unknown[] = Array.isArray(req.body?.champions) ? req.body.champions : [];
+      const champions: EventChampionEntry[] = rawChampions
+        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+        .slice(0, 20)
+        .map((c, idx) => ({
+          rank: Math.max(1, Math.min(20, Math.round(Number(c.rank) || idx + 1))),
+          jalurId: cleanStr(c.jalurId, 128),
+          jalurName: cleanStr(c.jalurName, LIMITS.JALUR_NAME_MAX),
+          hadiah: cleanStr(c.hadiah || '', 100),
+        }))
+        .filter((c) => Boolean(c.jalurId && c.jalurName))
+        .sort((a, b) => a.rank - b.rank);
+
+      const firstPlace = champions.find((c) => c.rank === 1) || champions[0];
+      const markFinished = Boolean(req.body?.markFinished);
+
+      await db
+        .update(events)
+        .set({
+          champions,
+          championJalurId: firstPlace?.jalurId || '',
+          championJalurName: firstPlace?.jalurName || '',
+          status: markFinished && firstPlace ? 'Selesai' : evRows[0].status,
+          updatedAt: Date.now(),
+        })
+        .where(eq(events.id, eventId));
+
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Kelola Peringkat Juara Iven',
+        eventId,
+        evRows[0].namaIven,
+        `Daftar juara (${champions.length} peringkat) untuk "${evRows[0].namaIven}" diperbarui.`
+      );
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menyimpan daftar juara iven.');
     }
-
-    const rawIds: unknown[] = Array.isArray(req.body?.participantIds)
-      ? (req.body.participantIds as unknown[])
-      : [];
-    const validJalurSet = new Set(store.jalur.map((j) => j.id));
-    const uniqueIds: string[] = Array.from(
-      new Set(rawIds.filter((id): id is string => typeof id === 'string' && validJalurSet.has(id)))
-    ).slice(0, 128);
-
-    ev.participantIds = uniqueIds;
-    ev.updatedAt = Date.now();
-    recalculateAllJalurPointsInStore();
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Atur Peserta Iven',
-      eventId,
-      ev.namaIven,
-      `Jumlah jalur peserta pada iven "${ev.namaIven}" ditetapkan sebanyak ${uniqueIds.length} jalur.`
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
   });
 
-  app.post('/api/admin/events/:eventId/rounds', requireAdmin, (req: AuthedRequest, res) => {
+  app.delete('/api/admin/events/:eventId', requireAdmin, async (req: AuthRequest, res) => {
     const { eventId } = req.params;
     if (!isValidIdParam(eventId)) {
       res.status(400).json({ error: 'ID iven tidak valid.' });
       return;
     }
-    const ev = store.events.find((e) => e.id === eventId);
-    if (!ev) {
-      res.status(404).json({ error: 'Iven tidak ditemukan.' });
+    try {
+      const evRows = await db.select().from(events).where(eq(events.id, eventId)).limit(1);
+      if (!evRows[0]) {
+        res.status(404).json({ error: 'Iven tidak ditemukan.' });
+        return;
+      }
+      await db.delete(events).where(eq(events.id, eventId));
+      await recalculateAllJalurPointsDb();
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Hapus Iven Pacu',
+        eventId,
+        evRows[0].namaIven,
+        `Iven "${evRows[0].namaIven}" beserta seluruh putaran & hilirnya dihapus.`
+      );
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menghapus iven pacu.');
+    }
+  });
+
+  app.put('/api/admin/events/:eventId/participants', requireAdmin, async (req: AuthRequest, res) => {
+    const { eventId } = req.params;
+    if (!isValidIdParam(eventId)) {
+      res.status(400).json({ error: 'ID iven tidak valid.' });
+      return;
+    }
+    try {
+      const [evRows, allJalur] = await Promise.all([
+        db.select().from(events).where(eq(events.id, eventId)).limit(1),
+        db.select({ id: jalur.id }).from(jalur),
+      ]);
+      if (!evRows[0]) {
+        res.status(404).json({ error: 'Iven tidak ditemukan.' });
+        return;
+      }
+      const rawIds: unknown[] = Array.isArray(req.body?.participantIds)
+        ? (req.body.participantIds as unknown[])
+        : [];
+      const validJalurSet = new Set(allJalur.map((j) => j.id));
+      const uniqueIds: string[] = Array.from(
+        new Set(rawIds.filter((id): id is string => typeof id === 'string' && validJalurSet.has(id)))
+      ).slice(0, 200);
+
+      await db
+        .update(events)
+        .set({ participantIds: uniqueIds, updatedAt: Date.now() })
+        .where(eq(events.id, eventId));
+
+      await recalculateAllJalurPointsDb();
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui daftar peserta iven.');
+    }
+  });
+
+  app.post('/api/admin/events/:eventId/rounds', requireAdmin, async (req: AuthRequest, res) => {
+    const { eventId } = req.params;
+    if (!isValidIdParam(eventId)) {
+      res.status(400).json({ error: 'ID iven tidak valid.' });
       return;
     }
     const roundNumber = Number(req.body?.roundNumber);
@@ -2279,50 +2106,55 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const existing = store.rounds.find((r) => r.eventId === eventId && r.roundNumber === roundNumber);
-    if (existing) {
-      res.json({ id: existing.id, version: store.version });
-      return;
-    }
+    try {
+      const evRows = await db.select().from(events).where(eq(events.id, eventId)).limit(1);
+      if (!evRows[0]) {
+        res.status(404).json({ error: 'Iven tidak ditemukan.' });
+        return;
+      }
+      const existing = await db
+        .select()
+        .from(rounds)
+        .where(and(eq(rounds.eventId, eventId), eq(rounds.roundNumber, roundNumber)))
+        .limit(1);
+      if (existing[0]) {
+        const version = await getDataVersion();
+        res.json({ id: existing[0].id, version });
+        return;
+      }
 
-    const now = Date.now();
-    const id = newId('rnd');
-    store.rounds.push({
-      id,
-      eventId,
-      dayNumber: dayNumberRaw,
-      roundNumber,
-      roundName,
-      createdAt: now,
-      updatedAt: now,
-    });
-    ev.currentRound = roundNumber;
-    if (ev.status === 'Akan Datang') {
-      ev.status = 'Berlangsung';
-    }
-    ev.updatedAt = now;
+      const now = Date.now();
+      const id = newId('rnd');
+      await db.insert(rounds).values({
+        id,
+        eventId,
+        dayNumber: dayNumberRaw,
+        roundNumber,
+        roundName,
+        targetJalurCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db
+        .update(events)
+        .set({
+          currentRound: roundNumber,
+          status: evRows[0].status === 'Akan Datang' ? 'Berlangsung' : evRows[0].status,
+          updatedAt: now,
+        })
+        .where(eq(events.id, eventId));
 
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      `Buat ${roundName}`,
-      eventId,
-      ev.namaIven,
-      `Hari ke-${dayNumberRaw} · Putaran ke-${roundNumber} "${roundName}" ditambahkan pada iven "${ev.namaIven}".`
-    );
-    commitDb();
-    res.status(201).json({ id, version: store.version });
+      const version = await bumpDataVersion();
+      res.status(201).json({ id, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal membuat putaran baru.');
+    }
   });
 
-  app.patch('/api/admin/rounds/:roundId', requireAdmin, (req, res) => {
+  app.patch('/api/admin/rounds/:roundId', requireAdmin, async (req, res) => {
     const { roundId } = req.params;
     if (!isValidIdParam(roundId)) {
       res.status(400).json({ error: 'ID putaran tidak valid.' });
-      return;
-    }
-    const round = store.rounds.find((r) => r.id === roundId);
-    if (!round) {
-      res.status(404).json({ error: 'Putaran tidak ditemukan.' });
       return;
     }
     const roundName = cleanStr(req.body?.roundName, LIMITS.ROUND_NAME_MAX);
@@ -2331,65 +2163,85 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    if (req.body?.dayNumber !== undefined) {
-      const dayNumber = Number(req.body.dayNumber);
-      if (!Number.isInteger(dayNumber) || dayNumber < 1 || dayNumber > LIMITS.DAY_NUMBER_MAX) {
-        res.status(400).json({ error: `Hari ke- harus antara 1 hingga ${LIMITS.DAY_NUMBER_MAX}.` });
+    try {
+      const roundRows = await db.select().from(rounds).where(eq(rounds.id, roundId)).limit(1);
+      const round = roundRows[0];
+      if (!round) {
+        res.status(404).json({ error: 'Putaran tidak ditemukan.' });
         return;
       }
-      round.dayNumber = dayNumber;
-    }
 
-    if (req.body?.roundNumber !== undefined) {
-      const nextRoundNumber = Number(req.body.roundNumber);
-      if (!Number.isInteger(nextRoundNumber) || nextRoundNumber < 1 || nextRoundNumber > 20) {
-        res.status(400).json({ error: 'Putaran ke- harus antara 1 hingga 20.' });
-        return;
+      let nextDayNumber = round.dayNumber;
+      if (req.body?.dayNumber !== undefined) {
+        const dayNumber = Number(req.body.dayNumber);
+        if (!Number.isInteger(dayNumber) || dayNumber < 1 || dayNumber > LIMITS.DAY_NUMBER_MAX) {
+          res.status(400).json({ error: `Hari ke- harus antara 1 hingga ${LIMITS.DAY_NUMBER_MAX}.` });
+          return;
+        }
+        nextDayNumber = dayNumber;
       }
-      const conflict = store.rounds.find(
-        (r) => r.eventId === round.eventId && r.id !== round.id && r.roundNumber === nextRoundNumber
-      );
-      if (conflict) {
-        res.status(409).json({ error: `Putaran ke-${nextRoundNumber} sudah ada pada iven ini.` });
-        return;
+
+      let nextRoundNumber = round.roundNumber;
+      if (req.body?.roundNumber !== undefined) {
+        nextRoundNumber = Number(req.body.roundNumber);
+        if (!Number.isInteger(nextRoundNumber) || nextRoundNumber < 1 || nextRoundNumber > 20) {
+          res.status(400).json({ error: 'Putaran ke- harus antara 1 hingga 20.' });
+          return;
+        }
+        const conflict = await db
+          .select()
+          .from(rounds)
+          .where(
+            and(
+              eq(rounds.eventId, round.eventId),
+              ne(rounds.id, round.id),
+              eq(rounds.roundNumber, nextRoundNumber)
+            )
+          )
+          .limit(1);
+        if (conflict[0]) {
+          res.status(409).json({ error: `Putaran ke-${nextRoundNumber} sudah ada pada iven ini.` });
+          return;
+        }
       }
+
+      const now = Date.now();
       if (round.roundNumber !== nextRoundNumber) {
         const oldRoundNumber = round.roundNumber;
-        round.roundNumber = nextRoundNumber;
-        for (const m of store.matches) {
-          if (m.roundId === round.id) {
-            m.roundNumber = nextRoundNumber;
-            m.updatedAt = Date.now();
-          }
-        }
-        const ev = store.events.find((e) => e.id === round.eventId);
-        if (ev && ev.currentRound === oldRoundNumber) {
-          ev.currentRound = nextRoundNumber;
-          ev.updatedAt = Date.now();
+        await db
+          .update(matches)
+          .set({ roundNumber: nextRoundNumber, updatedAt: now })
+          .where(eq(matches.roundId, round.id));
+        const evRows = await db.select().from(events).where(eq(events.id, round.eventId)).limit(1);
+        if (evRows[0] && evRows[0].currentRound === oldRoundNumber) {
+          await db
+            .update(events)
+            .set({ currentRound: nextRoundNumber, updatedAt: now })
+            .where(eq(events.id, round.eventId));
         }
       }
-    }
 
-    round.roundName = roundName;
-    round.updatedAt = Date.now();
-    commitDb();
-    res.json({ ok: true, version: store.version });
+      await db
+        .update(rounds)
+        .set({
+          dayNumber: nextDayNumber,
+          roundNumber: nextRoundNumber,
+          roundName,
+          updatedAt: now,
+        })
+        .where(eq(rounds.id, round.id));
+
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui putaran.');
+    }
   });
 
-  app.put('/api/admin/rounds/:roundId/slots', requireAdmin, (req: AuthedRequest, res) => {
+  app.put('/api/admin/rounds/:roundId/slots', requireAdmin, async (req: AuthRequest, res) => {
     const { roundId } = req.params;
     if (!isValidIdParam(roundId)) {
       res.status(400).json({ error: 'ID putaran tidak valid.' });
-      return;
-    }
-    const round = store.rounds.find((r) => r.id === roundId);
-    if (!round) {
-      res.status(404).json({ error: 'Putaran tidak ditemukan.' });
-      return;
-    }
-    const ev = store.events.find((e) => e.id === round.eventId);
-    if (!ev) {
-      res.status(404).json({ error: 'Iven tidak ditemukan.' });
       return;
     }
 
@@ -2399,108 +2251,237 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const targetHilirCount = Math.ceil(jumlahJalur / 2);
-    const hasOddBay = jumlahJalur % 2 === 1;
-    const now = Date.now();
-
-    round.targetJalurCount = jumlahJalur;
-    round.updatedAt = now;
-
-    // Trim completely empty trailing slots above targetHilirCount
-    store.matches = store.matches.filter((m) => {
-      if (m.eventId !== round.eventId || m.roundNumber !== round.roundNumber) return true;
-      if (m.matchOrder <= targetHilirCount) return true;
-      const isCompletelyEmpty = !m.jalurKiriId && !m.jalurKananId && m.winnerSide !== 'kiri' && m.winnerSide !== 'kanan';
-      return !isCompletelyEmpty;
-    });
-
-    const existingOrderMap = new Map<number, StoredMatch>();
-    for (const m of store.matches) {
-      if (m.eventId === round.eventId && m.roundNumber === round.roundNumber) {
-        existingOrderMap.set(m.matchOrder, m);
+    try {
+      const roundRows = await db.select().from(rounds).where(eq(rounds.id, roundId)).limit(1);
+      const round = roundRows[0];
+      if (!round) {
+        res.status(404).json({ error: 'Putaran tidak ditemukan.' });
+        return;
       }
-    }
 
-    // Create any missing slots from 1..targetHilirCount for non-sequential cabut undi
-    for (let order = 1; order <= targetHilirCount; order += 1) {
-      if (!existingOrderMap.has(order)) {
-        const isLastOddBaySlot = hasOddBay && order === targetHilirCount;
-        const created: StoredMatch = {
-          id: newId('mch'),
-          eventId: round.eventId,
-          roundId: round.id,
-          roundNumber: round.roundNumber,
-          matchOrder: order,
-          jalurKiriId: '',
-          jalurKiriName: '',
-          jalurKiriAsal: '',
-          jalurKananId: '',
-          jalurKananName: isLastOddBaySlot ? 'BAY' : '',
-          jalurKananAsal: '',
-          isBay: isLastOddBaySlot,
-          isRacing: false,
-          winnerSide: isLastOddBaySlot ? 'bay' : 'none',
-          winnerJalurId: '',
-          winnerJalurName: '',
-          keterangan: '',
-          createdAt: now,
+      const targetHilirCount = Math.ceil(jumlahJalur / 2);
+      const hasOddBay = jumlahJalur % 2 === 1;
+      const now = Date.now();
+
+      const isGenericName = /^Putaran(\s+ke-?)?\s*\d+$/i.test(round.roundName.trim());
+      const autoRoundName =
+        jumlahJalur === 3 && isGenericName
+          ? 'Final Segitiga'
+          : jumlahJalur === 4 && isGenericName
+          ? 'Semifinal'
+          : round.roundName;
+
+      await db
+        .update(rounds)
+        .set({
+          targetJalurCount: jumlahJalur,
+          ...(autoRoundName !== round.roundName ? { roundName: autoRoundName } : {}),
           updatedAt: now,
-        };
-        store.matches.push(created);
-        existingOrderMap.set(order, created);
+        })
+        .where(eq(rounds.id, round.id));
+
+      const roundMatches = await db
+        .select()
+        .from(matches)
+        .where(and(eq(matches.eventId, round.eventId), eq(matches.roundNumber, round.roundNumber)));
+
+      for (const m of roundMatches) {
+        const isCompletelyEmpty =
+          m.matchOrder > targetHilirCount &&
+          !m.jalurKiriId &&
+          !m.jalurKananId &&
+          m.winnerSide !== 'kiri' &&
+          m.winnerSide !== 'kanan';
+        if (isCompletelyEmpty) {
+          await db.delete(matches).where(eq(matches.id, m.id));
+        }
       }
+
+      const remaining = await db
+        .select()
+        .from(matches)
+        .where(and(eq(matches.eventId, round.eventId), eq(matches.roundNumber, round.roundNumber)));
+      const existingOrderMap = new Map(remaining.map((m) => [m.matchOrder, m]));
+
+      const isFinalSegitiga = jumlahJalur === 3;
+      const matchType: MatchType = isFinalSegitiga ? 'final_segitiga' : 'regular';
+
+      for (let order = 1; order <= targetHilirCount; order += 1) {
+        if (!existingOrderMap.has(order)) {
+          const isLastOddBaySlot = hasOddBay && order === targetHilirCount;
+          const inserted = {
+            id: newId('mch'),
+            eventId: round.eventId,
+            roundId: round.id,
+            roundNumber: round.roundNumber,
+            matchOrder: order,
+            jalurKiriId: '',
+            jalurKiriName: '',
+            jalurKiriAsal: '',
+            jalurKananId: '',
+            jalurKananName: isLastOddBaySlot ? 'BAY' : '',
+            jalurKananAsal: '',
+            isBay: isLastOddBaySlot,
+            isRacing: false,
+            matchType,
+            winnerSide: isLastOddBaySlot ? 'bay' : 'none',
+            winnerJalurId: '',
+            winnerJalurName: '',
+            keterangan: isFinalSegitiga
+              ? isLastOddBaySlot
+                ? 'Final Segitiga — Jalur BAY langsung menunggu di Final'
+                : 'Final Segitiga — Laga Semifinal'
+              : '',
+            createdAt: now,
+            updatedAt: now,
+          };
+          await db.insert(matches).values(inserted);
+          existingOrderMap.set(order, inserted);
+        }
+      }
+
+      const version = await bumpDataVersion();
+      res.json({
+        ok: true,
+        jumlahJalur,
+        totalHilir: targetHilirCount,
+        hasOddBay,
+        version,
+      });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal mengatur jumlah slot hilir putaran.');
     }
-
-    const roundMatchesAfter = store.matches.filter(
-      (m) => m.eventId === round.eventId && m.roundNumber === round.roundNumber
-    );
-    const anyBayAlready = roundMatchesAfter.some((m) => m.isBay);
-    const lastSlot = existingOrderMap.get(targetHilirCount);
-
-    if (hasOddBay && !anyBayAlready && lastSlot && !lastSlot.jalurKananId && lastSlot.winnerSide === 'none') {
-      lastSlot.isBay = true;
-      lastSlot.jalurKananName = 'BAY';
-      lastSlot.jalurKananAsal = '';
-      lastSlot.winnerSide = 'bay';
-      lastSlot.winnerJalurId = lastSlot.jalurKiriId || '';
-      lastSlot.winnerJalurName = lastSlot.jalurKiriName || '';
-      lastSlot.updatedAt = now;
-    } else if (!hasOddBay && lastSlot && lastSlot.isBay && !lastSlot.jalurKiriId && !lastSlot.jalurKananId) {
-      lastSlot.isBay = false;
-      lastSlot.jalurKananName = '';
-      lastSlot.winnerSide = 'none';
-      lastSlot.winnerJalurId = '';
-      lastSlot.winnerJalurName = '';
-      lastSlot.updatedAt = now;
-    }
-
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Atur Jumlah Jalur Putaran',
-      round.id,
-      `${ev.namaIven} · Putaran ke-${round.roundNumber}`,
-      `Jumlah jalur diatur menjadi ${jumlahJalur} jalur -> ${targetHilirCount} hilir${hasOddBay ? ' (termasuk 1 BAY)' : ''}.`
-    );
-    commitDb();
-    res.json({
-      ok: true,
-      jumlahJalur,
-      totalHilir: targetHilirCount,
-      hasOddBay,
-      version: store.version,
-    });
   });
 
-  app.post('/api/admin/events/:eventId/matches', requireAdmin, (req, res) => {
+  // Requirement #21: Admin Import Hasil Undian into a round
+  app.post('/api/admin/events/:eventId/import-draw', requireAdmin, async (req: AuthRequest, res) => {
+    const { eventId } = req.params;
+    const roundId = cleanStr(req.body?.roundId, 128);
+    const rows = Array.isArray(req.body?.rows) ? (req.body.rows as Record<string, unknown>[]) : [];
+    if (!isValidIdParam(eventId) || !isValidIdParam(roundId) || rows.length === 0) {
+      res.status(400).json({ error: 'Data impor undian tidak valid atau kosong.' });
+      return;
+    }
+
+    try {
+      const [evRows, rndRows, allJalur] = await Promise.all([
+        db.select().from(events).where(eq(events.id, eventId)).limit(1),
+        db.select().from(rounds).where(and(eq(rounds.id, roundId), eq(rounds.eventId, eventId))).limit(1),
+        db.select().from(jalur),
+      ]);
+      const ev = evRows[0];
+      const round = rndRows[0];
+      if (!ev || !round) {
+        res.status(404).json({ error: 'Iven atau putaran tidak ditemukan.' });
+        return;
+      }
+
+      const jMap = new Map(allJalur.map((j) => [j.id, j]));
+      const now = Date.now();
+      let importedCount = 0;
+
+      for (let i = 0; i < Math.min(200, rows.length); i += 1) {
+        const r = rows[i];
+        const matchOrder = Math.max(1, Math.min(200, Math.round(Number(r.matchOrder) || i + 1)));
+        const kiriId = cleanStr(r.kiriId, 128);
+        const kananId = cleanStr(r.kananId, 128);
+        const kiri = kiriId ? jMap.get(kiriId) : undefined;
+        const kanan = kananId ? jMap.get(kananId) : undefined;
+        const isBay = Boolean(r.isBay) && !kanan;
+        const rawWinner = cleanStr(r.winnerSide, 16);
+        const winnerSide =
+          isBay
+            ? 'bay'
+            : rawWinner === 'kiri' && kiri
+            ? 'kiri'
+            : rawWinner === 'kanan' && kanan
+            ? 'kanan'
+            : 'none';
+        const winnerJalurId =
+          winnerSide === 'kiri'
+            ? kiri?.id || ''
+            : winnerSide === 'kanan'
+            ? kanan?.id || ''
+            : isBay && kiri
+            ? kiri.id
+            : '';
+        const winnerJalurName =
+          winnerSide === 'kiri'
+            ? kiri?.namaJalur || ''
+            : winnerSide === 'kanan'
+            ? kanan?.namaJalur || ''
+            : isBay && kiri
+            ? kiri.namaJalur
+            : '';
+
+        const existingSlot = await db
+          .select()
+          .from(matches)
+          .where(
+            and(
+              eq(matches.eventId, eventId),
+              eq(matches.roundNumber, round.roundNumber),
+              eq(matches.matchOrder, matchOrder)
+            )
+          )
+          .limit(1);
+
+        const payload = {
+          jalurKiriId: kiri ? kiri.id : '',
+          jalurKiriName: kiri ? kiri.namaJalur : cleanStr(r.kiriName, 80),
+          jalurKiriAsal: kiri ? formatJalurAsal(kiri) : '',
+          jalurKananId: kanan ? kanan.id : '',
+          jalurKananName: isBay ? 'BAY' : kanan ? kanan.namaJalur : cleanStr(r.kananName, 80),
+          jalurKananAsal: kanan ? formatJalurAsal(kanan) : '',
+          isBay,
+          isRacing: false,
+          matchType: VALID_MATCH_TYPES.includes(r.matchType as MatchType)
+            ? (r.matchType as MatchType)
+            : 'regular',
+          winnerSide,
+          winnerJalurId,
+          winnerJalurName,
+          keterangan: cleanStr(r.keterangan, LIMITS.MATCH_NOTE_MAX),
+          updatedAt: now,
+        };
+
+        if (existingSlot[0]) {
+          await db.update(matches).set(payload).where(eq(matches.id, existingSlot[0].id));
+        } else {
+          await db.insert(matches).values({
+            id: newId('mch'),
+            eventId,
+            roundId: round.id,
+            roundNumber: round.roundNumber,
+            matchOrder,
+            ...payload,
+            createdAt: now,
+          });
+        }
+        importedCount += 1;
+      }
+
+      await recalculateAllJalurPointsDb();
+      await syncEventAutoPodiumDb(eventId);
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Import Hasil Undian Hilir',
+        round.id,
+        ev.namaIven,
+        `${importedCount} hilir diimpor pada Putaran ke-${round.roundNumber}.`
+      );
+      const version = await bumpDataVersion();
+      res.json({ ok: true, importedCount, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal mengimpor hasil undian.');
+    }
+  });
+
+  app.post('/api/admin/events/:eventId/matches', requireAdmin, async (req, res) => {
     const { eventId } = req.params;
     if (!isValidIdParam(eventId)) {
       res.status(400).json({ error: 'ID iven tidak valid.' });
-      return;
-    }
-    const ev = store.events.find((e) => e.id === eventId);
-    if (!ev) {
-      res.status(404).json({ error: 'Iven tidak ditemukan.' });
       return;
     }
 
@@ -2510,558 +2491,556 @@ async function startServer(): Promise<void> {
     const kiriId = typeof req.body?.kiriId === 'string' ? req.body.kiriId.trim() : '';
     const kananId = typeof req.body?.kananId === 'string' ? req.body.kananId.trim() : '';
     const isBayFlag = Boolean(req.body?.isBay);
+    const matchType: MatchType = VALID_MATCH_TYPES.includes(req.body?.matchType as MatchType)
+      ? (req.body.matchType as MatchType)
+      : 'regular';
     const keterangan = cleanStr(req.body?.keterangan || '', LIMITS.MATCH_NOTE_MAX);
 
     if (!isValidIdParam(roundId)) {
       res.status(400).json({ error: 'Parameter putaran tidak valid.' });
       return;
     }
-    if (kiriId && !isValidIdParam(kiriId)) {
-      res.status(400).json({ error: 'ID Jalan Kiri tidak valid.' });
-      return;
-    }
-    if (kananId && !isValidIdParam(kananId)) {
-      res.status(400).json({ error: 'ID Jalan Kanan tidak valid.' });
-      return;
-    }
 
-    const round = store.rounds.find((r) => r.id === roundId && r.eventId === eventId);
-    const kiri = kiriId ? store.jalur.find((j) => j.id === kiriId) || null : null;
-    const kanan = kananId ? store.jalur.find((j) => j.id === kananId) || null : null;
+    try {
+      const [evRows, roundRows, kiriRows, kananRows] = await Promise.all([
+        db.select().from(events).where(eq(events.id, eventId)).limit(1),
+        db
+          .select()
+          .from(rounds)
+          .where(and(eq(rounds.id, roundId), eq(rounds.eventId, eventId)))
+          .limit(1),
+        kiriId ? db.select().from(jalur).where(eq(jalur.id, kiriId)).limit(1) : Promise.resolve([]),
+        kananId ? db.select().from(jalur).where(eq(jalur.id, kananId)).limit(1) : Promise.resolve([]),
+      ]);
 
-    if (!round) {
-      res.status(404).json({ error: 'Putaran tidak ditemukan.' });
-      return;
-    }
-    if (kiriId && !kiri) {
-      res.status(404).json({ error: 'Jalur pada Jalan Kiri tidak ditemukan.' });
-      return;
-    }
-    if (kananId && !kanan) {
-      res.status(404).json({ error: 'Jalur pada Jalan Kanan tidak ditemukan.' });
-      return;
-    }
-    if (kiri && kanan && kanan.id === kiri.id) {
-      res.status(400).json({ error: 'Jalan Kiri dan Jalan Kanan tidak boleh sama.' });
-      return;
-    }
+      const ev = evRows[0];
+      const round = roundRows[0];
+      const kiri = kiriRows[0] || null;
+      const kanan = kananRows[0] || null;
 
-    const effectiveRoundNum = Number.isInteger(roundNumber) ? roundNumber : round.roundNumber;
-    const isBay = !kanan && isBayFlag;
-
-    if (kiri) {
-      cleanupEmptyWaitingSlotsForJalur(eventId, effectiveRoundNum, kiri.id);
-    }
-    if (kanan) {
-      cleanupEmptyWaitingSlotsForJalur(eventId, effectiveRoundNum, kanan.id);
-    }
-
-    const roundMatches = store.matches.filter(
-      (m) => m.eventId === eventId && m.roundNumber === effectiveRoundNum
-    );
-    const computedOrder =
-      Number.isInteger(matchOrder) && matchOrder >= 1
-        ? matchOrder
-        : roundMatches.length > 0
-        ? Math.max(...roundMatches.map((m) => m.matchOrder)) + 1
-        : 1;
-
-    // If an empty unassigned placeholder already exists at computedOrder, fill it instead of duplicating
-    const existingPlaceholder = roundMatches.find(
-      (m) => m.matchOrder === computedOrder && !m.jalurKiriId && !m.jalurKananId
-    );
-    const now = Date.now();
-
-    let effectiveKiri = kiri;
-    let effectiveKanan = kanan;
-    if (isBay && !effectiveKiri && effectiveKanan) {
-      effectiveKiri = effectiveKanan;
-      effectiveKanan = null;
-    }
-
-    if (existingPlaceholder) {
-      existingPlaceholder.jalurKiriId = effectiveKiri ? effectiveKiri.id : '';
-      existingPlaceholder.jalurKiriName = effectiveKiri ? effectiveKiri.namaJalur : '';
-      existingPlaceholder.jalurKiriAsal = effectiveKiri ? formatJalurAsal(effectiveKiri) : '';
-      existingPlaceholder.jalurKananId = effectiveKanan ? effectiveKanan.id : '';
-      existingPlaceholder.jalurKananName = effectiveKanan ? effectiveKanan.namaJalur : isBay ? 'BAY' : '';
-      existingPlaceholder.jalurKananAsal = effectiveKanan ? formatJalurAsal(effectiveKanan) : '';
-      existingPlaceholder.isBay = isBay;
-      if (isBay || !effectiveKiri || !effectiveKanan) {
-        existingPlaceholder.isRacing = false;
+      if (!ev || !round) {
+        res.status(404).json({ error: 'Iven atau putaran tidak ditemukan.' });
+        return;
       }
-      existingPlaceholder.winnerSide = isBay ? 'bay' : 'none';
-      existingPlaceholder.winnerJalurId = isBay && effectiveKiri ? effectiveKiri.id : '';
-      existingPlaceholder.winnerJalurName = isBay && effectiveKiri ? effectiveKiri.namaJalur : '';
-      if (keterangan) {
-        existingPlaceholder.keterangan = keterangan;
+      if (kiri && kanan && kanan.id === kiri.id) {
+        res.status(400).json({ error: 'Jalan Kiri dan Jalan Kanan tidak boleh sama.' });
+        return;
       }
-      existingPlaceholder.updatedAt = now;
+
+      const effectiveRoundNum = Number.isInteger(roundNumber) ? roundNumber : round.roundNumber;
+      const isBay = !kanan && isBayFlag;
+
+      if (kiri) await cleanupEmptyWaitingSlotsForJalurDb(eventId, effectiveRoundNum, kiri.id);
+      if (kanan) await cleanupEmptyWaitingSlotsForJalurDb(eventId, effectiveRoundNum, kanan.id);
+
+      const roundMatches = await db
+        .select()
+        .from(matches)
+        .where(and(eq(matches.eventId, eventId), eq(matches.roundNumber, effectiveRoundNum)));
+
+      const computedOrder =
+        Number.isInteger(matchOrder) && matchOrder >= 1
+          ? matchOrder
+          : roundMatches.length > 0
+          ? Math.max(...roundMatches.map((m) => m.matchOrder)) + 1
+          : 1;
+
+      const existingPlaceholder = roundMatches.find(
+        (m) => m.matchOrder === computedOrder && !m.jalurKiriId && !m.jalurKananId
+      );
+      const now = Date.now();
+
+      let effectiveKiri: (typeof kiriRows)[number] | null = kiri;
+      let effectiveKanan: (typeof kananRows)[number] | null = kanan;
+      if (isBay && !effectiveKiri && effectiveKanan) {
+        effectiveKiri = effectiveKanan;
+        effectiveKanan = null;
+      }
+
+      if (existingPlaceholder) {
+        await db
+          .update(matches)
+          .set({
+            jalurKiriId: effectiveKiri ? effectiveKiri.id : '',
+            jalurKiriName: effectiveKiri ? effectiveKiri.namaJalur : '',
+            jalurKiriAsal: effectiveKiri ? formatJalurAsal(effectiveKiri) : '',
+            jalurKananId: effectiveKanan ? effectiveKanan.id : '',
+            jalurKananName: effectiveKanan ? effectiveKanan.namaJalur : isBay ? 'BAY' : '',
+            jalurKananAsal: effectiveKanan ? formatJalurAsal(effectiveKanan) : '',
+            isBay,
+            isRacing: false,
+            matchType,
+            winnerSide: isBay ? 'bay' : 'none',
+            winnerJalurId: isBay && effectiveKiri ? effectiveKiri.id : '',
+            winnerJalurName: isBay && effectiveKiri ? effectiveKiri.namaJalur : '',
+            keterangan: keterangan || existingPlaceholder.keterangan,
+            updatedAt: now,
+          })
+          .where(eq(matches.id, existingPlaceholder.id));
+
+        if (ev.status === 'Akan Datang') {
+          await db
+            .update(events)
+            .set({ status: 'Berlangsung', currentRound: round.roundNumber, updatedAt: now })
+            .where(eq(events.id, eventId));
+        }
+
+        const version = await bumpDataVersion();
+        res.status(201).json({ id: existingPlaceholder.id, version });
+        return;
+      }
+
+      const id = newId('mch');
+      await db.insert(matches).values({
+        id,
+        eventId,
+        roundId,
+        roundNumber: effectiveRoundNum,
+        matchOrder: computedOrder,
+        jalurKiriId: effectiveKiri ? effectiveKiri.id : '',
+        jalurKiriName: effectiveKiri ? effectiveKiri.namaJalur : '',
+        jalurKiriAsal: effectiveKiri ? formatJalurAsal(effectiveKiri) : '',
+        jalurKananId: effectiveKanan ? effectiveKanan.id : '',
+        jalurKananName: effectiveKanan ? effectiveKanan.namaJalur : isBay ? 'BAY' : '',
+        jalurKananAsal: effectiveKanan ? formatJalurAsal(effectiveKanan) : '',
+        isBay,
+        isRacing: false,
+        matchType,
+        winnerSide: isBay ? 'bay' : 'none',
+        winnerJalurId: isBay && effectiveKiri ? effectiveKiri.id : '',
+        winnerJalurName: isBay && effectiveKiri ? effectiveKiri.namaJalur : '',
+        keterangan,
+        createdAt: now,
+        updatedAt: now,
+      });
 
       if (ev.status === 'Akan Datang') {
-        ev.status = 'Berlangsung';
-        ev.currentRound = round.roundNumber;
-        ev.updatedAt = now;
+        await db
+          .update(events)
+          .set({ status: 'Berlangsung', currentRound: round.roundNumber, updatedAt: now })
+          .where(eq(events.id, eventId));
       }
-      commitDb();
-      res.status(201).json({ id: existingPlaceholder.id, version: store.version });
-      return;
+
+      const version = await bumpDataVersion();
+      res.status(201).json({ id, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal membuat hilir pertandingan.');
     }
-
-    const id = newId('mch');
-    const createdMatch: StoredMatch = {
-      id,
-      eventId,
-      roundId,
-      roundNumber: effectiveRoundNum,
-      matchOrder: computedOrder,
-      jalurKiriId: effectiveKiri ? effectiveKiri.id : '',
-      jalurKiriName: effectiveKiri ? effectiveKiri.namaJalur : '',
-      jalurKiriAsal: effectiveKiri ? formatJalurAsal(effectiveKiri) : '',
-      jalurKananId: effectiveKanan ? effectiveKanan.id : '',
-      jalurKananName: effectiveKanan ? effectiveKanan.namaJalur : isBay ? 'BAY' : '',
-      jalurKananAsal: effectiveKanan ? formatJalurAsal(effectiveKanan) : '',
-      isBay,
-      isRacing: false,
-      winnerSide: isBay ? 'bay' : 'none',
-      winnerJalurId: isBay && effectiveKiri ? effectiveKiri.id : '',
-      winnerJalurName: isBay && effectiveKiri ? effectiveKiri.namaJalur : '',
-      keterangan,
-      createdAt: now,
-      updatedAt: now,
-    };
-    store.matches.push(createdMatch);
-
-    if (ev.status === 'Akan Datang') {
-      ev.status = 'Berlangsung';
-      ev.currentRound = round.roundNumber;
-      ev.updatedAt = now;
-    }
-
-    commitDb();
-    res.status(201).json({ id, version: store.version });
   });
 
-  app.put('/api/admin/matches/:matchId/lanes', requireAdmin, (req: AuthedRequest, res) => {
+  app.put('/api/admin/matches/:matchId/lanes', requireAdmin, async (req: AuthRequest, res) => {
     const { matchId } = req.params;
     if (!isValidIdParam(matchId)) {
       res.status(400).json({ error: 'ID hilir tidak valid.' });
       return;
     }
-    const match = store.matches.find((m) => m.id === matchId);
-    if (!match) {
-      res.status(404).json({ error: 'Hilir tidak ditemukan.' });
-      return;
+
+    try {
+      const mRows = await db.select().from(matches).where(eq(matches.id, matchId)).limit(1);
+      const match = mRows[0];
+      if (!match) {
+        res.status(404).json({ error: 'Hilir tidak ditemukan.' });
+        return;
+      }
+      if (match.winnerSide === 'kiri' || match.winnerSide === 'kanan') {
+        res.status(400).json({
+          error: 'Reset hasil pemenang terlebih dahulu sebelum mengubah jalur atau nomor hilir.',
+        });
+        return;
+      }
+
+      const kiriId = typeof req.body?.kiriId === 'string' ? req.body.kiriId.trim() : '';
+      const kananId = typeof req.body?.kananId === 'string' ? req.body.kananId.trim() : '';
+      const isBayFlag = Boolean(req.body?.isBay);
+      const nextOrderRaw = req.body?.matchOrder !== undefined ? Number(req.body.matchOrder) : match.matchOrder;
+
+      const [kiriRows, kananRows] = await Promise.all([
+        kiriId ? db.select().from(jalur).where(eq(jalur.id, kiriId)).limit(1) : Promise.resolve([]),
+        kananId ? db.select().from(jalur).where(eq(jalur.id, kananId)).limit(1) : Promise.resolve([]),
+      ]);
+      let kiri: (typeof jalur.$inferSelect) | null = kiriRows[0] || null;
+      let kanan: (typeof jalur.$inferSelect) | null = kananRows[0] || null;
+      if (kiri && kanan && kiri.id === kanan.id) {
+        res.status(400).json({ error: 'Jalan Kiri dan Jalan Kanan tidak boleh sama.' });
+        return;
+      }
+      const isBay = !kanan && isBayFlag;
+      if (isBay && !kiri && kanan) {
+        kiri = kanan;
+        kanan = null;
+      }
+
+      const now = Date.now();
+      let finalOrder = match.matchOrder;
+      if (nextOrderRaw !== match.matchOrder && Number.isInteger(nextOrderRaw) && nextOrderRaw >= 1) {
+        const conflictRows = await db
+          .select()
+          .from(matches)
+          .where(
+            and(
+              ne(matches.id, match.id),
+              eq(matches.eventId, match.eventId),
+              eq(matches.roundNumber, match.roundNumber),
+              eq(matches.matchOrder, nextOrderRaw)
+            )
+          )
+          .limit(1);
+        const targetConflict = conflictRows[0];
+        if (targetConflict) {
+          if (!targetConflict.jalurKiriId && !targetConflict.jalurKananId) {
+            await db.delete(matches).where(eq(matches.id, targetConflict.id));
+          } else {
+            await db
+              .update(matches)
+              .set({ matchOrder: match.matchOrder, updatedAt: now })
+              .where(eq(matches.id, targetConflict.id));
+          }
+        }
+        finalOrder = nextOrderRaw;
+      }
+
+      if (kiri) await cleanupEmptyWaitingSlotsForJalurDb(match.eventId, match.roundNumber, kiri.id, match.id);
+      if (kanan) await cleanupEmptyWaitingSlotsForJalurDb(match.eventId, match.roundNumber, kanan.id, match.id);
+
+      await db
+        .update(matches)
+        .set({
+          matchOrder: finalOrder,
+          jalurKiriId: kiri ? kiri.id : '',
+          jalurKiriName: kiri ? kiri.namaJalur : '',
+          jalurKiriAsal: kiri ? formatJalurAsal(kiri) : '',
+          jalurKananId: kanan ? kanan.id : '',
+          jalurKananName: kanan ? kanan.namaJalur : isBay ? 'BAY' : '',
+          jalurKananAsal: kanan ? formatJalurAsal(kanan) : '',
+          isBay,
+          isRacing: false,
+          winnerSide: isBay ? 'bay' : 'none',
+          winnerJalurId: isBay && kiri ? kiri.id : '',
+          winnerJalurName: isBay && kiri ? kiri.namaJalur : '',
+          updatedAt: now,
+        })
+        .where(eq(matches.id, match.id));
+
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui pasangan hilir.');
     }
-    if (match.winnerSide === 'kiri' || match.winnerSide === 'kanan') {
-      res.status(400).json({ error: 'Reset hasil pemenang terlebih dahulu sebelum mengubah jalur atau nomor hilir.' });
-      return;
-    }
-    const ev = store.events.find((e) => e.id === match.eventId);
-    if (!ev) {
-      res.status(404).json({ error: 'Iven tidak ditemukan.' });
+  });
+
+  app.patch('/api/admin/matches/:matchId/opponent', requireAdmin, async (req: AuthRequest, res) => {
+    const { matchId } = req.params;
+    if (!isValidIdParam(matchId)) {
+      res.status(400).json({ error: 'ID hilir tidak valid.' });
       return;
     }
 
-    const kiriId = typeof req.body?.kiriId === 'string' ? req.body.kiriId.trim() : '';
-    const kananId = typeof req.body?.kananId === 'string' ? req.body.kananId.trim() : '';
-    const isBayFlag = Boolean(req.body?.isBay);
-    const nextOrderRaw = req.body?.matchOrder !== undefined ? Number(req.body.matchOrder) : match.matchOrder;
+    try {
+      const mRows = await db.select().from(matches).where(eq(matches.id, matchId)).limit(1);
+      const match = mRows[0];
+      if (!match) {
+        res.status(404).json({ error: 'Hilir tidak ditemukan.' });
+        return;
+      }
+      if (match.winnerSide === 'kiri' || match.winnerSide === 'kanan') {
+        res.status(400).json({ error: 'Reset hasil pemenang terlebih dahulu sebelum mengubah lawan.' });
+        return;
+      }
 
-    if (!Number.isInteger(nextOrderRaw) || nextOrderRaw < 1 || nextOrderRaw > 200) {
-      res.status(400).json({ error: 'Nomor hilir harus antara 1 hingga 200.' });
-      return;
-    }
-    if (kiriId && !isValidIdParam(kiriId)) {
-      res.status(400).json({ error: 'ID Jalan Kiri tidak valid.' });
-      return;
-    }
-    if (kananId && !isValidIdParam(kananId)) {
-      res.status(400).json({ error: 'ID Jalan Kanan tidak valid.' });
-      return;
-    }
+      const isBay = Boolean(req.body?.isBay);
+      const kananId = typeof req.body?.kananId === 'string' ? req.body.kananId.trim() : '';
+      const now = Date.now();
 
-    let kiri = kiriId ? store.jalur.find((j) => j.id === kiriId) || null : null;
-    let kanan = kananId ? store.jalur.find((j) => j.id === kananId) || null : null;
-    if (kiriId && !kiri) {
-      res.status(404).json({ error: 'Jalur pada Jalan Kiri tidak ditemukan.' });
-      return;
-    }
-    if (kananId && !kanan) {
-      res.status(404).json({ error: 'Jalur pada Jalan Kanan tidak ditemukan.' });
-      return;
-    }
-    if (kiri && kanan && kiri.id === kanan.id) {
-      res.status(400).json({ error: 'Jalan Kiri dan Jalan Kanan tidak boleh sama.' });
-      return;
-    }
+      if (isBay) {
+        const singleId = match.jalurKiriId || match.jalurKananId;
+        const singleRows = singleId
+          ? await db.select().from(jalur).where(eq(jalur.id, singleId)).limit(1)
+          : [];
+        const singleJalur = singleRows[0] || null;
 
-    const isBay = !kanan && isBayFlag;
-    if (isBay && !kiri && kanan) {
-      kiri = kanan;
-      kanan = null;
-    }
+        await db
+          .update(matches)
+          .set({
+            jalurKiriId: singleJalur ? singleJalur.id : match.jalurKiriId,
+            jalurKiriName: singleJalur ? singleJalur.namaJalur : match.jalurKiriName,
+            jalurKiriAsal: singleJalur ? formatJalurAsal(singleJalur) : match.jalurKiriAsal,
+            jalurKananId: '',
+            jalurKananName: 'BAY',
+            jalurKananAsal: '',
+            isBay: true,
+            isRacing: false,
+            winnerSide: 'bay',
+            winnerJalurId: singleJalur ? singleJalur.id : '',
+            winnerJalurName: singleJalur ? singleJalur.namaJalur : '',
+            updatedAt: now,
+          })
+          .where(eq(matches.id, match.id));
+        const version = await bumpDataVersion();
+        res.json({ ok: true, version });
+        return;
+      }
 
-    if (nextOrderRaw !== match.matchOrder) {
-      const targetConflict = store.matches.find(
-        (m) =>
-          m.id !== match.id &&
-          m.eventId === match.eventId &&
-          m.roundNumber === match.roundNumber &&
-          m.matchOrder === nextOrderRaw
-      );
-      if (targetConflict) {
-        if (!targetConflict.jalurKiriId && !targetConflict.jalurKananId) {
-          store.matches = store.matches.filter((m) => m.id !== targetConflict.id);
-        } else {
-          targetConflict.matchOrder = match.matchOrder;
-          targetConflict.updatedAt = Date.now();
+      if (!kananId) {
+        if (match.isBay && match.winnerJalurId) {
+          await removeJalurFromSubsequentRoundsDb(match.eventId, match.roundNumber, match.winnerJalurId);
+        }
+        await db
+          .update(matches)
+          .set({
+            jalurKananId: '',
+            jalurKananName: '',
+            jalurKananAsal: '',
+            isBay: false,
+            isRacing: false,
+            winnerSide: 'none',
+            winnerJalurId: '',
+            winnerJalurName: '',
+            updatedAt: now,
+          })
+          .where(eq(matches.id, match.id));
+        const version = await bumpDataVersion();
+        res.json({ ok: true, version });
+        return;
+      }
+
+      const kananRows = await db.select().from(jalur).where(eq(jalur.id, kananId)).limit(1);
+      const kanan = kananRows[0];
+      if (!kanan) {
+        res.status(404).json({ error: 'Jalur pada Jalan Kanan tidak ditemukan.' });
+        return;
+      }
+
+      if (match.isBay && match.winnerJalurId) {
+        await removeJalurFromSubsequentRoundsDb(match.eventId, match.roundNumber, match.winnerJalurId);
+      }
+      await cleanupEmptyWaitingSlotsForJalurDb(match.eventId, match.roundNumber, kanan.id, match.id);
+
+      await db
+        .update(matches)
+        .set({
+          jalurKananId: kanan.id,
+          jalurKananName: kanan.namaJalur,
+          jalurKananAsal: formatJalurAsal(kanan),
+          isBay: false,
+          winnerSide: 'none',
+          winnerJalurId: '',
+          winnerJalurName: '',
+          updatedAt: now,
+        })
+        .where(eq(matches.id, match.id));
+
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menetapkan lawan hilir.');
+    }
+  });
+
+  app.patch('/api/admin/matches/:matchId/note', requireAdmin, async (req: AuthRequest, res) => {
+    const { matchId } = req.params;
+    if (!isValidIdParam(matchId)) {
+      res.status(400).json({ error: 'ID hilir tidak valid.' });
+      return;
+    }
+    try {
+      const keterangan = cleanStr(req.body?.keterangan || '', LIMITS.MATCH_NOTE_MAX);
+      await db
+        .update(matches)
+        .set({ keterangan, updatedAt: Date.now() })
+        .where(eq(matches.id, matchId));
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menyimpan keterangan hilir.');
+    }
+  });
+
+  app.patch('/api/admin/matches/:matchId/match-type', requireAdmin, async (req: AuthRequest, res) => {
+    const { matchId } = req.params;
+    const matchType = req.body?.matchType as MatchType;
+    if (!isValidIdParam(matchId) || !VALID_MATCH_TYPES.includes(matchType)) {
+      res.status(400).json({ error: 'Parameter jenis hilir tidak valid.' });
+      return;
+    }
+    try {
+      const mRows = await db.select().from(matches).where(eq(matches.id, matchId)).limit(1);
+      const match = mRows[0];
+      if (!match) {
+        res.status(404).json({ error: 'Hilir tidak ditemukan.' });
+        return;
+      }
+
+      let nextNote = match.keterangan || '';
+      if (matchType === 'perebutan_juara_3_4_cabut_undi') {
+        if (!nextNote || nextNote.startsWith('Perebutan Juara 3 & 4')) {
+          nextNote = 'Perebutan Juara 3 & 4 · Tidak Hilir (Hanya Cabut Undi)';
+        }
+      } else if (matchType === 'perebutan_juara_3_4') {
+        if (!nextNote || nextNote.startsWith('Perebutan Juara 3 & 4')) {
+          nextNote = 'Perebutan Juara 3 & 4 (Kalah Semifinal)';
         }
       }
-      match.matchOrder = nextOrderRaw;
-    }
 
-    if (kiri) {
-      cleanupEmptyWaitingSlotsForJalur(match.eventId, match.roundNumber, kiri.id, match.id);
-    }
-    if (kanan) {
-      cleanupEmptyWaitingSlotsForJalur(match.eventId, match.roundNumber, kanan.id, match.id);
-    }
+      await db
+        .update(matches)
+        .set({
+          matchType,
+          isRacing: matchType === 'perebutan_juara_3_4_cabut_undi' ? false : match.isRacing,
+          keterangan: nextNote,
+          updatedAt: Date.now(),
+        })
+        .where(eq(matches.id, matchId));
 
-    match.jalurKiriId = kiri ? kiri.id : '';
-    match.jalurKiriName = kiri ? kiri.namaJalur : '';
-    match.jalurKiriAsal = kiri ? formatJalurAsal(kiri) : '';
-    match.jalurKananId = kanan ? kanan.id : '';
-    match.jalurKananName = kanan ? kanan.namaJalur : isBay ? 'BAY' : '';
-    match.jalurKananAsal = kanan ? formatJalurAsal(kanan) : '';
-    match.isBay = isBay;
-    if (isBay || !kiri || !kanan) {
-      match.isRacing = false;
+      await recalculateAllJalurPointsDb();
+      await syncEventAutoPodiumDb(match.eventId);
+      const version = await bumpDataVersion();
+      res.json({ ok: true, matchType, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal mengubah mode hilir pertandingan.');
     }
-    match.winnerSide = isBay ? 'bay' : 'none';
-    match.winnerJalurId = isBay && kiri ? kiri.id : '';
-    match.winnerJalurName = isBay && kiri ? kiri.namaJalur : '';
-    match.updatedAt = Date.now();
-
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Atur Undian Hilir',
-      match.id,
-      `Hilir ke-${match.matchOrder} (${ev.namaIven})`,
-      `${kiri ? kiri.namaJalur : 'Belum Undi'} vs ${kanan ? kanan.namaJalur : isBay ? 'BAY' : 'Belum Undi'} pada Putaran ke-${match.roundNumber}.`
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
   });
 
-  app.patch('/api/admin/matches/:matchId/opponent', requireAdmin, (req: AuthedRequest, res) => {
+  app.post('/api/admin/matches/:matchId/swap', requireAdmin, async (req, res) => {
     const { matchId } = req.params;
     if (!isValidIdParam(matchId)) {
       res.status(400).json({ error: 'ID hilir tidak valid.' });
       return;
     }
-    const match = store.matches.find((m) => m.id === matchId);
-    if (!match) {
-      res.status(404).json({ error: 'Hilir tidak ditemukan.' });
-      return;
-    }
-    if (match.winnerSide === 'kiri' || match.winnerSide === 'kanan') {
-      res.status(400).json({ error: 'Reset hasil pemenang terlebih dahulu sebelum mengubah lawan.' });
-      return;
-    }
-    const ev = store.events.find((e) => e.id === match.eventId);
-    if (!ev) {
-      res.status(404).json({ error: 'Iven tidak ditemukan.' });
-      return;
-    }
-
-    const isBay = Boolean(req.body?.isBay);
-    const kananId = typeof req.body?.kananId === 'string' ? req.body.kananId.trim() : '';
-
-    if (isBay) {
-      const singleId = match.jalurKiriId || match.jalurKananId;
-      const singleJalur = singleId ? store.jalur.find((j) => j.id === singleId) || null : null;
-      if (singleJalur) {
-        match.jalurKiriId = singleJalur.id;
-        match.jalurKiriName = singleJalur.namaJalur;
-        match.jalurKiriAsal = formatJalurAsal(singleJalur);
+    try {
+      const mRows = await db.select().from(matches).where(eq(matches.id, matchId)).limit(1);
+      const match = mRows[0];
+      if (!match || match.isBay || (!match.jalurKiriId && !match.jalurKananId)) {
+        res.status(400).json({ error: 'Hilir belum memiliki jalur untuk ditukar posisinya.' });
+        return;
       }
-      match.jalurKananId = '';
-      match.jalurKananName = 'BAY';
-      match.jalurKananAsal = '';
-      match.isBay = true;
-      match.isRacing = false;
-      match.winnerSide = 'bay';
-      match.winnerJalurId = singleJalur ? singleJalur.id : '';
-      match.winnerJalurName = singleJalur ? singleJalur.namaJalur : '';
-      match.updatedAt = Date.now();
+      await db
+        .update(matches)
+        .set({
+          jalurKiriId: match.jalurKananId,
+          jalurKiriName: match.jalurKananName,
+          jalurKiriAsal: match.jalurKananAsal,
+          jalurKananId: match.jalurKiriId,
+          jalurKananName: match.jalurKiriName,
+          jalurKananAsal: match.jalurKiriAsal,
+          winnerSide:
+            match.winnerSide === 'kiri' ? 'kanan' : match.winnerSide === 'kanan' ? 'kiri' : match.winnerSide,
+          updatedAt: Date.now(),
+        })
+        .where(eq(matches.id, matchId));
 
-      appendAuditLog(
-        req.authUser!.uid,
-        req.authUser!.displayName,
-        'Tetapkan BAY Hilir',
-        match.id,
-        `${singleJalur ? singleJalur.namaJalur : 'Slot Kosong'} (BAY)`,
-        `Hilir ke-${match.matchOrder} Putaran ke-${match.roundNumber} (${ev.namaIven}) ditetapkan sebagai BAY.`
-      );
-      commitDb();
-      res.json({ ok: true, version: store.version });
-      return;
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menukar posisi jalan.');
     }
-
-    if (!kananId) {
-      if (match.isBay && match.winnerJalurId) {
-        removeJalurFromSubsequentRounds(match.eventId, match.roundNumber, match.winnerJalurId);
-      }
-      match.jalurKananId = '';
-      match.jalurKananName = '';
-      match.jalurKananAsal = '';
-      match.isBay = false;
-      match.isRacing = false;
-      match.winnerSide = 'none';
-      match.winnerJalurId = '';
-      match.winnerJalurName = '';
-      match.updatedAt = Date.now();
-      commitDb();
-      res.json({ ok: true, version: store.version });
-      return;
-    }
-
-    if (!isValidIdParam(kananId)) {
-      res.status(400).json({ error: 'ID Jalan Kanan tidak valid.' });
-      return;
-    }
-    if (match.jalurKiriId && kananId === match.jalurKiriId) {
-      res.status(400).json({ error: 'Jalan Kanan tidak boleh sama dengan Jalan Kiri.' });
-      return;
-    }
-    const kanan = store.jalur.find((j) => j.id === kananId);
-    if (!kanan) {
-      res.status(404).json({ error: 'Jalur pada Jalan Kanan tidak ditemukan.' });
-      return;
-    }
-
-    if (match.isBay && match.winnerJalurId) {
-      removeJalurFromSubsequentRounds(match.eventId, match.roundNumber, match.winnerJalurId);
-    }
-
-    // Merge away any standalone waiting slot for the selected opponent in the same round
-    cleanupEmptyWaitingSlotsForJalur(match.eventId, match.roundNumber, kanan.id, match.id);
-
-    match.jalurKananId = kanan.id;
-    match.jalurKananName = kanan.namaJalur;
-    match.jalurKananAsal = formatJalurAsal(kanan);
-    match.isBay = false;
-    match.winnerSide = 'none';
-    match.winnerJalurId = '';
-    match.winnerJalurName = '';
-    match.updatedAt = Date.now();
-
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Cabut Undi Lawan Hilir',
-      match.id,
-      `${match.jalurKiriName || 'Belum Undi'} vs ${kanan.namaJalur}`,
-      `Lawan Hilir ke-${match.matchOrder} Putaran ke-${match.roundNumber} (${ev.namaIven}) ditetapkan: ${kanan.namaJalur}.`
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
   });
 
-  app.patch('/api/admin/matches/:matchId/note', requireAdmin, (req: AuthedRequest, res) => {
-    const { matchId } = req.params;
-    if (!isValidIdParam(matchId)) {
-      res.status(400).json({ error: 'ID hilir tidak valid.' });
-      return;
-    }
-    const match = store.matches.find((m) => m.id === matchId);
-    if (!match) {
-      res.status(404).json({ error: 'Hilir tidak ditemukan.' });
-      return;
-    }
-    const keterangan = cleanStr(req.body?.keterangan || '', LIMITS.MATCH_NOTE_MAX);
-    match.keterangan = keterangan;
-    match.updatedAt = Date.now();
-
-    const ev = store.events.find((e) => e.id === match.eventId);
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Ubah Keterangan Hilir',
-      match.id,
-      `Hilir ke-${match.matchOrder} (${ev?.namaIven || 'Iven'})`,
-      keterangan ? `Keterangan: "${keterangan}"` : 'Keterangan tambahan hilir dikosongkan.'
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
-  });
-
-  app.post('/api/admin/matches/:matchId/swap', requireAdmin, (req, res) => {
-    const { matchId } = req.params;
-    if (!isValidIdParam(matchId)) {
-      res.status(400).json({ error: 'ID hilir tidak valid.' });
-      return;
-    }
-    const match = store.matches.find((m) => m.id === matchId);
-    if (!match || match.isBay || (!match.jalurKiriId && !match.jalurKananId)) {
-      res.status(400).json({ error: 'Hilir belum memiliki jalur untuk ditukar posisinya.' });
-      return;
-    }
-
-    const prevKiriId = match.jalurKiriId;
-    const prevKiriName = match.jalurKiriName;
-    const prevKiriAsal = match.jalurKiriAsal;
-
-    match.jalurKiriId = match.jalurKananId;
-    match.jalurKiriName = match.jalurKananName;
-    match.jalurKiriAsal = match.jalurKananAsal;
-
-    match.jalurKananId = prevKiriId;
-    match.jalurKananName = prevKiriName;
-    match.jalurKananAsal = prevKiriAsal;
-
-    if (match.winnerSide === 'kiri') match.winnerSide = 'kanan';
-    else if (match.winnerSide === 'kanan') match.winnerSide = 'kiri';
-    match.updatedAt = Date.now();
-
-    commitDb();
-    res.json({ ok: true, version: store.version });
-  });
-
-  app.patch('/api/admin/matches/:matchId/racing', requireAdmin, (req: AuthedRequest, res) => {
+  app.patch('/api/admin/matches/:matchId/racing', requireAdmin, async (req: AuthRequest, res) => {
     const { matchId } = req.params;
     const isRacing = Boolean(req.body?.isRacing);
     if (!isValidIdParam(matchId) || typeof req.body?.isRacing !== 'boolean') {
       res.status(400).json({ error: 'Parameter status sedang berpacu tidak valid.' });
       return;
     }
-    const match = store.matches.find((m) => m.id === matchId);
-    if (!match) {
-      res.status(404).json({ error: 'Hilir tidak ditemukan.' });
-      return;
-    }
-    if (isRacing) {
-      if (match.isBay || !match.jalurKiriId || !match.jalurKananId) {
-        res.status(400).json({
-          error: 'Hilir harus memiliki pasangan Jalan Kiri dan Jalan Kanan sebelum ditandai sedang berpacu.',
-        });
+    try {
+      const mRows = await db.select().from(matches).where(eq(matches.id, matchId)).limit(1);
+      const match = mRows[0];
+      if (!match) {
+        res.status(404).json({ error: 'Hilir tidak ditemukan.' });
         return;
       }
-      if (match.winnerSide !== 'none') {
-        res.status(400).json({
-          error: 'Hilir sudah memiliki pemenang. Reset hasil terlebih dahulu jika ingin menandai sedang berpacu.',
-        });
-        return;
-      }
+      await db
+        .update(matches)
+        .set({ isRacing, updatedAt: Date.now() })
+        .where(eq(matches.id, matchId));
+      const version = await bumpDataVersion();
+      res.json({ ok: true, isRacing, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui status sedang berpacu.');
     }
-
-    match.isRacing = isRacing;
-    match.updatedAt = Date.now();
-
-    const ev = store.events.find((e) => e.id === match.eventId);
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      isRacing ? 'Tandai Hilir Sedang Berpacu' : 'Matikan Status Sedang Berpacu',
-      match.id,
-      `Hilir ke-${match.matchOrder} (${ev?.namaIven || 'Iven'})`,
-      isRacing
-        ? `${match.jalurKiriName} vs ${match.jalurKananName} ditandai sedang berpacu.`
-        : `Status sedang berpacu pada Hilir ke-${match.matchOrder} dimatikan.`
-    );
-    commitDb();
-    res.json({ ok: true, isRacing: match.isRacing, version: store.version });
   });
 
-  app.post('/api/admin/matches/:matchId/winner', requireAdmin, (req: AuthedRequest, res) => {
+  app.post('/api/admin/matches/:matchId/winner', requireAdmin, async (req: AuthRequest, res) => {
     const { matchId } = req.params;
     const winnerSide = req.body?.winnerSide as 'kiri' | 'kanan' | 'none';
     if (!isValidIdParam(matchId) || !['kiri', 'kanan', 'none'].includes(winnerSide)) {
       res.status(400).json({ error: 'Parameter pemenang tidak valid.' });
       return;
     }
-    const match = store.matches.find((m) => m.id === matchId);
-    if (!match || match.isBay || !match.jalurKananId) {
-      res.status(400).json({
-        error: 'Hilir tidak ditemukan, merupakan BAY, atau belum memiliki lawan cabut undi.',
+
+    try {
+      const mRows = await db.select().from(matches).where(eq(matches.id, matchId)).limit(1);
+      const match = mRows[0];
+      if (!match || match.isBay || !match.jalurKananId) {
+        res.status(400).json({
+          error: 'Hilir tidak ditemukan, merupakan BAY, atau belum memiliki lawan cabut undi.',
+        });
+        return;
+      }
+
+      const prevWinnerId = match.winnerJalurId;
+      const winnerJalurId =
+        winnerSide === 'kiri' ? match.jalurKiriId : winnerSide === 'kanan' ? match.jalurKananId : '';
+      const winnerJalurName =
+        winnerSide === 'kiri' ? match.jalurKiriName : winnerSide === 'kanan' ? match.jalurKananName : '';
+
+      if (prevWinnerId && prevWinnerId !== winnerJalurId) {
+        await removeJalurFromSubsequentRoundsDb(match.eventId, match.roundNumber, prevWinnerId);
+      }
+
+      await db
+        .update(matches)
+        .set({
+          winnerSide,
+          winnerJalurId,
+          winnerJalurName,
+          isRacing: winnerSide !== 'none' ? false : match.isRacing,
+          updatedAt: Date.now(),
+        })
+        .where(eq(matches.id, matchId));
+
+      await syncSemifinalFollowupMatchesDb(match.eventId, match.roundNumber);
+      await recalculateAllJalurPointsDb();
+      await resolveMatchPredictionsDb(matchId, winnerJalurId);
+      await syncEventAutoPodiumDb(match.eventId, {
+        resetPrevWinnerId: winnerSide === 'none' ? prevWinnerId : undefined,
       });
-      return;
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menyimpan hasil pemenang hilir.');
     }
-
-    const ev = store.events.find((e) => e.id === match.eventId);
-    const prevWinnerId = match.winnerJalurId;
-    const winnerJalurId =
-      winnerSide === 'kiri'
-        ? match.jalurKiriId
-        : winnerSide === 'kanan'
-        ? match.jalurKananId
-        : '';
-    const winnerJalurName =
-      winnerSide === 'kiri'
-        ? match.jalurKiriName
-        : winnerSide === 'kanan'
-        ? match.jalurKananName
-        : '';
-
-    if (prevWinnerId && prevWinnerId !== winnerJalurId) {
-      removeJalurFromSubsequentRounds(match.eventId, match.roundNumber, prevWinnerId);
-    }
-
-    match.winnerSide = winnerSide;
-    match.winnerJalurId = winnerJalurId;
-    match.winnerJalurName = winnerJalurName;
-    if (winnerSide !== 'none') {
-      match.isRacing = false;
-    }
-    match.updatedAt = Date.now();
-
-    recalculateAllJalurPointsInStore();
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      winnerSide === 'none' ? 'Reset Hasil Hilir' : 'Tetapkan Pemenang Hilir',
-      match.id,
-      `${match.jalurKiriName} vs ${match.jalurKananName}`,
-      winnerSide === 'none'
-        ? `Hasil Hilir ke-${match.matchOrder} pada ${ev?.namaIven || 'Iven'} direset.`
-        : `Pemenang Hilir ke-${match.matchOrder} (${ev?.namaIven || 'Iven'}): ${winnerJalurName} masuk daftar jalur lolos Putaran ke-${match.roundNumber + 1}.`
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
   });
 
-  app.delete('/api/admin/matches/:matchId', requireAdmin, (req, res) => {
+  app.delete('/api/admin/matches/:matchId', requireAdmin, async (req, res) => {
     const { matchId } = req.params;
     if (!isValidIdParam(matchId)) {
       res.status(400).json({ error: 'ID hilir tidak valid.' });
       return;
     }
-    const idx = store.matches.findIndex((m) => m.id === matchId);
-    if (idx === -1) {
-      res.status(404).json({ error: 'Hilir tidak ditemukan.' });
-      return;
+    try {
+      const mRows = await db.select().from(matches).where(eq(matches.id, matchId)).limit(1);
+      const removed = mRows[0];
+      if (!removed) {
+        res.status(404).json({ error: 'Hilir tidak ditemukan.' });
+        return;
+      }
+      if (removed.winnerJalurId) {
+        await removeJalurFromSubsequentRoundsDb(removed.eventId, removed.roundNumber, removed.winnerJalurId);
+      }
+      await db.delete(matches).where(eq(matches.id, matchId));
+      await recalculateAllJalurPointsDb();
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menghapus hilir.');
     }
-    const removed = store.matches[idx];
-    if (removed.winnerJalurId) {
-      removeJalurFromSubsequentRounds(removed.eventId, removed.roundNumber, removed.winnerJalurId);
-    }
-    store.matches.splice(idx, 1);
-    recalculateAllJalurPointsInStore();
-    commitDb();
-    res.json({ ok: true, version: store.version });
   });
 
-  app.post('/api/admin/events/:eventId/champion', requireAdmin, (req: AuthedRequest, res) => {
+  app.post('/api/admin/events/:eventId/champion', requireAdmin, async (req: AuthRequest, res) => {
     const { eventId } = req.params;
     if (!isValidIdParam(eventId)) {
       res.status(400).json({ error: 'ID iven tidak valid.' });
-      return;
-    }
-    const ev = store.events.find((e) => e.id === eventId);
-    if (!ev) {
-      res.status(404).json({ error: 'Iven tidak ditemukan.' });
       return;
     }
     const championId = cleanStr(req.body?.championId, 128);
@@ -3071,48 +3050,100 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    // Remove auto-generated solo waiting slots for the champion in rounds above the final match
-    const decidedMatches = store.matches.filter(
-      (m) => m.eventId === eventId && m.winnerJalurId === championId && (m.winnerSide === 'kiri' || m.winnerSide === 'kanan')
-    );
-    const highestDecidedRound =
-      decidedMatches.length > 0 ? Math.max(...decidedMatches.map((m) => m.roundNumber)) : ev.currentRound;
+    try {
+      const evRows = await db.select().from(events).where(eq(events.id, eventId)).limit(1);
+      const ev = evRows[0];
+      if (!ev) {
+        res.status(404).json({ error: 'Iven tidak ditemukan.' });
+        return;
+      }
 
-    store.matches = store.matches.filter((m) => {
-      if (m.eventId !== eventId) return true;
-      const isTrailingWaitingChampion =
-        m.roundNumber > highestDecidedRound && !m.isBay && !m.jalurKananId && m.jalurKiriId === championId;
-      return !isTrailingWaitingChampion;
-    });
-    store.rounds = store.rounds.filter((r) => {
-      if (r.eventId !== eventId) return true;
-      if (r.roundNumber <= highestDecidedRound) return true;
-      return store.matches.some((m) => m.eventId === eventId && m.roundNumber === r.roundNumber);
-    });
-    if (ev.currentRound > highestDecidedRound) {
-      ev.currentRound = highestDecidedRound;
+      const evMatches = await db.select().from(matches).where(eq(matches.eventId, eventId));
+      const decidedMatches = evMatches.filter(
+        (m) =>
+          m.winnerJalurId === championId &&
+          (m.winnerSide === 'kiri' || m.winnerSide === 'kanan')
+      );
+      const highestDecidedRound =
+        decidedMatches.length > 0 ? Math.max(...decidedMatches.map((m) => m.roundNumber)) : ev.currentRound;
+
+      const trailingEmpty = evMatches.filter(
+        (m) =>
+          m.roundNumber > highestDecidedRound &&
+          !m.isBay &&
+          !m.jalurKananId &&
+          m.jalurKiriId === championId
+      );
+      for (const m of trailingEmpty) {
+        await db.delete(matches).where(eq(matches.id, m.id));
+      }
+
+      const remainingAfter = await db.select().from(matches).where(eq(matches.eventId, eventId));
+      const evRounds = await db
+        .select()
+        .from(rounds)
+        .where(and(eq(rounds.eventId, eventId), gt(rounds.roundNumber, highestDecidedRound)));
+      for (const r of evRounds) {
+        if (!remainingAfter.some((m) => m.roundNumber === r.roundNumber)) {
+          await db.delete(rounds).where(eq(rounds.id, r.id));
+        }
+      }
+
+      const existingChamps = Array.isArray(ev.champions) ? ev.champions : [];
+      const auto = computeAutoPodiumFromMatches(remainingAfter, existingChamps);
+      let nextChamps: EventChampionEntry[] =
+        auto.isFinalConcluded && auto.podium.length > 0 ? [...auto.podium] : [...existingChamps];
+
+      const rank1Hadiah = existingChamps.find((c) => c.rank === 1)?.hadiah || '';
+      if (nextChamps.some((c) => c.rank === 1)) {
+        nextChamps = nextChamps.map((c) =>
+          c.rank === 1
+            ? { ...c, jalurId: championId, jalurName: championName, hadiah: c.hadiah || rank1Hadiah }
+            : c
+        );
+      } else {
+        nextChamps = [{ rank: 1, jalurId: championId, jalurName: championName, hadiah: rank1Hadiah }, ...nextChamps];
+      }
+      const usedIds = new Set(nextChamps.map((c) => c.jalurId));
+      const maxRank = nextChamps.length > 0 ? Math.max(...nextChamps.map((c) => c.rank)) : 1;
+      for (const ec of existingChamps) {
+        if (ec.rank > maxRank && ec.jalurId && !usedIds.has(ec.jalurId)) {
+          nextChamps.push(ec);
+          usedIds.add(ec.jalurId);
+        }
+      }
+      nextChamps = nextChamps.sort((a, b) => a.rank - b.rank).slice(0, 20);
+
+      await db
+        .update(events)
+        .set({
+          currentRound: Math.min(ev.currentRound, highestDecidedRound),
+          status: 'Selesai',
+          championJalurId: championId,
+          championJalurName: championName,
+          champions: nextChamps,
+          updatedAt: Date.now(),
+        })
+        .where(eq(events.id, eventId));
+
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Tetapkan Juara Iven',
+        eventId,
+        ev.namaIven,
+        `Iven "${ev.namaIven}" selesai. Juara 1: ${championName}.`
+      );
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menetapkan juara iven.');
     }
-
-    ev.status = 'Selesai';
-    ev.championJalurId = championId;
-    ev.championJalurName = championName;
-    ev.updatedAt = Date.now();
-
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Tetapkan Juara Iven',
-      eventId,
-      ev.namaIven,
-      `Iven "${ev.namaIven}" selesai. Juara: ${championName}.`
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
   });
 
-  // --- Announcements Admin Routes ---
+  // --- Announcements, Suggestions & Articles Admin Routes ---
 
-  app.post('/api/admin/announcements', requireAdmin, (req: AuthedRequest, res) => {
+  app.post('/api/admin/announcements', requireAdmin, async (req: AuthRequest, res) => {
     const title = cleanStr(req.body?.title, LIMITS.ANNOUNCEMENT_TITLE_MAX);
     const content = cleanStr(req.body?.content, LIMITS.ANNOUNCEMENT_CONTENT_MAX);
     const category = req.body?.category as AnnouncementCategory;
@@ -3129,78 +3160,242 @@ async function startServer(): Promise<void> {
 
     const now = Date.now();
     const id = newId('ann');
-    store.announcements.unshift({
-      id,
-      title,
-      content,
-      category,
-      authorId: req.authUser!.uid,
-      authorName: req.authUser!.displayName,
-      published,
-      createdAt: now,
-      updatedAt: now,
-    });
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Terbitkan Pengumuman',
-      id,
-      title,
-      `Pengumuman kategori ${category} dibuat (${published ? 'Tayang' : 'Draf'}).`
-    );
-    commitDb();
-    res.status(201).json({ id, version: store.version });
+    try {
+      await db.insert(announcements).values({
+        id,
+        title,
+        content,
+        category,
+        authorId: req.dbUser!.uid,
+        authorName: req.dbUser!.displayName,
+        published,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const version = await bumpDataVersion();
+      res.status(201).json({ id, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menerbitkan pengumuman.');
+    }
   });
 
-  app.patch('/api/admin/announcements/:id', requireAdmin, (req: AuthedRequest, res) => {
+  app.patch('/api/admin/announcements/:id', requireAdmin, async (req: AuthRequest, res) => {
     const { id } = req.params;
     if (!isValidIdParam(id)) {
       res.status(400).json({ error: 'ID pengumuman tidak valid.' });
       return;
     }
-    const ann = store.announcements.find((a) => a.id === id);
-    if (!ann) {
-      res.status(404).json({ error: 'Pengumuman tidak ditemukan.' });
-      return;
+    try {
+      await db
+        .update(announcements)
+        .set({ published: Boolean(req.body?.published), updatedAt: Date.now() })
+        .where(eq(announcements.id, id));
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui status pengumuman.');
     }
-    const published = Boolean(req.body?.published);
-    ann.published = published;
-    ann.updatedAt = Date.now();
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      published ? 'Publikasikan Pengumuman' : 'Arsipkan Pengumuman',
-      id,
-      ann.title,
-      `Status publikasi pengumuman diubah menjadi ${published ? 'Tayang' : 'Draf'}.`
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
   });
 
-  app.delete('/api/admin/announcements/:id', requireAdmin, (req: AuthedRequest, res) => {
+  app.delete('/api/admin/announcements/:id', requireAdmin, async (req: AuthRequest, res) => {
     const { id } = req.params;
     if (!isValidIdParam(id)) {
       res.status(400).json({ error: 'ID pengumuman tidak valid.' });
       return;
     }
-    const idx = store.announcements.findIndex((a) => a.id === id);
-    if (idx === -1) {
-      res.status(404).json({ error: 'Pengumuman tidak ditemukan.' });
+    try {
+      await db.delete(announcements).where(eq(announcements.id, id));
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menghapus pengumuman.');
+    }
+  });
+
+  app.get('/api/admin/suggestions', requireAdmin, async (_req, res) => {
+    try {
+      const rows = await db.select().from(suggestions).orderBy(desc(suggestions.createdAt));
+      res.json({ items: rows.map(mapSuggestionRow) });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memuat kotak saran.');
+    }
+  });
+
+  app.patch('/api/admin/suggestions/:id', requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const status = req.body?.status as SuggestionStatus;
+    if (!isValidIdParam(id) || !['Baru', 'Dibaca', 'Selesai'].includes(status)) {
+      res.status(400).json({ error: 'Parameter status saran tidak valid.' });
       return;
     }
-    const removed = store.announcements[idx];
-    store.announcements.splice(idx, 1);
-    appendAuditLog(
-      req.authUser!.uid,
-      req.authUser!.displayName,
-      'Hapus Pengumuman',
-      id,
-      removed.title,
-      `Pengumuman "${removed.title}" dihapus permanen.`
-    );
-    commitDb();
-    res.json({ ok: true, version: store.version });
+    try {
+      await db
+        .update(suggestions)
+        .set({ status, updatedAt: Date.now() })
+        .where(eq(suggestions.id, id));
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui status saran.');
+    }
+  });
+
+  app.delete('/api/admin/suggestions/:id', requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    if (!isValidIdParam(id)) {
+      res.status(400).json({ error: 'ID saran tidak valid.' });
+      return;
+    }
+    try {
+      await db.delete(suggestions).where(eq(suggestions.id, id));
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menghapus saran.');
+    }
+  });
+
+  // Media Articles CRUD & Match Result Auto News Generator
+  app.post('/api/admin/articles', requireAdmin, async (req: AuthRequest, res) => {
+    const title = cleanStr(req.body?.title, LIMITS.ARTICLE_TITLE_MAX);
+    const category = req.body?.category as ArticleCategory;
+    const summary = cleanStr(req.body?.summary || '', LIMITS.ARTICLE_SUMMARY_MAX);
+    const content = cleanStr(req.body?.content, LIMITS.ARTICLE_CONTENT_MAX);
+    const imageUrl = cleanStr(req.body?.imageUrl || '', LIMITS.IMAGE_URL_MAX);
+    const published = req.body?.published === undefined ? true : Boolean(req.body.published);
+
+    if (
+      title.length < LIMITS.ARTICLE_TITLE_MIN ||
+      content.length < LIMITS.ARTICLE_CONTENT_MIN ||
+      !['Berita', 'Opini', 'Sejarah/Budaya'].includes(category) ||
+      !isSafeImageUrl(imageUrl)
+    ) {
+      res.status(400).json({ error: 'Judul, kategori, atau isi artikel tidak valid.' });
+      return;
+    }
+    const now = Date.now();
+    const id = newId('art');
+    try {
+      await db.insert(articles).values({
+        id,
+        title,
+        category,
+        summary: summary || content.slice(0, 180),
+        content,
+        imageUrl,
+        authorId: req.dbUser!.uid,
+        authorName: req.dbUser!.displayName,
+        published,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const version = await bumpDataVersion();
+      res.status(201).json({ id, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menerbitkan artikel.');
+    }
+  });
+
+  app.patch('/api/admin/articles/:id', requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    if (!isValidIdParam(id)) {
+      res.status(400).json({ error: 'ID artikel tidak valid.' });
+      return;
+    }
+    try {
+      const existing = await db.select().from(articles).where(eq(articles.id, id)).limit(1);
+      if (!existing[0]) {
+        res.status(404).json({ error: 'Artikel tidak ditemukan.' });
+        return;
+      }
+      await db
+        .update(articles)
+        .set({
+          title: req.body?.title ? cleanStr(req.body.title, LIMITS.ARTICLE_TITLE_MAX) : existing[0].title,
+          category: ['Berita', 'Opini', 'Sejarah/Budaya'].includes(req.body?.category)
+            ? req.body.category
+            : existing[0].category,
+          summary:
+            req.body?.summary !== undefined
+              ? cleanStr(req.body.summary, LIMITS.ARTICLE_SUMMARY_MAX)
+              : existing[0].summary,
+          content: req.body?.content
+            ? cleanStr(req.body.content, LIMITS.ARTICLE_CONTENT_MAX)
+            : existing[0].content,
+          imageUrl:
+            req.body?.imageUrl !== undefined && isSafeImageUrl(req.body.imageUrl)
+              ? cleanStr(req.body.imageUrl, LIMITS.IMAGE_URL_MAX)
+              : existing[0].imageUrl,
+          published: req.body?.published !== undefined ? Boolean(req.body.published) : existing[0].published,
+          updatedAt: Date.now(),
+        })
+        .where(eq(articles.id, id));
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui artikel.');
+    }
+  });
+
+  app.delete('/api/admin/articles/:id', requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    if (!isValidIdParam(id)) {
+      res.status(400).json({ error: 'ID artikel tidak valid.' });
+      return;
+    }
+    try {
+      await db.delete(articles).where(eq(articles.id, id));
+      const version = await bumpDataVersion();
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menghapus artikel.');
+    }
+  });
+
+  app.post('/api/admin/articles/generate-summary', requireAdmin, async (req: AuthRequest, res) => {
+    const eventId = cleanStr(req.body?.eventId, 128);
+    if (!isValidIdParam(eventId)) {
+      res.status(400).json({ error: 'Pilih iven yang valid untuk dirangkum.' });
+      return;
+    }
+    try {
+      const [evRows, mRows] = await Promise.all([
+        db.select().from(events).where(eq(events.id, eventId)).limit(1),
+        db.select().from(matches).where(eq(matches.eventId, eventId)),
+      ]);
+      const ev = evRows[0];
+      if (!ev) {
+        res.status(404).json({ error: 'Iven tidak ditemukan.' });
+        return;
+      }
+      const decided = mRows.filter((m) => m.winnerSide === 'kiri' || m.winnerSide === 'kanan');
+      const kiriWins = decided.filter((m) => m.winnerSide === 'kiri').length;
+      const kananWins = decided.filter((m) => m.winnerSide === 'kanan').length;
+      const highlights = decided
+        .slice(0, 6)
+        .map(
+          (m) =>
+            `• Hilir ${m.matchOrder} (Putaran ${m.roundNumber}): ${m.jalurKiriName} vs ${m.jalurKananName} — Pemenang: ${m.winnerJalurName}`
+        )
+        .join('\n');
+
+      const title = `Laporan Hasil ${ev.namaIven}: ${ev.championJalurName ? `${ev.championJalurName} Juara` : `${decided.length} Hilir Tuntas`}`;
+      const summary = `Rekap resmi ${ev.namaIven} di ${ev.lokasi}: ${ev.participantIds.length} jalur bertanding, ${decided.length} hilir selesai dengan statistik Jalan Kiri ${kiriWins} menang vs Jalan Kanan ${kananWins} menang.`;
+      const content =
+        `${summary}\n\n${ev.championJalurName ? `Podium Utama diraih oleh jalur ${ev.championJalurName}.\n\n` : ''}Ringkasan Hilir Terakhir:\n${highlights || 'Belum ada hilir yang diputuskan.'}`;
+
+      res.json({
+        draft: {
+          title: title.slice(0, LIMITS.ARTICLE_TITLE_MAX),
+          category: 'Berita' as ArticleCategory,
+          summary: summary.slice(0, LIMITS.ARTICLE_SUMMARY_MAX),
+          content,
+          imageUrl: ev.fotoUrl || '/src/assets/images/event_pacu_banner_1796617677098.jpg',
+        },
+      });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal membuat ringkasan berita otomatis.');
+    }
   });
 
   // --- Vite / Static SPA Middleware ---

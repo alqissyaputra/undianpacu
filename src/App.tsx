@@ -43,24 +43,24 @@ function ProfileLoadingCard({
   onLogout: () => void;
 }) {
   return (
-    <div className="min-h-screen bg-[#FAF7F4] dark:bg-[#0B0909] flex items-center justify-center p-6">
-      <div className="w-full max-w-sm bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-8 text-center">
+    <div className="min-h-screen bg-[var(--theme-page-bg)] dark:bg-[var(--theme-dark-page-bg)] flex items-center justify-center p-6">
+      <div className="w-full max-w-sm bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center">
         {!authError ? (
-          <div className="w-8 h-8 border-2 border-red-700 dark:border-amber-400 border-t-transparent rounded-full animate-spin mx-auto" />
+          <div className="w-8 h-8 border-2 border-[var(--theme-primary)] border-t-transparent rounded-full animate-spin mx-auto" />
         ) : (
           <ShieldAlert className="w-8 h-8 text-red-600 dark:text-red-400 mx-auto" />
         )}
-        <p className="mt-4 text-sm font-medium text-stone-900 dark:text-stone-100">
+        <p className="mt-4 text-sm font-medium text-slate-900 dark:text-slate-100">
           {authError ? 'Gagal Memuat Profil' : title}
         </p>
-        <p className="mt-1 text-xs text-stone-600 dark:text-stone-400 leading-relaxed">
+        <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
           {authError || subtitle}
         </p>
         {authError && (
           <button
             type="button"
             onClick={onLogout}
-            className="mt-5 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-600 rounded-lg transition-colors cursor-pointer"
+            className="mt-5 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-theme-primary transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>Keluar Akun</span>
@@ -79,16 +79,27 @@ function PortalRouter() {
     authReady,
     isAdmin,
     isApproved,
+    publicPortal,
+    publicLoading,
     authError,
     logout,
   } = useAuth();
-  const [userTab, setUserTab] = useState<UserTab>('events');
+
+  const [userTab, setUserTab] = useState<UserTab>('beranda');
   const [adminTab, setAdminTab] = useState<AdminTab>('overview');
+  const [selectedJalurId, setSelectedJalurId] = useState<string | null>(null);
+  const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(checkIsAdminRoute);
+  const [adminModeInPortal, setAdminModeInPortal] = useState<boolean>(false);
+  const [showLoginPage, setShowLoginPage] = useState<boolean>(false);
 
   useEffect(() => {
     const handleRouteChange = () => {
-      setIsAdminRoute(checkIsAdminRoute());
+      const nextIsAdmin = checkIsAdminRoute();
+      setIsAdminRoute(nextIsAdmin);
+      if (!nextIsAdmin) {
+        setAdminModeInPortal(false);
+      }
     };
     window.addEventListener('popstate', handleRouteChange);
     window.addEventListener('hashchange', handleRouteChange);
@@ -98,15 +109,41 @@ function PortalRouter() {
     };
   }, []);
 
+  // Automatically close the guest login screen once signed in & approved
+  useEffect(() => {
+    if (firebaseUser && isApproved && showLoginPage) {
+      setShowLoginPage(false);
+    }
+  }, [firebaseUser, isApproved, showLoginPage]);
+
+  const handleSelectUserTab = (tab: UserTab) => {
+    setUserTab(tab);
+    setSelectedJalurId(null);
+    if (tab !== 'events') {
+      setSelectedEventId(null);
+    }
+  };
+
+  const handleOpenJalurProfile = (jalurId: string) => {
+    setSelectedJalurId(jalurId);
+    setUserTab('jalur');
+  };
+
+  const handleOpenEvent = (eventId: string) => {
+    setSelectedJalurId(null);
+    setSelectedEventId(eventId);
+    setUserTab('events');
+  };
+
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#FAF7F4] dark:bg-[#0B0909] flex items-center justify-center p-6">
-        <div className="w-full max-w-sm bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl p-8 text-center">
-          <div className="w-8 h-8 border-2 border-red-700 dark:border-amber-400 border-t-transparent rounded-full animate-spin mx-auto" />
-          <p className="mt-4 text-sm font-medium text-stone-900 dark:text-stone-100">
-            Memuat sesi autentikasi...
+      <div className="min-h-screen bg-[var(--theme-page-bg)] dark:bg-[var(--theme-dark-page-bg)] flex items-center justify-center p-6">
+        <div className="w-full max-w-sm bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center">
+          <div className="w-8 h-8 border-2 border-[var(--theme-primary)] border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="mt-4 text-sm font-medium text-slate-900 dark:text-slate-100">
+            Memuat sesi portal...
           </p>
-          <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
+          <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
             Menghubungkan ke Undian Pacu
           </p>
         </div>
@@ -114,8 +151,8 @@ function PortalRouter() {
     );
   }
 
-  // Dedicated /admin1 route (no links from public pages)
-  if (isAdminRoute) {
+  // Dedicated /admin1 route OR Admin switched into Admin Panel
+  if (isAdminRoute || (adminModeInPortal && isAdmin)) {
     if (!firebaseUser) {
       return <AdminLoginPortal />;
     }
@@ -137,19 +174,19 @@ function PortalRouter() {
 
     if (!isAdmin) {
       return (
-        <div className="min-h-screen bg-[#FAF7F4] dark:bg-[#0B0909] flex items-center justify-center p-6">
-          <div className="w-full max-w-md bg-white dark:bg-[#141010] border border-stone-200 dark:border-[#2A1D1D] rounded-xl overflow-hidden">
-            <div className="h-1 bg-gradient-to-r from-red-700 via-amber-400 to-red-700" />
+        <div className="min-h-screen bg-[var(--theme-page-bg)] dark:bg-[var(--theme-dark-page-bg)] flex items-center justify-center p-6">
+          <div className="w-full max-w-md bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <div className="h-1 bg-theme-stripe" />
             <div className="p-8 space-y-5">
               <div className="flex items-start gap-3.5">
                 <div className="w-10 h-10 rounded-lg bg-red-50 border border-red-200 text-red-700 dark:bg-red-950/80 dark:border-red-800/70 dark:text-red-400 flex items-center justify-center shrink-0">
                   <ShieldAlert className="w-5 h-5" />
                 </div>
                 <div>
-                  <h1 className="font-display text-lg font-bold text-stone-900 dark:text-stone-100">
+                  <h1 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
                     Akses Ditolak
                   </h1>
-                  <p className="mt-1 text-sm text-stone-700 dark:text-stone-300 leading-relaxed">
+                  <p className="mt-1 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
                     Akun{' '}
                     <span className="font-medium text-amber-700 dark:text-amber-300">
                       {profile.email}
@@ -159,14 +196,15 @@ function PortalRouter() {
                   </p>
                 </div>
               </div>
-              <div className="pt-4 border-t border-stone-200 dark:border-[#2A1D1D] flex items-center justify-between gap-3">
+              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
                 <button
                   type="button"
                   onClick={() => {
                     window.history.pushState({}, '', getHomePathFromAdminRoute());
                     setIsAdminRoute(false);
+                    setAdminModeInPortal(false);
                   }}
-                  className="px-4 py-2 text-xs font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-200 dark:bg-[#1F1717] dark:hover:bg-[#2A1F1F] dark:border-[#362727] rounded-lg transition-colors cursor-pointer"
+                  className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 dark:text-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 dark:border-slate-700 rounded-lg transition-colors cursor-pointer"
                 >
                   Kembali ke Beranda
                 </button>
@@ -189,25 +227,48 @@ function PortalRouter() {
       <AppShell
         isAdminView={true}
         userTab={userTab}
-        setUserTab={setUserTab}
+        setUserTab={handleSelectUserTab}
         adminTab={adminTab}
         setAdminTab={setAdminTab}
+        onOpenJalurProfile={handleOpenJalurProfile}
+        onOpenEvent={handleOpenEvent}
+        onSwitchToPublic={() => {
+          setAdminModeInPortal(false);
+          if (isAdminRoute) {
+            window.history.pushState({}, '', getHomePathFromAdminRoute());
+            setIsAdminRoute(false);
+          }
+        }}
       >
         <AdminPortal activeTab={adminTab} setActiveTab={setAdminTab} />
       </AppShell>
     );
   }
 
-  // Standard User Portal (/)
-  if (!firebaseUser) {
+  // Public / User Portal (/)
+  const canBrowsePublic = publicPortal?.portalSettings?.publicEventsEnabled ?? true;
+
+  if (showLoginPage && !isApproved) {
+    if (firebaseUser && (!emailVerified || (profile && !isApproved))) {
+      return <PendingApprovalScreen />;
+    }
+    return (
+      <LoginPortal
+        onBackToPortal={canBrowsePublic ? () => setShowLoginPage(false) : undefined}
+      />
+    );
+  }
+
+  // When Admin disables public guest access (#9), require approved login
+  if (!firebaseUser && !canBrowsePublic && !publicLoading) {
     return <LoginPortal />;
   }
 
-  if (!emailVerified) {
+  if (firebaseUser && !emailVerified && !canBrowsePublic) {
     return <PendingApprovalScreen />;
   }
 
-  if (!profile) {
+  if (firebaseUser && !profile && !canBrowsePublic) {
     return (
       <ProfileLoadingCard
         title="Menyiapkan profil akun..."
@@ -218,8 +279,7 @@ function PortalRouter() {
     );
   }
 
-  // Wajib ACC Admin gate for non-admin users
-  if (!isApproved) {
+  if (firebaseUser && profile && !isApproved && !canBrowsePublic) {
     return <PendingApprovalScreen />;
   }
 
@@ -227,11 +287,29 @@ function PortalRouter() {
     <AppShell
       isAdminView={false}
       userTab={userTab}
-      setUserTab={setUserTab}
+      setUserTab={handleSelectUserTab}
       adminTab={adminTab}
       setAdminTab={setAdminTab}
+      onOpenJalurProfile={handleOpenJalurProfile}
+      onOpenEvent={handleOpenEvent}
+      onOpenLogin={() => setShowLoginPage(true)}
+      onSwitchToAdmin={
+        isAdmin
+          ? () => {
+              setAdminModeInPortal(true);
+            }
+          : undefined
+      }
     >
-      <UserPortal activeTab={userTab} setActiveTab={setUserTab} />
+      <UserPortal
+        activeTab={userTab}
+        setActiveTab={handleSelectUserTab}
+        selectedJalurId={selectedJalurId}
+        setSelectedJalurId={setSelectedJalurId}
+        selectedEventId={selectedEventId}
+        setSelectedEventId={setSelectedEventId}
+        onRequestLogin={() => setShowLoginPage(true)}
+      />
     </AppShell>
   );
 }
