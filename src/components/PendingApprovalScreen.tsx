@@ -15,14 +15,15 @@ interface PendingApprovalScreenProps {
 }
 
 export function PendingApprovalScreen({ onBackToPortal }: PendingApprovalScreenProps = {}) {
-  const { firebaseUser, emailVerified, profile, logout } = useAuth();
+  const { firebaseUser, authMethod, emailVerified, profile, logout } = useAuth();
 
-  const isUnverifiedEmail = Boolean(firebaseUser && !emailVerified);
+  const isUnverifiedEmail = Boolean(authMethod === 'google' && firebaseUser && !emailVerified);
   const isSuspended = profile?.status === 'suspended';
   const isRejected = profile?.approvalStatus === 'rejected';
 
   const shownName = profile?.displayName || firebaseUser?.displayName || 'Pengguna';
-  const shownEmail = profile?.email || firebaseUser?.email || '-';
+  const rawEmail = profile?.email || firebaseUser?.email || '';
+  const isLocalPasswordAccount = !rawEmail || rawEmail.endsWith('@akun.pacu');
 
   return (
     <div className="min-h-screen bg-[#FAF7F4] dark:bg-[#0B0909] flex flex-col items-center justify-center p-6">
@@ -67,7 +68,7 @@ export function PendingApprovalScreen({ onBackToPortal }: PendingApprovalScreenP
                   ? 'Akses akun Anda saat ini sedang dinonaktifkan oleh Administrator. Silakan hubungi panitia atau admin untuk mengaktifkan kembali akun Anda.'
                   : isRejected
                   ? 'Administrator belum dapat menyetujui akses akun Anda untuk masuk ke portal Undian Pacu. Silakan hubungi panitia atau admin untuk informasi lebih lanjut.'
-                  : 'Akun Google Anda telah berhasil terhubung. Sesuai ketentuan Undian Pacu, setiap pengguna baru wajib di-ACC oleh Administrator terlebih dahulu sebelum dapat melihat data iven dan profil jalur.'}
+                  : 'Akun Anda telah berhasil terdaftar dan terhubung. Sesuai ketentuan Undian Pacu, setiap pengguna baru wajib di-ACC oleh Administrator terlebih dahulu sebelum dapat mengikuti fitur komunitas.'}
               </p>
             </div>
           </div>
@@ -80,9 +81,11 @@ export function PendingApprovalScreen({ onBackToPortal }: PendingApprovalScreenP
               </span>
             </div>
             <div className="flex items-center justify-between gap-4">
-              <span className="text-stone-600 dark:text-stone-400">Email</span>
+              <span className="text-stone-600 dark:text-stone-400">
+                {isLocalPasswordAccount ? 'Metode Masuk' : 'Email'}
+              </span>
               <span className="font-medium text-stone-800 dark:text-stone-200 truncate">
-                {shownEmail}
+                {isLocalPasswordAccount ? 'Nama & Kata Sandi' : rawEmail}
               </span>
             </div>
             <div className="flex items-center justify-between gap-4">

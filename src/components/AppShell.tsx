@@ -134,6 +134,43 @@ export function AppShell({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
+  useEffect(() => {
+    setMobileMenuOpen(false);
+  }, [isAdminView]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    };
+    const handleResize = () => {
+      if (window.innerWidth >= 1024) {
+        setMobileMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', handleResize);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [mobileMenuOpen]);
+
+  const navigateUserTab = (tab: UserTab) => {
+    setUserTab(tab);
+    setOpenDropdown(null);
+    setSearchFocused(false);
+    setMobileMenuOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const searchResults = useMemo(() => {
     const q = globalQuery.trim().toLowerCase();
     if (!q) return { jalur: [], events: [] };
@@ -175,30 +212,29 @@ export function AppShell({
           ref={dropdownRef}
           className="sticky top-0 z-30 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-xs"
         >
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+          <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-3">
             {/* Left: Mobile Drawer Trigger + Brand Logo */}
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen((p) => !p)}
-                aria-label="Menu Navigasi"
-                className="lg:hidden p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label={mobileMenuOpen ? 'Tutup menu navigasi' : 'Buka menu navigasi'}
+                aria-expanded={mobileMenuOpen}
+                aria-controls="mobile-portal-drawer"
+                className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 active:bg-slate-200 dark:active:bg-slate-700 shrink-0 cursor-pointer"
               >
                 {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
               </button>
 
               <button
                 type="button"
-                onClick={() => {
-                  setUserTab('beranda');
-                  setOpenDropdown(null);
-                }}
-                className="flex items-center gap-2 text-left cursor-pointer"
+                onClick={() => navigateUserTab('beranda')}
+                className="flex items-center gap-2 text-left min-w-0 cursor-pointer"
               >
                 <div className="w-8 h-8 rounded-lg bg-theme-primary flex items-center justify-center shadow-xs shrink-0">
                   <Trophy className="w-4 h-4 text-amber-300" />
                 </div>
-                <span className="font-display text-base sm:text-lg font-extrabold tracking-tight text-theme-primary whitespace-nowrap">
+                <span className="font-display text-base sm:text-lg font-extrabold tracking-tight text-theme-primary truncate">
                   {brandTitle}
                 </span>
               </button>
@@ -488,7 +524,7 @@ export function AppShell({
                 </button>
               )}
 
-              {profile && isApproved ? (
+              {profile ? (
                 <button
                   type="button"
                   onClick={() => setUserTab('profile')}
@@ -508,6 +544,11 @@ export function AppShell({
                   <span className="hidden xl:inline text-xs font-semibold max-w-[96px] truncate">
                     {displayName}
                   </span>
+                  {!isApproved && (
+                    <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-amber-500/20 text-amber-700 dark:text-amber-300">
+                      ACC
+                    </span>
+                  )}
                 </button>
               ) : (
                 <button
@@ -521,155 +562,172 @@ export function AppShell({
               )}
             </div>
           </div>
+        </header>
 
-          {/* Mobile Drawer Menu */}
-          {mobileMenuOpen && (
-            <div className="fixed inset-0 z-50 lg:hidden flex">
-              <div
-                className="fixed inset-0 bg-black/65"
-                onClick={() => setMobileMenuOpen(false)}
-              />
-              <div className="relative w-72 max-w-[85vw] h-full bg-white dark:bg-[#0B1120] border-r border-slate-200 dark:border-slate-800 z-10 flex flex-col">
-                <div className="h-1 bg-theme-stripe" />
-                <div className="px-4 h-14 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
-                  <span className="font-display font-bold text-theme-primary">{brandTitle}</span>
+        {/* Mobile Drawer Menu (rendered outside <header> so backdrop-blur never traps fixed positioning) */}
+        {mobileMenuOpen && (
+          <div
+            id="mobile-portal-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Menu Navigasi Portal"
+            className="fixed inset-0 h-dvh z-50 lg:hidden flex"
+          >
+            <div
+              className="fixed inset-0 bg-black/65"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-hidden="true"
+            />
+            <div className="relative w-72 max-w-[85vw] h-full bg-white dark:bg-[#0B1120] border-r border-slate-200 dark:border-slate-800 z-10 flex flex-col shadow-2xl">
+              <div className="h-1 bg-theme-stripe shrink-0" />
+              <div className="px-4 h-14 flex items-center justify-between border-b border-slate-200 dark:border-slate-800 shrink-0">
+                <span className="font-display font-bold text-theme-primary truncate pr-2">
+                  {brandTitle}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  aria-label="Tutup menu navigasi"
+                  className="min-w-[44px] min-h-[44px] -mr-2 inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Mobile Search */}
+              <div className="p-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={globalQuery}
+                    onChange={(e) => setGlobalQuery(e.target.value)}
+                    placeholder="Cari jalur / iven..."
+                    className="w-full pl-8 pr-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                  />
+                </div>
+                {globalQuery.trim().length > 0 && (
+                  <div className="mt-2 space-y-1 max-h-40 overflow-y-auto overscroll-contain">
+                    {searchResults.jalur.length === 0 && searchResults.events.length === 0 ? (
+                      <p className="text-xs text-slate-500 px-2 py-1.5">Tidak ditemukan hasil.</p>
+                    ) : (
+                      <>
+                        {searchResults.jalur.map((j) => (
+                          <button
+                            key={j.id}
+                            type="button"
+                            onClick={() => {
+                              setGlobalQuery('');
+                              setSearchFocused(false);
+                              setMobileMenuOpen(false);
+                              onOpenJalurProfile?.(j.id);
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="w-full text-left px-2.5 py-2 rounded-lg text-xs bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <span className="font-semibold truncate">{j.namaJalur}</span>
+                            <span className="text-theme-accent shrink-0">Jalur</span>
+                          </button>
+                        ))}
+                        {searchResults.events.map((ev) => (
+                          <button
+                            key={ev.id}
+                            type="button"
+                            onClick={() => {
+                              setGlobalQuery('');
+                              setSearchFocused(false);
+                              setMobileMenuOpen(false);
+                              onOpenEvent?.(ev.id);
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="w-full text-left px-2.5 py-2 rounded-lg text-xs bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <span className="font-semibold truncate">{ev.namaIven}</span>
+                            <span className="text-emerald-600 dark:text-emerald-400 shrink-0">Iven</span>
+                          </button>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <nav className="flex-1 overflow-y-auto overscroll-contain p-3 space-y-1">
+                {[
+                  { id: 'beranda' as UserTab, label: navCopy.navBerandaLabel || 'Beranda Utama', icon: Home },
+                  { id: 'events' as UserTab, label: navCopy.navEventsLabel || 'Iven & Undian Pacu', icon: Trophy },
+                  { id: 'live' as UserTab, label: navCopy.navLiveLabel || 'Live Center & Timeline', icon: Radio },
+                  { id: 'jalur' as UserTab, label: navCopy.navJalurLabel || 'Profil Jalur & Tukang', icon: Award },
+                  { id: 'poin' as UserTab, label: navCopy.navPoinLabel || 'Poin Jalur & Statistik', icon: BarChart3 },
+                  { id: 'head2head' as UserTab, label: navCopy.navH2hLabel || 'Head to Head (H2H)', icon: Swords },
+                  { id: 'halloffame' as UserTab, label: navCopy.navHallOfFameLabel || 'Hall of Fame & Arsip', icon: History },
+                  { id: 'media' as UserTab, label: navCopy.navMediaSubLabel || 'Media, Artikel & Info', icon: Newspaper },
+                  { id: 'community' as UserTab, label: navCopy.navTebakCtaLabel || 'Tebak Pemenang & Reward', icon: Gift },
+                  { id: 'saran' as UserTab, label: navCopy.navSaranLabel || 'Kirim Saran ke Admin', icon: MessageSquarePlus },
+                  { id: 'profile' as UserTab, label: navCopy.profilePageTitle || 'Profil Saya', icon: UserCircle2 },
+                ].map((item) => {
+                  const Icon = item.icon;
+                  const active = userTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => navigateUserTab(item.id)}
+                      className={`w-full min-h-[44px] flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg cursor-pointer ${
+                        active
+                          ? 'bg-theme-soft text-theme-primary font-bold'
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+
+              <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2 shrink-0">
+                {isAdmin && onSwitchToAdmin && (
                   <button
                     type="button"
-                    onClick={() => setMobileMenuOpen(false)}
-                    className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onSwitchToAdmin();
+                    }}
+                    className="w-full min-h-[40px] py-2 px-3 rounded-lg text-xs font-semibold bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40 cursor-pointer"
                   >
-                    <X className="w-5 h-5" />
+                    Buka Panel Admin
                   </button>
-                </div>
-
-                {/* Mobile Search */}
-                <div className="p-3 border-b border-slate-200 dark:border-slate-800">
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={globalQuery}
-                      onChange={(e) => setGlobalQuery(e.target.value)}
-                      placeholder="Cari jalur / iven..."
-                      className="w-full pl-8 pr-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
-                    />
-                  </div>
-                  {globalQuery.trim().length > 0 && (
-                    <div className="mt-2 space-y-1 max-h-40 overflow-y-auto">
-                      {searchResults.jalur.map((j) => (
-                        <button
-                          key={j.id}
-                          type="button"
-                          onClick={() => {
-                            setGlobalQuery('');
-                            setMobileMenuOpen(false);
-                            onOpenJalurProfile?.(j.id);
-                          }}
-                          className="w-full text-left px-2.5 py-1.5 rounded text-xs bg-slate-100 dark:bg-slate-800 flex justify-between"
-                        >
-                          <span className="font-semibold truncate">{j.namaJalur}</span>
-                          <span className="text-theme-accent">Jalur</span>
-                        </button>
-                      ))}
-                      {searchResults.events.map((ev) => (
-                        <button
-                          key={ev.id}
-                          type="button"
-                          onClick={() => {
-                            setGlobalQuery('');
-                            setMobileMenuOpen(false);
-                            onOpenEvent?.(ev.id);
-                          }}
-                          className="w-full text-left px-2.5 py-1.5 rounded text-xs bg-slate-100 dark:bg-slate-800 flex justify-between"
-                        >
-                          <span className="font-semibold truncate">{ev.namaIven}</span>
-                          <span className="text-emerald-500">Iven</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <nav className="flex-1 overflow-y-auto p-3 space-y-1">
-                  {[
-                    { id: 'beranda' as UserTab, label: navCopy.navBerandaLabel || 'Beranda Utama', icon: Home },
-                    { id: 'events' as UserTab, label: navCopy.navEventsLabel || 'Iven & Undian Pacu', icon: Trophy },
-                    { id: 'live' as UserTab, label: navCopy.navLiveLabel || 'Live Center & Timeline', icon: Radio },
-                    { id: 'jalur' as UserTab, label: navCopy.navJalurLabel || 'Profil Jalur & Tukang', icon: Award },
-                    { id: 'poin' as UserTab, label: navCopy.navPoinLabel || 'Poin Jalur & Statistik', icon: BarChart3 },
-                    { id: 'head2head' as UserTab, label: navCopy.navH2hLabel || 'Head to Head (H2H)', icon: Swords },
-                    { id: 'halloffame' as UserTab, label: navCopy.navHallOfFameLabel || 'Hall of Fame & Arsip', icon: History },
-                    { id: 'media' as UserTab, label: navCopy.navMediaSubLabel || 'Media, Artikel & Info', icon: Newspaper },
-                    { id: 'community' as UserTab, label: navCopy.navTebakCtaLabel || 'Tebak Pemenang & Reward', icon: Gift },
-                    { id: 'saran' as UserTab, label: navCopy.navSaranLabel || 'Kirim Saran ke Admin', icon: MessageSquarePlus },
-                    { id: 'profile' as UserTab, label: navCopy.profilePageTitle || 'Profil Saya', icon: UserCircle2 },
-                  ].map((item) => {
-                    const Icon = item.icon;
-                    const active = userTab === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          setUserTab(item.id);
-                          setMobileMenuOpen(false);
-                        }}
-                        className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg cursor-pointer ${
-                          active
-                            ? 'bg-theme-soft text-theme-primary font-bold'
-                            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <Icon className="w-4 h-4 shrink-0" />
-                        <span className="truncate">{item.label}</span>
-                      </button>
-                    );
-                  })}
-                </nav>
-
-                <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
-                  {isAdmin && onSwitchToAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMobileMenuOpen(false);
-                        onSwitchToAdmin();
-                      }}
-                      className="w-full py-2 px-3 rounded-lg text-xs font-semibold bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40"
-                    >
-                      Buka Panel Admin
-                    </button>
-                  )}
-                  {profile && isApproved ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMobileMenuOpen(false);
-                        void logout();
-                      }}
-                      className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300 border border-red-200 dark:border-red-800"
-                    >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>Keluar Akun</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMobileMenuOpen(false);
-                        onOpenLogin?.();
-                      }}
-                      className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-bold bg-theme-primary"
-                    >
-                      <LogIn className="w-3.5 h-3.5" />
-                      <span>Masuk dengan Google</span>
-                    </button>
-                  )}
-                </div>
+                )}
+                {profile ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      void logout();
+                    }}
+                    className="w-full min-h-[40px] flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300 border border-red-200 dark:border-red-800 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Keluar Akun</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onOpenLogin?.();
+                    }}
+                    className="w-full min-h-[40px] flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-bold bg-theme-primary cursor-pointer"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Masuk / Daftar Akun</span>
+                  </button>
+                )}
               </div>
             </div>
-          )}
-        </header>
+          </div>
+        )}
 
         {/* Main Content */}
         <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
@@ -713,7 +771,7 @@ export function AppShell({
           type="button"
           onClick={() => setMobileMenuOpen(false)}
           aria-label="Tutup menu navigasi"
-          className="lg:hidden p-2 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 rounded-md cursor-pointer"
+          className="lg:hidden min-w-[44px] min-h-[44px] -mr-2 inline-flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 rounded-md cursor-pointer"
         >
           <X className="w-5 h-5" />
         </button>
@@ -727,7 +785,7 @@ export function AppShell({
         </button>
       </div>
 
-      <nav className="flex-1 px-3 py-5 space-y-1.5 overflow-y-auto">
+      <nav className="flex-1 px-3 py-5 space-y-1.5 overflow-y-auto overscroll-contain">
         {ADMIN_NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = adminTab === item.id;
@@ -738,8 +796,9 @@ export function AppShell({
               onClick={() => {
                 setAdminTab(item.id);
                 setMobileMenuOpen(false);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+              className={`w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                 active
                   ? 'bg-theme-soft text-theme-primary border font-semibold'
                   : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-slate-100 border border-transparent'
@@ -774,8 +833,11 @@ export function AppShell({
         {onSwitchToPublic && (
           <button
             type="button"
-            onClick={onSwitchToPublic}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              onSwitchToPublic();
+            }}
+            className="w-full min-h-[40px] flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
             <Home className="w-3.5 h-3.5 text-theme-accent" />
             <span>Lihat Portal Publik</span>
@@ -783,8 +845,11 @@ export function AppShell({
         )}
         <button
           type="button"
-          onClick={() => void logout()}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-red-700 bg-white hover:bg-red-50 border border-slate-300 dark:text-red-300 dark:bg-slate-900 dark:hover:bg-red-950/50 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          onClick={() => {
+            setMobileMenuOpen(false);
+            void logout();
+          }}
+          className="w-full min-h-[40px] flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-red-700 bg-white hover:bg-red-50 border border-slate-300 dark:text-red-300 dark:bg-slate-900 dark:hover:bg-red-950/50 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
         >
           <LogOut className="w-3.5 h-3.5 shrink-0" />
           <span>Keluar Akun</span>
@@ -802,21 +867,34 @@ export function AppShell({
       )}
 
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="fixed inset-0 bg-black/60" onClick={() => setMobileMenuOpen(false)} />
-          <div className="relative w-72 max-w-[85vw] h-full z-10">{adminSidebarContent}</div>
+        <div
+          id="mobile-admin-drawer"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu Navigasi Admin"
+          className="fixed inset-0 h-dvh z-50 lg:hidden flex"
+        >
+          <div
+            className="fixed inset-0 bg-black/60"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="relative w-72 max-w-[85vw] h-full z-10 shadow-2xl">{adminSidebarContent}</div>
         </div>
       )}
 
       <div className="flex-1 min-w-0 flex flex-col">
         <header className="sticky top-0 z-20 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800">
           <div className={`h-1 bg-theme-stripe ${desktopMenuOpen ? 'lg:hidden' : ''}`} />
-          <div className="h-16 px-4 sm:px-6 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3 min-w-0">
+          <div className="h-16 px-3 sm:px-6 flex items-center justify-between gap-3 sm:gap-4">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen((p) => !p)}
-                className="lg:hidden inline-flex items-center gap-1.5 px-2.5 py-2 -ml-1 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-800 rounded-lg cursor-pointer"
+                aria-label={mobileMenuOpen ? 'Tutup menu admin' : 'Buka menu admin'}
+                aria-expanded={mobileMenuOpen}
+                aria-controls="mobile-admin-drawer"
+                className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-800 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
               >
                 {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
                 <span>Menu</span>

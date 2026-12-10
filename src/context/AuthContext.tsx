@@ -3,15 +3,20 @@ import { onAuthStateChanged, signInWithPopup, signOut, type User as FirebaseUser
 import { collection, doc, limit, onSnapshot, query } from 'firebase/firestore';
 import {
   AdminStatusResponse,
+  bootstrapAdminPassword,
   fetchAdminAuthStatus,
   fetchPublicPortalData,
   fetchSyncState,
   getAuthToken,
   isStaticDeployment,
+  loginAdminWithPassword,
+  loginWithNamePassword,
+  PasswordAuthResponse,
   PublicPortalDataResponse,
   registerAdminMutateHook,
   registerApiMutateHook,
   registerUnauthorizedHook,
+  registerWithNamePassword,
   setAuthToken,
 } from '../lib/apiService';
 import {
@@ -33,9 +38,12 @@ import {
 import { BOOTSTRAPPED_ADMIN_EMAIL, UserProfile } from '../types/models';
 import { useTheme } from './ThemeContext';
 
+export type AuthMethod = 'google' | 'password' | null;
+
 interface AuthContextValue {
   user: UserProfile | null;
   firebaseUser: FirebaseUser | null;
+  authMethod: AuthMethod;
   emailVerified: boolean;
   profile: UserProfile | null;
   authReady: boolean;
@@ -52,6 +60,10 @@ interface AuthContextValue {
   clearNotice: () => void;
   signingIn: boolean;
   signInWithGoogle: () => Promise<void>;
+  signInWithPassword: (displayName: string, password: string) => Promise<void>;
+  registerWithPassword: (displayName: string, password: string) => Promise<void>;
+  bootstrapAdminWithPassword: (displayName: string, password: string) => Promise<void>;
+  signInAdminWithPassword: (displayName: string, password: string) => Promise<void>;
   retryAuthSync: () => Promise<void>;
   syncProfile: (updated: UserProfile) => void;
   refreshAdminStatus: () => Promise<void>;
@@ -63,6 +75,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const { applyThemeSelection } = useTheme();
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [authMethod, setAuthMethod] = useState<AuthMethod>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [syncVersion, setSyncVersion] = useState(1);
@@ -73,7 +86,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
 
-  const emailVerified = Boolean(firebaseUser?.emailVerified);
+  const emailVerified = Boolean(authMethod === 'password' || firebaseUser?.emailVerified);
   const isBootstrapped = Boolean(
     profile?.email &&
       profile.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
@@ -90,7 +103,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       profile.status === 'active' &&
       (isAdmin || profile.approvalStatus === 'approved')
   );
-  const hasPasswordProvider = false;
+  const hasPasswordProvider = true;
 
   const clearNotice = useCallback(() => {
     setAuthNotice(null);
@@ -133,7 +146,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setSyncVersion((prev) => (typeof nextVer === 'number' ? nextVer : prev + 1));
     });
     registerUnauthorizedHook(() => {
-      setAuthError('Sesi Firebase berakhir atau tidak valid. Silakan coba muat ulang sesi atau masuk kembali.');
+      setAuthMethod(null);
+      setProfile(null);
+      setAuthError('Sesi login berakhir atau tidak valid. Silakan masuk kembali.');
     });
     registerAdminMutateHook(() => {
       scheduleAdminBackgroundFirebaseSync(1200);
@@ -149,6 +164,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async (fbUser: FirebaseUser, forceRefreshToken = false): Promise<void> => {
       const idToken = await fbUser.getIdToken(forceRefreshToken);
       setAuthToken(idToken);
+      setAuthMethod('google');
 
       if (isStaticDeployment()) {
         const fsUser = await ensureFirestoreUserDoc();
@@ -161,7 +177,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         synced = await fetchSyncState();
       } catch (firstErr) {
-        // Retry once with forced fresh ID token in case cached token expired or just rotated
         const freshToken = await fbUser.getIdToken(true);
         setAuthToken(freshToken);
         try {
@@ -181,13 +196,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         synced.user.role === 'admin' ||
         synced.user.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
 
-      // Pastikan dokumen user & admin juga tersinkron ke Firestore (memulihkan file yang terhapus)
       if (isAdminAccount) {
         try {
           await ensureFirestoreUserDoc(synced.user);
           void autoSyncMissingFirebaseDataIfNeeded();
         } catch {
-          // Jangan gagalkan sesi server jika Firestore client sementara terkendala
+          // Ignore temporary client Firestore failure
         }
       } else {
         void ensureFirestoreUserDoc(synced.user).catch(() => {});
@@ -196,15 +210,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
-  // Subscribe to Firebase Auth state
+  // Subscribe to Firebase Auth state (Google login)
   useEffect(() => {
     let active = true;
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (!active) return;
       setFirebaseUser(fbUser);
 
+      // Do not clobber an active local Name+Password session when Firebase Auth has no user
+      const activeToken = getAuthToken();
+      if (!fbUser && activeToken && activeToken.startsWith('pwd.')) {
+        setAuthReady(true);
+        return;
+      }
+
       if (!fbUser) {
         setAuthToken(null);
+        setAuthMethod(null);
         setProfile(null);
         setAuthError(null);
         setAuthReady(true);
@@ -213,6 +235,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (!fbUser.emailVerified) {
         setAuthToken(null);
+        setAuthMethod('google');
         setProfile(null);
         setAuthReady(true);
         return;
@@ -236,9 +259,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [synchronizeAuthenticatedUser]);
 
-  // Static deployment: Firestore realtime listeners for user doc & live bracket updates
+  // Static deployment: Firestore realtime listeners for Google user doc & live bracket updates
   useEffect(() => {
-    if (!authReady || !firebaseUser?.uid || !emailVerified || !isStaticDeployment()) return;
+    if (!authReady || !firebaseUser?.uid || authMethod !== 'google' || !firebaseUser.emailVerified || !isStaticDeployment()) {
+      return;
+    }
 
     const userPath = `users/${firebaseUser.uid}`;
     const unsubUser = onSnapshot(
@@ -314,11 +339,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       unsubEvents();
       unsubMatches();
     };
-  }, [authReady, firebaseUser?.uid, emailVerified, isApproved]);
+  }, [authReady, authMethod, firebaseUser?.uid, firebaseUser?.emailVerified, isApproved]);
 
-  // Server mode: poll /api/sync while authenticated
+  // Server mode: poll /api/sync while authenticated (works for BOTH Google & Name+Password sessions)
   useEffect(() => {
-    if (isStaticDeployment() || !firebaseUser?.uid || !emailVerified || !profile) return;
+    if (isStaticDeployment() || !profile) return;
 
     let cancelled = false;
     const profileSignature = (u: UserProfile): string =>
@@ -351,7 +376,100 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [firebaseUser?.uid, emailVerified, profile?.uid]);
+  }, [profile?.uid, authMethod]);
+
+  const applyPasswordAuthResult = useCallback(
+    async (res: PasswordAuthResponse, noticeText?: string) => {
+      await signOut(auth).catch(() => {});
+      setFirebaseUser(null);
+      setAuthToken(res.token);
+      setAuthMethod('password');
+      setProfile(res.user);
+      if (typeof res.version === 'number') {
+        setSyncVersion(res.version);
+      }
+      setAuthError(null);
+      if (noticeText) {
+        setAuthNotice(noticeText);
+      }
+      setAuthReady(true);
+      await refreshAdminStatus();
+    },
+    [refreshAdminStatus]
+  );
+
+  const signInWithPassword = useCallback(
+    async (displayName: string, password: string) => {
+      setAuthError(null);
+      setAuthNotice(null);
+      setSigningIn(true);
+      try {
+        const res = await loginWithNamePassword(displayName, password);
+        await applyPasswordAuthResult(res);
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Gagal masuk dengan nama dan kata sandi.');
+      } finally {
+        setSigningIn(false);
+      }
+    },
+    [applyPasswordAuthResult]
+  );
+
+  const registerWithPassword = useCallback(
+    async (displayName: string, password: string) => {
+      setAuthError(null);
+      setAuthNotice(null);
+      setSigningIn(true);
+      try {
+        const res = await registerWithNamePassword(displayName, password);
+        await applyPasswordAuthResult(
+          res,
+          'Akun berhasil dibuat. Menunggu persetujuan (ACC) Administrator untuk akses penuh.'
+        );
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Gagal mendaftarkan akun baru.');
+      } finally {
+        setSigningIn(false);
+      }
+    },
+    [applyPasswordAuthResult]
+  );
+
+  const bootstrapAdminWithPassword = useCallback(
+    async (displayName: string, password: string) => {
+      setAuthError(null);
+      setAuthNotice(null);
+      setSigningIn(true);
+      try {
+        const res = await bootstrapAdminPassword(displayName, password);
+        await applyPasswordAuthResult(res);
+      } catch (err) {
+        setAuthError(
+          err instanceof Error ? err.message : 'Gagal mengaktifkan kata sandi administrator.'
+        );
+      } finally {
+        setSigningIn(false);
+      }
+    },
+    [applyPasswordAuthResult]
+  );
+
+  const signInAdminWithPassword = useCallback(
+    async (displayName: string, password: string) => {
+      setAuthError(null);
+      setAuthNotice(null);
+      setSigningIn(true);
+      try {
+        const res = await loginAdminWithPassword(displayName, password);
+        await applyPasswordAuthResult(res);
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Gagal masuk ke panel administrator.');
+      } finally {
+        setSigningIn(false);
+      }
+    },
+    [applyPasswordAuthResult]
+  );
 
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
@@ -363,13 +481,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await synchronizeAuthenticatedUser(credential.user, true);
       }
     } catch (err) {
-      setAuthError(mapFirebaseAuthError(err));
+      const mapped = mapFirebaseAuthError(err);
+      setAuthError(`${mapped} Anda juga dapat langsung masuk menggunakan Nama dan Kata Sandi.`);
     } finally {
       setSigningIn(false);
     }
   }, [synchronizeAuthenticatedUser]);
 
   const retryAuthSync = useCallback(async () => {
+    if (authMethod === 'password' && getAuthToken()) {
+      setAuthError(null);
+      try {
+        const latest = await fetchSyncState();
+        setProfile(latest.user);
+        setSyncVersion(latest.version);
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Gagal menyinkronkan profil pengguna.');
+      }
+      return;
+    }
+
     const cur = auth.currentUser;
     if (!cur) {
       setAuthError(null);
@@ -382,7 +513,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       setAuthError(formatReadableFirebaseError(err, 'Gagal menyinkronkan profil pengguna.'));
     }
-  }, [synchronizeAuthenticatedUser]);
+  }, [authMethod, synchronizeAuthenticatedUser]);
 
   const syncProfile = useCallback((updated: UserProfile) => {
     setProfile(updated);
@@ -393,6 +524,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthNotice(null);
     setAuthError(null);
     setAuthToken(null);
+    setAuthMethod(null);
     setProfile(null);
     await signOut(auth).catch(() => {});
     await refreshAdminStatus();
@@ -403,6 +535,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       value={{
         user: profile,
         firebaseUser,
+        authMethod,
         emailVerified,
         profile,
         authReady,
@@ -419,6 +552,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         clearNotice,
         signingIn,
         signInWithGoogle,
+        signInWithPassword,
+        registerWithPassword,
+        bootstrapAdminWithPassword,
+        signInAdminWithPassword,
         retryAuthSync,
         syncProfile,
         refreshAdminStatus,

@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import { adminAuth } from '../lib/firebase-admin.ts';
-import { getOrCreateUserDb, type DbUserRecord } from '../db/users.ts';
+import { isPasswordSessionToken, verifyPasswordSessionToken } from '../lib/passwordAuth.ts';
+import { getOrCreateUserDb, getUserByUidDb, type DbUserRecord } from '../db/users.ts';
 
 export interface AuthRequest extends Request {
   dbUser?: DbUserRecord;
@@ -29,16 +30,39 @@ export const requireAuth = async (
 ): Promise<void> => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Sesi login Firebase diperlukan. Token tidak ditemukan.' });
+    res.status(401).json({ error: 'Sesi login diperlukan. Silakan masuk terlebih dahulu.' });
     return;
   }
 
   const token = authHeader.slice('Bearer '.length).trim();
   if (!token) {
-    res.status(401).json({ error: 'Sesi login Firebase diperlukan. Token kosong.' });
+    res.status(401).json({ error: 'Sesi login diperlukan. Token kosong.' });
     return;
   }
 
+  // Support local password-based Bearer tokens (Nama + Password)
+  if (isPasswordSessionToken(token)) {
+    const payload = verifyPasswordSessionToken(token);
+    if (!payload) {
+      res.status(401).json({ error: 'Sesi login tidak valid atau telah berakhir. Silakan masuk kembali.' });
+      return;
+    }
+    try {
+      const dbUser = await getUserByUidDb(payload.sub);
+      if (!dbUser) {
+        res.status(401).json({ error: 'Akun tidak ditemukan atau telah dihapus. Silakan masuk kembali.' });
+        return;
+      }
+      req.dbUser = dbUser;
+      next();
+    } catch (error) {
+      console.error('Failed to verify password session user:', error);
+      res.status(500).json({ error: 'Gagal memverifikasi sesi pengguna.' });
+    }
+    return;
+  }
+
+  // Fallback to Firebase ID Token (Google login)
   let decodedToken;
   try {
     decodedToken = await adminAuth.verifyIdToken(token);

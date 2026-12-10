@@ -13,6 +13,7 @@ import {
   History,
   Images,
   Inbox,
+  KeyRound,
   LayoutTemplate,
   Newspaper,
   Pencil,
@@ -43,6 +44,7 @@ import {
   adminGenerateMatchSummaryDraft,
   adminSetJalurPhotoApproval,
   adminSetUserApproval,
+  adminSetUserPassword,
   adminToggleAnnouncementPublish,
   adminToggleUserRole,
   adminToggleUserStatus,
@@ -141,7 +143,7 @@ const ARTICLE_CATEGORIES: ArticleCategory[] = ['Berita', 'Opini', 'Sejarah/Buday
 const SUGGESTION_STATUS_OPTIONS: SuggestionStatus[] = ['Baru', 'Dibaca', 'Selesai'];
 
 export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
-  const { user, authReady, isAdmin, syncVersion, refreshPublicPortal } = useAuth();
+  const { user, firebaseUser, authReady, isAdmin, syncVersion, refreshPublicPortal } = useAuth();
   const uid = user?.uid;
 
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -233,6 +235,9 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
   const [photoEditTarget, setPhotoEditTarget] = useState<UserProfile | null>(null);
   const [photoEditUrl, setPhotoEditUrl] = useState('');
   const [deleteUserTarget, setDeleteUserTarget] = useState<UserProfile | null>(null);
+  const [passwordEditTarget, setPasswordEditTarget] = useState<UserProfile | null>(null);
+  const [newUserPassword, setNewUserPassword] = useState('');
+  const [passwordModalError, setPasswordModalError] = useState<string | null>(null);
   const [userNotice, setUserNotice] = useState<string | null>(null);
   const [userActionBusy, setUserActionBusy] = useState(false);
 
@@ -876,6 +881,28 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     }
   };
 
+  const handleSaveUserPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!uid || !passwordEditTarget) return;
+    const minLen = passwordEditTarget.role === 'admin' ? 6 : 4;
+    if (newUserPassword.length < minLen) {
+      setPasswordModalError(`Kata sandi minimal ${minLen} karakter.`);
+      return;
+    }
+    setUserActionBusy(true);
+    setPasswordModalError(null);
+    try {
+      await adminSetUserPassword(passwordEditTarget.uid, newUserPassword);
+      setUserNotice(`Kata sandi lokal untuk "${passwordEditTarget.displayName}" berhasil diperbarui.`);
+      setPasswordEditTarget(null);
+      setNewUserPassword('');
+    } catch (err) {
+      setPasswordModalError(err instanceof Error ? err.message : 'Gagal mengatur kata sandi.');
+    } finally {
+      setUserActionBusy(false);
+    }
+  };
+
   // Community Inbox: Suggestions & Articles (#6 + Auto-News)
   const handleUpdateSuggestionStatus = async (id: string, status: SuggestionStatus) => {
     setInboxBusyId(id);
@@ -1057,6 +1084,12 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
   };
 
   const handleSyncAllToFirebase = async () => {
+    if (!firebaseUser || !firebaseUser.emailVerified) {
+      setFbSyncError(
+        'Anda sedang masuk menggunakan Nama & Kata Sandi. Semua perubahan tetap tersimpan aman di database utama server. Untuk menulis langsung ke Firestore dari browser, masuk dengan akun Google Administrator terverifikasi.'
+      );
+      return;
+    }
     setFbSyncBusy(true);
     setFbSyncError(null);
     setFbSyncStage('Mempersiapkan sinkronisasi...');
@@ -1244,6 +1277,12 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
             {fbSyncResult && !fbSyncBusy && (
               <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-300">
                 Sinkronisasi selesai ({formatDateTime(fbSyncResult.syncedAt)}): {fbSyncResult.totalWritten} dokumen diperbarui/dipulihkan ({fbSyncResult.counts.jalur} jalur, {fbSyncResult.counts.events} iven, {fbSyncResult.counts.rounds} putaran, {fbSyncResult.counts.matches} hilir, {fbSyncResult.counts.articles} artikel, {fbSyncResult.counts.users} akun, {fbSyncResult.counts.appSettings} pengaturan).
+              </div>
+            )}
+
+            {!firebaseUser && !fbSyncError && (
+              <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-300">
+                Masuk dengan Nama &amp; Kata Sandi menyimpan seluruh data langsung ke database utama server. Penulisan manual ke Firestore dari browser hanya aktif saat masuk memakai akun Google Administrator.
               </div>
             )}
 
@@ -2090,7 +2129,9 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                                   )}
                                 </p>
                                 <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
-                                  {u.email}
+                                  {u.email.endsWith('@akun.pacu')
+                                    ? 'Akun Nama & Kata Sandi'
+                                    : u.email}
                                 </p>
                               </div>
                             </div>
@@ -2150,6 +2191,21 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                               >
                                 <Camera className="w-3.5 h-3.5 text-theme-accent" />
                                 <span>Foto</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isRootAdmin && !isSelf}
+                                onClick={() => {
+                                  setPasswordEditTarget(u);
+                                  setNewUserPassword('');
+                                  setPasswordModalError(null);
+                                }}
+                                title="Atur atau reset kata sandi login lokal"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 dark:text-slate-200 dark:bg-slate-800 dark:border-slate-700 disabled:opacity-35 disabled:cursor-not-allowed rounded-md cursor-pointer"
+                              >
+                                <KeyRound className="w-3.5 h-3.5 text-theme-accent" />
+                                <span>Sandi</span>
                               </button>
 
                               <button
@@ -3414,7 +3470,12 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
               Hapus Akun Pengguna?
             </h2>
             <p className="text-sm text-slate-700 dark:text-slate-300">
-              Akun <span className="font-semibold">{deleteUserTarget.displayName}</span> ({deleteUserTarget.email}) beserta data prediksi dan saran terkait akan dihapus permanen.
+              Akun{' '}
+              <span className="font-semibold">
+                {deleteUserTarget.displayName}
+              </span>
+              {!deleteUserTarget.email.endsWith('@akun.pacu') ? ` (${deleteUserTarget.email})` : ''}{' '}
+              beserta data prediksi dan saran terkait akan dihapus permanen.
             </p>
             <div className="flex items-center justify-end gap-3">
               <button
@@ -3437,6 +3498,68 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
         </div>
       )}
 
+      {/* SET USER PASSWORD MODAL */}
+      {passwordEditTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-base font-bold flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-theme-accent" />
+                <span>Atur Kata Sandi Login</span>
+              </h2>
+              <button
+                type="button"
+                onClick={() => setPasswordEditTarget(null)}
+                className="p-1 text-slate-500 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Tetapkan kata sandi baru agar <strong>{passwordEditTarget.displayName}</strong> dapat masuk memakai Nama &amp; Kata Sandi tanpa akun Google.
+            </p>
+            <form onSubmit={handleSaveUserPassword} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Kata Sandi Baru ({passwordEditTarget.role === 'admin' ? 'min. 6 karakter' : 'min. 4 karakter'})
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={passwordEditTarget.role === 'admin' ? 6 : 4}
+                  maxLength={72}
+                  value={newUserPassword}
+                  onChange={(e) => setNewUserPassword(e.target.value)}
+                  placeholder="Masukkan kata sandi baru..."
+                  className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+              {passwordModalError && (
+                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                  {passwordModalError}
+                </p>
+              )}
+              <div className="flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setPasswordEditTarget(null)}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 rounded-lg cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={userActionBusy}
+                  className="px-4 py-2 text-sm font-semibold bg-theme-primary disabled:opacity-50 rounded-lg cursor-pointer"
+                >
+                  {userActionBusy ? 'Menyimpan...' : 'Simpan Kata Sandi'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* CONFIRM ROLE CHANGE MODAL */}
       {confirmRoleTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
@@ -3450,7 +3573,13 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                     : 'Promosikan Menjadi Admin?'}
                 </h2>
                 <p className="mt-1 text-sm text-slate-700 dark:text-slate-300">
-                  Akun <span className="font-medium text-theme-primary">{confirmRoleTarget.email}</span> akan diubah perannya menjadi{' '}
+                  Akun{' '}
+                  <span className="font-medium text-theme-primary">
+                    {confirmRoleTarget.email.endsWith('@akun.pacu')
+                      ? confirmRoleTarget.displayName
+                      : confirmRoleTarget.email}
+                  </span>{' '}
+                  akan diubah perannya menjadi{' '}
                   <span className="font-semibold">
                     {confirmRoleTarget.role === 'admin' ? 'Pengguna' : 'Administrator'}
                   </span>.
@@ -3489,8 +3618,8 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
             </h2>
             <p className="text-sm text-slate-700 dark:text-slate-300">
               {confirmStatusTarget.status === 'active'
-                ? `Akun ${confirmStatusTarget.email} akan ditangguhkan.`
-                : `Akun ${confirmStatusTarget.email} akan diaktifkan kembali.`}
+                ? `Akun ${confirmStatusTarget.email.endsWith('@akun.pacu') ? confirmStatusTarget.displayName : confirmStatusTarget.email} akan ditangguhkan.`
+                : `Akun ${confirmStatusTarget.email.endsWith('@akun.pacu') ? confirmStatusTarget.displayName : confirmStatusTarget.email} akan diaktifkan kembali.`}
             </p>
             <div className="flex items-center justify-end gap-3 pt-2">
               <button

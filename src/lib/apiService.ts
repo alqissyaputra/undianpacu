@@ -381,8 +381,15 @@ export function normalizePortalSettings(raw?: Partial<PortalSettingsConfig> | nu
 
 export interface AdminStatusResponse {
   adminEmail: string;
+  adminName?: string;
   needsBootstrap: boolean;
   envOverrideActive: boolean;
+}
+
+export interface PasswordAuthResponse {
+  token: string;
+  user: UserProfile;
+  version: number;
 }
 
 export interface LeaderboardEntry {
@@ -561,6 +568,62 @@ export async function fetchAdminAuthStatus(): Promise<AdminStatusResponse> {
 
 export async function fetchSyncState(): Promise<{ user: UserProfile; version: number }> {
   return sqlApiRequest<{ user: UserProfile; version: number }>('GET', '/api/sync');
+}
+
+export async function loginWithNamePassword(
+  displayName: string,
+  password: string
+): Promise<PasswordAuthResponse> {
+  return sqlApiRequest<PasswordAuthResponse>(
+    'POST',
+    '/api/auth/login',
+    { displayName, password },
+    false
+  );
+}
+
+export async function registerWithNamePassword(
+  displayName: string,
+  password: string
+): Promise<PasswordAuthResponse> {
+  return sqlApiRequest<PasswordAuthResponse>(
+    'POST',
+    '/api/auth/register',
+    { displayName, password },
+    false
+  );
+}
+
+export async function bootstrapAdminPassword(
+  displayName: string,
+  password: string
+): Promise<PasswordAuthResponse> {
+  return sqlApiRequest<PasswordAuthResponse>(
+    'POST',
+    '/api/auth/admin-bootstrap',
+    { displayName, password },
+    false
+  );
+}
+
+export async function loginAdminWithPassword(
+  displayName: string,
+  password: string
+): Promise<PasswordAuthResponse> {
+  return sqlApiRequest<PasswordAuthResponse>(
+    'POST',
+    '/api/auth/admin-login',
+    { displayName, password },
+    false
+  );
+}
+
+export async function changeOwnPassword(newPassword: string): Promise<{ ok: boolean; version: number }> {
+  return sqlApiRequest<{ ok: boolean; version: number }>(
+    'POST',
+    '/api/auth/change-password',
+    { newPassword }
+  );
 }
 
 export async function updateOwnProfile(input: {
@@ -1103,6 +1166,15 @@ export async function adminDeleteUser(targetUid: string): Promise<void> {
     return;
   }
   await sqlApiRequest('DELETE', `/api/admin/users/${encodeURIComponent(targetUid)}`);
+}
+
+export async function adminSetUserPassword(targetUid: string, newPassword: string): Promise<void> {
+  if (isStaticDeployment()) {
+    throw new Error('Pengaturan kata sandi lokal memerlukan server backend aktif.');
+  }
+  await sqlApiRequest('POST', `/api/admin/users/${encodeURIComponent(targetUid)}/password`, {
+    newPassword,
+  });
 }
 
 // --- Jalur, Tukang & Photos ---

@@ -48,6 +48,9 @@ export function notifyDataMutated(nextVersion?: number): void {
 }
 
 export async function resolveBearerToken(): Promise<string | null> {
+  if (sessionToken && sessionToken.startsWith('pwd.')) {
+    return sessionToken;
+  }
   if (auth.currentUser) {
     try {
       const fresh = await auth.currentUser.getIdToken();

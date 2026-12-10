@@ -99,6 +99,7 @@ function ProfileLoadingCard({
 function PortalRouter() {
   const {
     firebaseUser,
+    authMethod,
     emailVerified,
     profile,
     authReady,
@@ -110,6 +111,8 @@ function PortalRouter() {
     retryAuthSync,
     logout,
   } = useAuth();
+
+  const hasSession = Boolean(firebaseUser || profile || authMethod === 'password');
 
   const [userTab, setUserTab] = useState<UserTab>('beranda');
   const [adminTab, setAdminTab] = useState<AdminTab>('overview');
@@ -137,10 +140,10 @@ function PortalRouter() {
 
   // Automatically close the guest login screen once signed in & approved
   useEffect(() => {
-    if (firebaseUser && isApproved && showLoginPage) {
+    if (hasSession && isApproved && showLoginPage) {
       setShowLoginPage(false);
     }
-  }, [firebaseUser, isApproved, showLoginPage]);
+  }, [hasSession, isApproved, showLoginPage]);
 
   const handleSelectUserTab = (tab: UserTab) => {
     setUserTab(tab);
@@ -179,7 +182,7 @@ function PortalRouter() {
 
   // Dedicated /admin1 route OR Admin switched into Admin Panel
   if (isAdminRoute || (adminModeInPortal && isAdmin)) {
-    if (!firebaseUser) {
+    if (!hasSession) {
       return <AdminLoginPortal />;
     }
 
@@ -205,6 +208,9 @@ function PortalRouter() {
     }
 
     if (!isAdmin) {
+      const identityLabel = profile.email.endsWith('@akun.pacu')
+        ? profile.displayName
+        : profile.email;
       return (
         <div className="min-h-screen bg-[var(--theme-page-bg)] dark:bg-[var(--theme-dark-page-bg)] flex items-center justify-center p-6">
           <div className="w-full max-w-md bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
@@ -221,7 +227,7 @@ function PortalRouter() {
                   <p className="mt-1 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
                     Akun{' '}
                     <span className="font-medium text-amber-700 dark:text-amber-300">
-                      {profile.email}
+                      {identityLabel}
                     </span>{' '}
                     tidak memiliki hak akses Administrator. Silakan keluar akun untuk masuk
                     menggunakan akun Admin.
@@ -281,14 +287,14 @@ function PortalRouter() {
   const canBrowsePublic = publicPortal?.portalSettings?.publicEventsEnabled ?? true;
 
   if (showLoginPage && !isApproved) {
-    if (firebaseUser && !emailVerified) {
+    if (hasSession && !emailVerified) {
       return (
         <PendingApprovalScreen
           onBackToPortal={canBrowsePublic ? () => setShowLoginPage(false) : undefined}
         />
       );
     }
-    if (firebaseUser && emailVerified && !profile) {
+    if (hasSession && emailVerified && !profile) {
       return (
         <ProfileLoadingCard
           title="Menyiapkan profil akun..."
@@ -300,7 +306,7 @@ function PortalRouter() {
         />
       );
     }
-    if (firebaseUser && profile && !isApproved) {
+    if (hasSession && profile && !isApproved) {
       return (
         <PendingApprovalScreen
           onBackToPortal={canBrowsePublic ? () => setShowLoginPage(false) : undefined}
@@ -315,15 +321,15 @@ function PortalRouter() {
   }
 
   // When Admin disables public guest access (#9), require approved login
-  if (!firebaseUser && !canBrowsePublic && !publicLoading) {
+  if (!hasSession && !canBrowsePublic && !publicLoading) {
     return <LoginPortal />;
   }
 
-  if (firebaseUser && !emailVerified && !canBrowsePublic) {
+  if (hasSession && !emailVerified && !canBrowsePublic) {
     return <PendingApprovalScreen />;
   }
 
-  if (firebaseUser && !profile && !canBrowsePublic) {
+  if (hasSession && !profile && !canBrowsePublic) {
     return (
       <ProfileLoadingCard
         title="Menyiapkan profil akun..."
@@ -335,7 +341,7 @@ function PortalRouter() {
     );
   }
 
-  if (firebaseUser && profile && !isApproved && !canBrowsePublic) {
+  if (hasSession && profile && !isApproved && !canBrowsePublic) {
     return <PendingApprovalScreen />;
   }
 

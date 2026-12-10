@@ -12,7 +12,9 @@ import {
   Gift,
   History,
   Images,
+  KeyRound,
   LogIn,
+  LogOut,
   MapPin,
   MessageSquarePlus,
   Newspaper,
@@ -30,6 +32,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
+  changeOwnPassword,
   fetchMyPredictions,
   fetchMyRewardRedemptions,
   fetchMySuggestions,
@@ -144,9 +147,16 @@ export function UserPortal({
     refreshPublicPortal,
     syncVersion,
     syncProfile,
+    logout,
   } = useAuth();
   const uid = user?.uid;
   const isSuspended = profile?.status === 'suspended';
+
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+  const [pwdBusy, setPwdBusy] = useState(false);
+  const [pwdError, setPwdError] = useState<string | null>(null);
+  const [pwdSaved, setPwdSaved] = useState(false);
 
   const [authPortalData, setAuthPortalData] = useState<{
     events: PacuEvent[];
@@ -528,6 +538,33 @@ export function UserPortal({
       setProfError(err instanceof Error ? err.message : 'Gagal memperbarui profil.');
     } finally {
       setProfSubmitting(false);
+    }
+  };
+
+  const handlePasswordUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || isSuspended) return;
+    const minLen = profile.role === 'admin' ? 6 : 4;
+    if (newPwd.length < minLen) {
+      setPwdError(`Kata sandi baru minimal ${minLen} karakter.`);
+      return;
+    }
+    if (newPwd !== confirmPwd) {
+      setPwdError('Konfirmasi kata sandi tidak cocok.');
+      return;
+    }
+    setPwdBusy(true);
+    setPwdError(null);
+    setPwdSaved(false);
+    try {
+      await changeOwnPassword(newPwd);
+      setNewPwd('');
+      setConfirmPwd('');
+      setPwdSaved(true);
+    } catch (err) {
+      setPwdError(err instanceof Error ? err.message : 'Gagal memperbarui kata sandi.');
+    } finally {
+      setPwdBusy(false);
     }
   };
 
@@ -1831,16 +1868,29 @@ export function UserPortal({
             <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-4">
               <UserCheck className="w-9 h-9 text-theme-accent mx-auto" />
               <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
-                Masuk dengan akun terverifikasi untuk mengirim saran dan memantau tanggapan Admin.
+                {profile && !isApproved
+                  ? `Akun "${profile.displayName}" sedang menunggu ACC Administrator sebelum dapat mengirim saran.`
+                  : 'Masuk dengan Nama & Kata Sandi atau akun Google untuk mengirim saran dan memantau tanggapan Admin.'}
               </p>
-              <button
-                type="button"
-                onClick={onRequestLogin}
-                className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold rounded-lg bg-theme-primary cursor-pointer"
-              >
-                <LogIn className="w-4 h-4" />
-                <span>Masuk dengan Google</span>
-              </button>
+              {!profile ? (
+                <button
+                  type="button"
+                  onClick={onRequestLogin}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold rounded-lg bg-theme-primary cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4" />
+                  <span>Masuk / Daftar Akun</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void logout()}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border border-red-200 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300 cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Keluar Akun</span>
+                </button>
+              )}
             </div>
           ) : (
             <>
@@ -1959,11 +2009,11 @@ export function UserPortal({
             </p>
           </div>
 
-          {!profile || !isApproved ? (
+          {!profile ? (
             <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-4">
               <Users className="w-9 h-9 text-theme-accent mx-auto" />
               <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
-                Silakan masuk dengan akun Google untuk melihat &amp; mengatur profil Anda.
+                Silakan masuk menggunakan Nama &amp; Kata Sandi atau akun Google untuk melihat &amp; mengatur profil Anda.
               </p>
               <button
                 type="button"
@@ -1971,119 +2021,227 @@ export function UserPortal({
                 className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold rounded-lg bg-theme-primary cursor-pointer"
               >
                 <LogIn className="w-4 h-4" />
-                <span>Masuk dengan Google</span>
+                <span>Masuk / Daftar Akun</span>
               </button>
             </div>
+          ) : !isApproved ? (
+            <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
+                <div>
+                  <p className="text-xs text-slate-500">Nama Akun</p>
+                  <p className="text-base font-bold text-slate-900 dark:text-white">
+                    {profile.displayName}
+                  </p>
+                </div>
+                <ApprovalStatusLabel status={profile.approvalStatus} />
+              </div>
+              <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                {profile.approvalStatus === 'rejected'
+                  ? 'Permintaan persetujuan akun Anda belum disetujui Administrator. Silakan hubungi panitia untuk informasi lanjut.'
+                  : 'Akun Anda sudah berhasil didaftarkan dan sedang menunggu persetujuan (ACC) dari Administrator agar dapat mengikuti Tebak Pemenang, mengirim saran, dan mengubah profil.'}
+              </p>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => void logout()}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300 cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Keluar Akun</span>
+                </button>
+              </div>
+            </div>
           ) : (
-            <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8 space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center gap-4 pb-6 border-b border-slate-200 dark:border-slate-800">
-                {profile.photoURL ? (
-                  <img
-                    src={profile.photoURL}
-                    alt={profile.displayName}
-                    className="w-16 h-16 rounded-full object-cover border-2 border-amber-500/60 shrink-0"
-                  />
-                ) : (
-                  <div className="w-16 h-16 rounded-full bg-slate-200 dark:bg-slate-800 border border-dashed border-slate-400 flex items-center justify-center text-xs text-slate-500 shrink-0 text-center p-2">
-                    Foto Kosong
-                  </div>
-                )}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 flex-1">
-                  <div>
-                    <p className="text-xs text-slate-500">Email Akun</p>
-                    <p className="mt-0.5 text-sm font-medium text-slate-900 dark:text-white truncate">
-                      {profile.email}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-slate-500">Peran &amp; Status ACC</p>
-                    <div className="mt-0.5 flex items-center gap-2">
-                      <UserRoleLabel role={profile.role} />
-                      <span>·</span>
-                      <ApprovalStatusLabel status={profile.approvalStatus} />
+            <div className="space-y-6">
+              <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8 space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4 pb-6 border-b border-slate-200 dark:border-slate-800">
+                  {profile.photoURL ? (
+                    <img
+                      src={profile.photoURL}
+                      alt={profile.displayName}
+                      className="w-16 h-16 rounded-full object-cover border-2 border-amber-500/60 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-16 h-16 rounded-full bg-slate-200 dark:bg-slate-800 border border-dashed border-slate-400 flex items-center justify-center text-xs text-slate-500 shrink-0 text-center p-2">
+                      Foto Kosong
                     </div>
-                  </div>
-                  <div>
-                    <p className="text-xs text-slate-500">Keaktifan</p>
-                    <div className="mt-0.5">
-                      <AccountStatusLabel status={profile.status} />
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 flex-1">
+                    <div>
+                      <p className="text-xs text-slate-500">
+                        {profile.email.endsWith('@akun.pacu') ? 'Metode Masuk' : 'Email Akun'}
+                      </p>
+                      <p className="mt-0.5 text-sm font-medium text-slate-900 dark:text-white truncate">
+                        {profile.email.endsWith('@akun.pacu')
+                          ? 'Nama & Kata Sandi'
+                          : profile.email}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-slate-500">Peran &amp; Status ACC</p>
+                      <div className="mt-0.5 flex items-center gap-2">
+                        <UserRoleLabel role={profile.role} />
+                        <span>·</span>
+                        <ApprovalStatusLabel status={profile.approvalStatus} />
+                      </div>
+                    </div>
+                    <div>
+                      <p className="text-xs text-slate-500">Keaktifan</p>
+                      <div className="mt-0.5">
+                        <AccountStatusLabel status={profile.status} />
+                      </div>
                     </div>
                   </div>
                 </div>
+
+                <form onSubmit={handleProfileSave} className="space-y-5">
+                  <div>
+                    <label htmlFor="profName" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      Nama Lengkap
+                    </label>
+                    <input
+                      id="profName"
+                      type="text"
+                      required
+                      disabled={isSuspended}
+                      maxLength={SCHEMA_LIMITS.DISPLAY_NAME_MAX}
+                      value={profName}
+                      onChange={(e) => setProfName(e.target.value)}
+                      className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                    <div>
+                      <label htmlFor="profDept" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                        Desa / Kecamatan / Instansi
+                      </label>
+                      <input
+                        id="profDept"
+                        type="text"
+                        disabled={isSuspended}
+                        maxLength={SCHEMA_LIMITS.DEPARTMENT_MAX}
+                        placeholder="Contoh: Kec. Pangean"
+                        value={profDept}
+                        onChange={(e) => setProfDept(e.target.value)}
+                        className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="profPhone" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                        Nomor Telepon
+                      </label>
+                      <input
+                        id="profPhone"
+                        type="text"
+                        disabled={isSuspended}
+                        maxLength={SCHEMA_LIMITS.PHONE_MAX}
+                        placeholder="Contoh: 0812-3456-7890"
+                        value={profPhone}
+                        onChange={(e) => setProfPhone(e.target.value)}
+                        className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                  </div>
+
+                  {profError && (
+                    <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg p-3">
+                      {profError}
+                    </p>
+                  )}
+                  {profSaved && (
+                    <p className="text-sm text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg p-3 flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>Profil berhasil diperbarui.</span>
+                    </p>
+                  )}
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={profSubmitting || isSuspended}
+                      className="px-5 py-2.5 text-sm font-bold rounded-lg bg-theme-primary disabled:opacity-50 cursor-pointer"
+                    >
+                      {profSubmitting ? 'Menyimpan...' : 'Simpan Profil'}
+                    </button>
+                  </div>
+                </form>
               </div>
 
-              <form onSubmit={handleProfileSave} className="space-y-5">
-                <div>
-                  <label htmlFor="profName" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    Nama Lengkap
-                  </label>
-                  <input
-                    id="profName"
-                    type="text"
-                    required
-                    disabled={isSuspended}
-                    maxLength={SCHEMA_LIMITS.DISPLAY_NAME_MAX}
-                    value={profName}
-                    onChange={(e) => setProfName(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+              <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8 space-y-5">
+                <div className="flex items-start gap-3">
+                  <KeyRound className="w-5 h-5 text-theme-accent shrink-0 mt-0.5" />
                   <div>
-                    <label htmlFor="profDept" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                      Desa / Kecamatan / Instansi
-                    </label>
-                    <input
-                      id="profDept"
-                      type="text"
-                      disabled={isSuspended}
-                      maxLength={SCHEMA_LIMITS.DEPARTMENT_MAX}
-                      placeholder="Contoh: Kec. Pangean"
-                      value={profDept}
-                      onChange={(e) => setProfDept(e.target.value)}
-                      className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="profPhone" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                      Nomor Telepon
-                    </label>
-                    <input
-                      id="profPhone"
-                      type="text"
-                      disabled={isSuspended}
-                      maxLength={SCHEMA_LIMITS.PHONE_MAX}
-                      placeholder="Contoh: 0812-3456-7890"
-                      value={profPhone}
-                      onChange={(e) => setProfPhone(e.target.value)}
-                      className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                    />
+                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                      Kata Sandi Login Lokal
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                      Atur atau perbarui kata sandi agar Anda dapat masuk kapan saja cukup menggunakan Nama Pengguna &amp; Kata Sandi tanpa akun Google.
+                    </p>
                   </div>
                 </div>
 
-                {profError && (
-                  <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg p-3">
-                    {profError}
-                  </p>
-                )}
-                {profSaved && (
-                  <p className="text-sm text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg p-3 flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>Profil berhasil diperbarui.</span>
-                  </p>
-                )}
+                <form onSubmit={handlePasswordUpdate} className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label htmlFor="newLocalPwd" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                        Kata Sandi Baru
+                      </label>
+                      <input
+                        id="newLocalPwd"
+                        type="password"
+                        required
+                        minLength={profile.role === 'admin' ? 6 : 4}
+                        maxLength={72}
+                        disabled={isSuspended}
+                        placeholder={profile.role === 'admin' ? 'Minimal 6 karakter' : 'Minimal 4 karakter'}
+                        value={newPwd}
+                        onChange={(e) => setNewPwd(e.target.value)}
+                        className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="confirmLocalPwd" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                        Ulangi Kata Sandi Baru
+                      </label>
+                      <input
+                        id="confirmLocalPwd"
+                        type="password"
+                        required
+                        minLength={profile.role === 'admin' ? 6 : 4}
+                        maxLength={72}
+                        disabled={isSuspended}
+                        placeholder="Ketik ulang kata sandi"
+                        value={confirmPwd}
+                        onChange={(e) => setConfirmPwd(e.target.value)}
+                        className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                  </div>
 
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={profSubmitting || isSuspended}
-                    className="px-5 py-2.5 text-sm font-bold rounded-lg bg-theme-primary disabled:opacity-50 cursor-pointer"
-                  >
-                    {profSubmitting ? 'Menyimpan...' : 'Simpan Profil'}
-                  </button>
-                </div>
-              </form>
+                  {pwdError && (
+                    <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg p-3">
+                      {pwdError}
+                    </p>
+                  )}
+                  {pwdSaved && (
+                    <p className="text-sm text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg p-3 flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>Kata sandi login lokal berhasil disimpan.</span>
+                    </p>
+                  )}
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={pwdBusy || isSuspended}
+                      className="px-5 py-2.5 text-sm font-bold rounded-lg bg-theme-primary disabled:opacity-50 cursor-pointer"
+                    >
+                      {pwdBusy ? 'Menyimpan...' : 'Simpan Kata Sandi'}
+                    </button>
+                  </div>
+                </form>
+              </div>
             </div>
           )}
         </div>

@@ -61,6 +61,7 @@ import {
   suggestions,
   updateUserApprovalDb,
   updateUserDepartmentDb,
+  updateUserPasswordHashDb,
   updateUserPhotoDb,
   updateUserProfileDb,
   updateUserRoleDb,
@@ -68,6 +69,20 @@ import {
   users,
   announcements,
 } from './src/db/repository.ts';
+import {
+  ensureBootstrappedAdminUserDb,
+  findUsersByIdentifierDb,
+  getAdminAuthConfigDb,
+  registerPasswordUserDb,
+  saveAdminAuthPasswordDb,
+} from './src/db/users.ts';
+import {
+  checkAuthRateLimit,
+  hashPassword,
+  issuePasswordSessionToken,
+  verifyConstantTimePlaintext,
+  verifyPassword,
+} from './src/lib/passwordAuth.ts';
 import {
   isBootstrappedAdminEmail,
   isUserAdmin,
@@ -409,6 +424,7 @@ async function startServer(): Promise<void> {
   await seedInitialDataIfEmptyDb();
 
   const app = express();
+  app.set('trust proxy', true);
   app.use(express.json({ limit: '2mb' }));
 
   // --- Public Pre-Login Config & Portal Routes ---
@@ -489,12 +505,243 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.get('/api/auth/admin-status', (_req, res) => {
-    res.json({
-      adminEmail: ADMIN_EMAIL,
-      needsBootstrap: false,
-      envOverrideActive: false,
-    });
+  app.get('/api/auth/admin-status', async (_req, res) => {
+    try {
+      const envAdminPass = (process.env.ADMIN_PASSWORD || '').trim();
+      const envOverrideActive = Boolean(envAdminPass);
+      const storedAdminAuth = await getAdminAuthConfigDb();
+      res.json({
+        adminEmail: ADMIN_EMAIL,
+        adminName: storedAdminAuth.adminName,
+        needsBootstrap: !envOverrideActive && !storedAdminAuth.claimed,
+        envOverrideActive,
+      });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memeriksa status administrator.');
+    }
+  });
+
+  app.post('/api/auth/register', async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkAuthRateLimit(`register:${clientIp}`, 15, 5 * 60 * 1000)) {
+      res.status(429).json({ error: 'Terlalu banyak percobaan pendaftaran. Silakan tunggu beberapa menit.' });
+      return;
+    }
+
+    const rawName = cleanStr(req.body?.displayName, LIMITS.DISPLAY_NAME_MAX).replace(/\s+/g, ' ');
+    const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (rawName.length < 2) {
+      res.status(400).json({ error: 'Nama pengguna minimal 2 karakter.' });
+      return;
+    }
+    if (rawPassword.length < 4 || rawPassword.length > 128) {
+      res.status(400).json({ error: 'Kata sandi harus antara 4 hingga 128 karakter.' });
+      return;
+    }
+
+    try {
+      const created = await registerPasswordUserDb(rawName, hashPassword(rawPassword));
+      const version = await bumpDataVersion();
+      const token = issuePasswordSessionToken(created.uid, created.displayName);
+      res.status(201).json({
+        token,
+        user: mapDbUserToProfile(created),
+        version,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal mendaftarkan akun.';
+      const status = /sudah terdaftar|dicadangkan/i.test(msg) ? 409 : 400;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkAuthRateLimit(`login:${clientIp}`, 25, 5 * 60 * 1000)) {
+      res.status(429).json({ error: 'Terlalu banyak percobaan login. Silakan tunggu beberapa menit.' });
+      return;
+    }
+
+    const identifier = cleanStr(req.body?.displayName, LIMITS.EMAIL_MAX).replace(/\s+/g, ' ');
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!identifier || !password) {
+      res.status(400).json({ error: 'Nama dan kata sandi wajib diisi.' });
+      return;
+    }
+
+    try {
+      const normalized = identifier.toLowerCase();
+      const envAdminPass = (process.env.ADMIN_PASSWORD || '').trim();
+      const storedAdminAuth = await getAdminAuthConfigDb();
+      const adminAliases = new Set([
+        ADMIN_EMAIL,
+        'admin',
+        'administrator',
+        'administrator utama',
+        storedAdminAuth.adminName.toLowerCase(),
+      ]);
+
+      if (adminAliases.has(normalized)) {
+        const envMatch = envAdminPass ? verifyConstantTimePlaintext(password, envAdminPass) : false;
+        const storedMatch =
+          !envAdminPass && storedAdminAuth.claimed
+            ? verifyPassword(password, storedAdminAuth.passwordHash)
+            : false;
+
+        if (envMatch || storedMatch) {
+          const adminUser = await ensureBootstrappedAdminUserDb(storedAdminAuth.adminName);
+          const version = await getDataVersion();
+          const token = issuePasswordSessionToken(adminUser.uid, adminUser.displayName);
+          res.json({ token, user: mapDbUserToProfile(adminUser), version });
+          return;
+        }
+      }
+
+      const candidates = await findUsersByIdentifierDb(identifier);
+      const matched = candidates.find(
+        (u) => Boolean(u.passwordHash) && verifyPassword(password, u.passwordHash)
+      );
+
+      if (!matched) {
+        res.status(401).json({ error: 'Nama pengguna atau kata sandi salah.' });
+        return;
+      }
+
+      if (matched.status !== 'active') {
+        res.status(403).json({
+          error: 'Akun ini sedang ditangguhkan oleh Administrator.',
+        });
+        return;
+      }
+
+      const version = await getDataVersion();
+      const token = issuePasswordSessionToken(matched.uid, matched.displayName);
+      res.json({ token, user: mapDbUserToProfile(matched), version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memproses login.');
+    }
+  });
+
+  app.post('/api/auth/admin-bootstrap', async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkAuthRateLimit(`admin-bootstrap:${clientIp}`, 10, 5 * 60 * 1000)) {
+      res.status(429).json({ error: 'Terlalu banyak percobaan aktivasi admin.' });
+      return;
+    }
+
+    const envAdminPass = (process.env.ADMIN_PASSWORD || '').trim();
+    if (envAdminPass) {
+      res.status(409).json({
+        error: 'Kata sandi administrator sudah diatur melalui environment server.',
+      });
+      return;
+    }
+
+    const adminName =
+      cleanStr(req.body?.displayName, LIMITS.DISPLAY_NAME_MAX).replace(/\s+/g, ' ') ||
+      'Administrator Utama';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (adminName.length < 2) {
+      res.status(400).json({ error: 'Nama administrator minimal 2 karakter.' });
+      return;
+    }
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Kata sandi administrator minimal 6 karakter.' });
+      return;
+    }
+
+    try {
+      const pwHash = hashPassword(password);
+      const claimedNow = await saveAdminAuthPasswordDb(adminName, pwHash, true);
+      if (!claimedNow) {
+        res.status(409).json({
+          error: 'Kata sandi administrator sudah diaktifkan sebelumnya. Silakan gunakan formulir masuk.',
+        });
+        return;
+      }
+      const adminUser = await ensureBootstrappedAdminUserDb(adminName, pwHash);
+      const version = await bumpDataVersion();
+      const token = issuePasswordSessionToken(adminUser.uid, adminUser.displayName);
+      res.status(201).json({ token, user: mapDbUserToProfile(adminUser), version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal mengaktifkan kata sandi administrator.');
+    }
+  });
+
+  app.post('/api/auth/admin-login', async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkAuthRateLimit(`admin-login:${clientIp}`, 20, 5 * 60 * 1000)) {
+      res.status(429).json({ error: 'Terlalu banyak percobaan login admin. Silakan tunggu beberapa menit.' });
+      return;
+    }
+
+    const identifier = cleanStr(req.body?.displayName, LIMITS.EMAIL_MAX).replace(/\s+/g, ' ');
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!password) {
+      res.status(400).json({ error: 'Kata sandi administrator wajib diisi.' });
+      return;
+    }
+
+    try {
+      const normalized = identifier.toLowerCase();
+      const envAdminPass = (process.env.ADMIN_PASSWORD || '').trim();
+      const storedAdminAuth = await getAdminAuthConfigDb();
+
+      const adminAliases = new Set([
+        '',
+        ADMIN_EMAIL,
+        'admin',
+        'administrator',
+        'administrator utama',
+        storedAdminAuth.adminName.toLowerCase(),
+      ]);
+
+      if (adminAliases.has(normalized)) {
+        if (envAdminPass) {
+          if (verifyConstantTimePlaintext(password, envAdminPass)) {
+            const adminUser = await ensureBootstrappedAdminUserDb(
+              identifier && !['admin', 'administrator'].includes(normalized) && !normalized.includes('@')
+                ? identifier
+                : storedAdminAuth.adminName
+            );
+            const version = await getDataVersion();
+            const token = issuePasswordSessionToken(adminUser.uid, adminUser.displayName);
+            res.json({ token, user: mapDbUserToProfile(adminUser), version });
+            return;
+          }
+        } else if (storedAdminAuth.claimed && verifyPassword(password, storedAdminAuth.passwordHash)) {
+          const adminUser = await ensureBootstrappedAdminUserDb(storedAdminAuth.adminName);
+          const version = await getDataVersion();
+          const token = issuePasswordSessionToken(adminUser.uid, adminUser.displayName);
+          res.json({ token, user: mapDbUserToProfile(adminUser), version });
+          return;
+        }
+      }
+
+      if (identifier) {
+        const candidates = await findUsersByIdentifierDb(identifier);
+        const matchedAdmin = candidates.find(
+          (u) =>
+            isUserAdmin(u) &&
+            Boolean(u.passwordHash) &&
+            verifyPassword(password, u.passwordHash)
+        );
+        if (matchedAdmin) {
+          const version = await getDataVersion();
+          const token = issuePasswordSessionToken(matchedAdmin.uid, matchedAdmin.displayName);
+          res.json({ token, user: mapDbUserToProfile(matchedAdmin), version });
+          return;
+        }
+      }
+
+      res.status(401).json({ error: 'Nama administrator atau kata sandi salah.' });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memproses login administrator.');
+    }
   });
 
   // --- Authenticated Profile & Sync Routes ---
@@ -538,6 +785,32 @@ async function startServer(): Promise<void> {
       res.json(updated);
     } catch (err) {
       sendRouteError(res, err, 'Gagal memperbarui profil pengguna.');
+    }
+  });
+
+  app.post('/api/auth/change-password', requireAuth, async (req: AuthRequest, res) => {
+    const dbUser = req.dbUser!;
+    if (dbUser.status !== 'active') {
+      res.status(403).json({ error: 'Akun sedang ditangguhkan.' });
+      return;
+    }
+
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    const minLen = isUserAdmin(dbUser) ? 6 : 4;
+    if (newPassword.length < minLen || newPassword.length > 128) {
+      res.status(400).json({ error: `Kata sandi baru minimal ${minLen} karakter.` });
+      return;
+    }
+
+    try {
+      const pwHash = hashPassword(newPassword);
+      const version = await updateUserPasswordHashDb(dbUser.uid, pwHash);
+      if (isBootstrappedAdminEmail(dbUser.email)) {
+        await saveAdminAuthPasswordDb(dbUser.displayName, pwHash, false);
+      }
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui kata sandi akun.');
     }
   });
 
@@ -1273,6 +1546,49 @@ async function startServer(): Promise<void> {
       res.json({ ok: true, version });
     } catch (err) {
       sendRouteError(res, err, 'Gagal menghapus akun pengguna.');
+    }
+  });
+
+  app.post('/api/admin/users/:uid/password', requireAdmin, async (req: AuthRequest, res) => {
+    const targetUid = req.params.uid;
+    if (!isValidIdParam(targetUid)) {
+      res.status(400).json({ error: 'ID pengguna tidak valid.' });
+      return;
+    }
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    try {
+      const target = await getUserByUidDb(targetUid);
+      if (!target) {
+        res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+        return;
+      }
+      if (isBootstrappedAdminEmail(target.email) && req.dbUser!.uid !== target.uid) {
+        res.status(403).json({
+          error: 'Kata sandi administrator utama hanya dapat diubah oleh akun administrator utama sendiri.',
+        });
+        return;
+      }
+      const minLen = isUserAdmin(target) ? 6 : 4;
+      if (newPassword.length < minLen || newPassword.length > 128) {
+        res.status(400).json({ error: `Kata sandi baru harus antara ${minLen} hingga 128 karakter.` });
+        return;
+      }
+      const pwHash = hashPassword(newPassword);
+      const version = await updateUserPasswordHashDb(targetUid, pwHash);
+      if (isBootstrappedAdminEmail(target.email)) {
+        await saveAdminAuthPasswordDb(target.displayName, pwHash, false);
+      }
+      await appendAuditLogDb(
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
+        'Atur Kata Sandi Pengguna',
+        target.uid,
+        target.displayName,
+        `Admin menetapkan ulang kata sandi lokal untuk ${target.displayName}.`
+      );
+      res.json({ ok: true, version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memperbarui kata sandi pengguna.');
     }
   });
 
@@ -3406,6 +3722,10 @@ async function startServer(): Promise<void> {
     } catch (err) {
       sendRouteError(res, err, 'Gagal membuat ringkasan berita otomatis.');
     }
+  });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
   });
 
   // --- Vite / Static SPA Middleware ---
