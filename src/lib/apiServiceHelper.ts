@@ -2,14 +2,52 @@ import { auth } from './firebase';
 
 let localVersion = 1;
 let sessionToken: string | null = null;
+let runtimeBackendUnavailable = false;
 let onMutateHook: ((version?: number) => void) | null = null;
 let onUnauthorizedHook: (() => void) | null = null;
 let onAdminMutateHook: (() => void) | null = null;
+let onBackendUnavailableHook: (() => void) | null = null;
+
+const STATIC_HOST_SUFFIXES = [
+  '.github.io',
+  '.pages.dev',
+  '.web.app',
+  '.firebaseapp.com',
+  '.netlify.app',
+  '.vercel.app',
+];
+
+export class BackendUnavailableError extends Error {
+  readonly isBackendUnavailable = true;
+
+  constructor(message = 'Layanan server API tidak tersedia pada mode statis.') {
+    super(message);
+    this.name = 'BackendUnavailableError';
+  }
+}
+
+export function isBackendUnavailableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  if (err instanceof BackendUnavailableError) return true;
+  return (err as { isBackendUnavailable?: unknown }).isBackendUnavailable === true;
+}
+
+export function markBackendUnavailable(): void {
+  if (!runtimeBackendUnavailable) {
+    runtimeBackendUnavailable = true;
+    onBackendUnavailableHook?.();
+  }
+}
+
+export function registerBackendUnavailableHook(hook: (() => void) | null): void {
+  onBackendUnavailableHook = hook;
+}
 
 export function isStaticDeployment(): boolean {
+  if (runtimeBackendUnavailable) return true;
   if (typeof window === 'undefined') return false;
   const hostname = window.location.hostname.toLowerCase();
-  return hostname.endsWith('.github.io') || hostname.endsWith('.pages.dev');
+  return STATIC_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix));
 }
 
 export function setAuthToken(token: string | null): void {
@@ -83,15 +121,56 @@ export async function sqlApiRequestRaw<T>(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(path, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    markBackendUnavailable();
+    throw new BackendUnavailableError('Tidak dapat terhubung ke server API.');
+  }
 
-  const payload = (await res.json().catch(() => null)) as
-    | ({ error?: string; message?: string; version?: number } & Record<string, unknown>)
-    | null;
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const isJson = contentType.includes('application/json');
+  const payload = isJson
+    ? ((await res.json().catch(() => null)) as
+        | ({ error?: string; message?: string; version?: number } & Record<string, unknown>)
+        | null)
+    : null;
+
+  const CORE_STATIC_MISSING_PREFIXES = [
+    '/api/sync',
+    '/api/auth/',
+    '/api/public/portal',
+    '/api/portal-data',
+    '/api/watermark',
+    '/api/head-to-head',
+    '/api/suggestions/',
+    '/api/predictions',
+    '/api/rewards/',
+    '/api/admin/overview',
+  ];
+
+  const isCoreRoute404 =
+    res.status === 404 &&
+    (!isJson || CORE_STATIC_MISSING_PREFIXES.some((prefix) => path.startsWith(prefix)));
+
+  const missingExpressApi =
+    res.status === 405 ||
+    res.status === 501 ||
+    isCoreRoute404 ||
+    (res.ok && !isJson) ||
+    (res.status >= 502 && !isJson);
+
+  if (missingExpressApi) {
+    markBackendUnavailable();
+    throw new BackendUnavailableError(
+      `Endpoint server API tidak tersedia pada host ini (${res.status}).`
+    );
+  }
 
   if (res.status === 401 && withAuth && onUnauthorizedHook) {
     sessionToken = null;

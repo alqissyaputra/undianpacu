@@ -8,13 +8,16 @@ import {
   fetchPublicPortalData,
   fetchSyncState,
   getAuthToken,
+  isBackendUnavailableError,
   isStaticDeployment,
   loginAdminWithPassword,
   loginWithNamePassword,
+  markBackendUnavailable,
   PasswordAuthResponse,
   PublicPortalDataResponse,
   registerAdminMutateHook,
   registerApiMutateHook,
+  registerBackendUnavailableHook,
   registerUnauthorizedHook,
   registerWithNamePassword,
   setAuthToken,
@@ -78,6 +81,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authMethod, setAuthMethod] = useState<AuthMethod>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [staticFallbackMode, setStaticFallbackMode] = useState(() => isStaticDeployment());
   const [syncVersion, setSyncVersion] = useState(1);
   const [adminStatus, setAdminStatus] = useState<AdminStatusResponse | null>(null);
   const [publicPortal, setPublicPortal] = useState<PublicPortalDataResponse | null>(null);
@@ -153,10 +157,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     registerAdminMutateHook(() => {
       scheduleAdminBackgroundFirebaseSync(1200);
     });
+    registerBackendUnavailableHook(() => {
+      setStaticFallbackMode(true);
+    });
     return () => {
       registerApiMutateHook(null);
       registerUnauthorizedHook(null);
       registerAdminMutateHook(null);
+      registerBackendUnavailableHook(null);
     };
   }, []);
 
@@ -167,21 +175,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthMethod('google');
 
       if (isStaticDeployment()) {
+        setStaticFallbackMode(true);
         const fsUser = await ensureFirestoreUserDoc();
         setProfile(fsUser);
         setAuthError(null);
         return;
       }
 
+      const isUnavailable = (err: unknown): boolean =>
+        isBackendUnavailableError(err) ||
+        (err instanceof Error && /\((404|405|502|503)\)/.test(err.message));
+
       let synced: { user: UserProfile; version: number };
       try {
         synced = await fetchSyncState();
       } catch (firstErr) {
+        if (isUnavailable(firstErr)) {
+          markBackendUnavailable();
+          setStaticFallbackMode(true);
+          const fsUser = await ensureFirestoreUserDoc();
+          setProfile(fsUser);
+          setAuthError(null);
+          return;
+        }
         const freshToken = await fbUser.getIdToken(true);
         setAuthToken(freshToken);
         try {
           synced = await fetchSyncState();
-        } catch {
+        } catch (secondErr) {
+          if (isUnavailable(secondErr)) {
+            markBackendUnavailable();
+            setStaticFallbackMode(true);
+            const fsUser = await ensureFirestoreUserDoc();
+            setProfile(fsUser);
+            setAuthError(null);
+            return;
+          }
           throw firstErr;
         }
       }
@@ -261,7 +290,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // Static deployment: Firestore realtime listeners for Google user doc & live bracket updates
   useEffect(() => {
-    if (!authReady || !firebaseUser?.uid || authMethod !== 'google' || !firebaseUser.emailVerified || !isStaticDeployment()) {
+    const isStatic = staticFallbackMode || isStaticDeployment();
+    if (!authReady || !firebaseUser?.uid || authMethod !== 'google' || !firebaseUser.emailVerified || !isStatic) {
       return;
     }
 
@@ -339,11 +369,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       unsubEvents();
       unsubMatches();
     };
-  }, [authReady, authMethod, firebaseUser?.uid, firebaseUser?.emailVerified, isApproved]);
+  }, [authReady, authMethod, firebaseUser?.uid, firebaseUser?.emailVerified, isApproved, staticFallbackMode]);
 
   // Server mode: poll /api/sync while authenticated (works for BOTH Google & Name+Password sessions)
   useEffect(() => {
-    if (isStaticDeployment() || !profile) return;
+    if (staticFallbackMode || isStaticDeployment() || !profile) return;
 
     let cancelled = false;
     const profileSignature = (u: UserProfile): string =>
@@ -376,7 +406,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [profile?.uid, authMethod]);
+  }, [profile?.uid, authMethod, staticFallbackMode]);
 
   const applyPasswordAuthResult = useCallback(
     async (res: PasswordAuthResponse, noticeText?: string) => {
@@ -496,7 +526,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setProfile(latest.user);
         setSyncVersion(latest.version);
       } catch (err) {
-        setAuthError(err instanceof Error ? err.message : 'Gagal menyinkronkan profil pengguna.');
+        if (isBackendUnavailableError(err)) {
+          setAuthError('Server backend tidak tersedia pada host statis ini. Silakan masuk dengan Akun Google.');
+        } else {
+          setAuthError(err instanceof Error ? err.message : 'Gagal menyinkronkan profil pengguna.');
+        }
       }
       return;
     }
