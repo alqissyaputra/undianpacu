@@ -10,7 +10,11 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { ThemeToggleButton } from './ThemeToggleButton';
 
-export function PendingApprovalScreen() {
+interface PendingApprovalScreenProps {
+  onBackToPortal?: () => void;
+}
+
+export function PendingApprovalScreen({ onBackToPortal }: PendingApprovalScreenProps = {}) {
   const { firebaseUser, emailVerified, profile, logout } = useAuth();
 
   const isUnverifiedEmail = Boolean(firebaseUser && !emailVerified);
@@ -108,16 +112,27 @@ export function PendingApprovalScreen() {
             </div>
           )}
 
-          <div className="mt-6 pt-5 border-t border-stone-200 dark:border-[#2A1D1D] flex items-center justify-between gap-3">
+          <div className="mt-6 pt-5 border-t border-stone-200 dark:border-[#2A1D1D] flex flex-wrap items-center justify-between gap-3">
             <ThemeToggleButton compact />
-            <button
-              type="button"
-              onClick={() => void logout()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-red-50 hover:text-red-700 border border-stone-300 dark:text-stone-200 dark:bg-[#1F1717] dark:hover:bg-red-950/70 dark:border-[#362727] rounded-lg transition-colors cursor-pointer"
-            >
-              <LogOut className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400" />
-              <span>Keluar Akun</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {onBackToPortal && (
+                <button
+                  type="button"
+                  onClick={onBackToPortal}
+                  className="px-3.5 py-2 text-xs font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 dark:text-stone-200 dark:bg-[#1F1717] dark:border-[#362727] rounded-lg transition-colors cursor-pointer"
+                >
+                  Kembali ke Portal
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-stone-700 bg-stone-100 hover:bg-red-50 hover:text-red-700 border border-stone-300 dark:text-stone-200 dark:bg-[#1F1717] dark:hover:bg-red-950/70 dark:border-[#362727] rounded-lg transition-colors cursor-pointer"
+              >
+                <LogOut className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400" />
+                <span>Keluar Akun</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

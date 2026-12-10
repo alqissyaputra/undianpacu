@@ -18,6 +18,7 @@ import {
   getAdminOverviewDb,
   getDataVersion,
   getEventDrawDb,
+  getFirebaseExportPayloadDb,
   getHeadToHeadDb,
   getJalurMatchesDb,
   getLandingConfigDb,
@@ -827,6 +828,15 @@ async function startServer(): Promise<void> {
       res.json(data);
     } catch (err) {
       sendRouteError(res, err, 'Gagal memuat ringkasan data administrator.');
+    }
+  });
+
+  app.get('/api/admin/firebase-export', requireAdmin, async (_req, res) => {
+    try {
+      const data = await getFirebaseExportPayloadDb();
+      res.json(data);
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal mengekspor data untuk sinkronisasi Firebase.');
     }
   });
 

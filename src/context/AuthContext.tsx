@@ -9,6 +9,7 @@ import {
   getAuthToken,
   isStaticDeployment,
   PublicPortalDataResponse,
+  registerAdminMutateHook,
   registerApiMutateHook,
   registerUnauthorizedHook,
   setAuthToken,
@@ -16,6 +17,7 @@ import {
 import {
   auth,
   db,
+  formatReadableFirebaseError,
   googleProvider,
   handleFirestoreError,
   mapFirebaseAuthError,
@@ -23,6 +25,11 @@ import {
   toMillis,
 } from '../lib/firebase';
 import { ensureFirestoreUserDoc } from '../lib/firestoreFallback';
+import {
+  autoSyncMissingFirebaseDataIfNeeded,
+  resetAutoSyncGuard,
+  scheduleAdminBackgroundFirebaseSync,
+} from '../lib/firebaseSync';
 import { BOOTSTRAPPED_ADMIN_EMAIL, UserProfile } from '../types/models';
 import { useTheme } from './ThemeContext';
 
@@ -45,6 +52,7 @@ interface AuthContextValue {
   clearNotice: () => void;
   signingIn: boolean;
   signInWithGoogle: () => Promise<void>;
+  retryAuthSync: () => Promise<void>;
   syncProfile: (updated: UserProfile) => void;
   refreshAdminStatus: () => Promise<void>;
   logout: () => Promise<void>;
@@ -125,13 +133,68 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setSyncVersion((prev) => (typeof nextVer === 'number' ? nextVer : prev + 1));
     });
     registerUnauthorizedHook(() => {
-      setAuthError('Sesi Firebase berakhir atau tidak valid. Silakan masuk kembali.');
+      setAuthError('Sesi Firebase berakhir atau tidak valid. Silakan coba muat ulang sesi atau masuk kembali.');
+    });
+    registerAdminMutateHook(() => {
+      scheduleAdminBackgroundFirebaseSync(1200);
     });
     return () => {
       registerApiMutateHook(null);
       registerUnauthorizedHook(null);
+      registerAdminMutateHook(null);
     };
   }, []);
+
+  const synchronizeAuthenticatedUser = useCallback(
+    async (fbUser: FirebaseUser, forceRefreshToken = false): Promise<void> => {
+      const idToken = await fbUser.getIdToken(forceRefreshToken);
+      setAuthToken(idToken);
+
+      if (isStaticDeployment()) {
+        const fsUser = await ensureFirestoreUserDoc();
+        setProfile(fsUser);
+        setAuthError(null);
+        return;
+      }
+
+      let synced: { user: UserProfile; version: number };
+      try {
+        synced = await fetchSyncState();
+      } catch (firstErr) {
+        // Retry once with forced fresh ID token in case cached token expired or just rotated
+        const freshToken = await fbUser.getIdToken(true);
+        setAuthToken(freshToken);
+        try {
+          synced = await fetchSyncState();
+        } catch {
+          throw firstErr;
+        }
+      }
+
+      setProfile(synced.user);
+      if (typeof synced.version === 'number') {
+        setSyncVersion(synced.version);
+      }
+      setAuthError(null);
+
+      const isAdminAccount =
+        synced.user.role === 'admin' ||
+        synced.user.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+
+      // Pastikan dokumen user & admin juga tersinkron ke Firestore (memulihkan file yang terhapus)
+      if (isAdminAccount) {
+        try {
+          await ensureFirestoreUserDoc(synced.user);
+          void autoSyncMissingFirebaseDataIfNeeded();
+        } catch {
+          // Jangan gagalkan sesi server jika Firestore client sementara terkendala
+        }
+      } else {
+        void ensureFirestoreUserDoc(synced.user).catch(() => {});
+      }
+    },
+    []
+  );
 
   // Subscribe to Firebase Auth state
   useEffect(() => {
@@ -143,6 +206,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!fbUser) {
         setAuthToken(null);
         setProfile(null);
+        setAuthError(null);
         setAuthReady(true);
         return;
       }
@@ -155,29 +219,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       try {
-        const idToken = await fbUser.getIdToken();
-        if (!active) return;
-        setAuthToken(idToken);
-
-        if (isStaticDeployment()) {
-          const fsUser = await ensureFirestoreUserDoc();
-          if (!active) return;
-          setProfile(fsUser);
-          setAuthError(null);
-        } else {
-          const synced = await fetchSyncState();
-          if (!active) return;
-          setProfile(synced.user);
-          if (typeof synced.version === 'number') {
-            setSyncVersion(synced.version);
-          }
-          setAuthError(null);
-        }
+        await synchronizeAuthenticatedUser(fbUser, false);
       } catch (err) {
         if (!active) return;
-        setAuthError(
-          err instanceof Error ? err.message : 'Gagal memuat profil pengguna.'
-        );
+        setAuthError(formatReadableFirebaseError(err, 'Gagal memuat profil pengguna.'));
       } finally {
         if (active) {
           setAuthReady(true);
@@ -189,7 +234,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       active = false;
       unsubscribe();
     };
-  }, []);
+  }, [synchronizeAuthenticatedUser]);
 
   // Static deployment: Firestore realtime listeners for user doc & live bracket updates
   useEffect(() => {
@@ -313,19 +358,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthNotice(null);
     setSigningIn(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const credential = await signInWithPopup(auth, googleProvider);
+      if (credential.user && credential.user.emailVerified) {
+        await synchronizeAuthenticatedUser(credential.user, true);
+      }
     } catch (err) {
       setAuthError(mapFirebaseAuthError(err));
     } finally {
       setSigningIn(false);
     }
-  }, []);
+  }, [synchronizeAuthenticatedUser]);
+
+  const retryAuthSync = useCallback(async () => {
+    const cur = auth.currentUser;
+    if (!cur) {
+      setAuthError(null);
+      return;
+    }
+    setAuthError(null);
+    try {
+      await cur.reload().catch(() => {});
+      await synchronizeAuthenticatedUser(cur, true);
+    } catch (err) {
+      setAuthError(formatReadableFirebaseError(err, 'Gagal menyinkronkan profil pengguna.'));
+    }
+  }, [synchronizeAuthenticatedUser]);
 
   const syncProfile = useCallback((updated: UserProfile) => {
     setProfile(updated);
   }, []);
 
   const logout = useCallback(async () => {
+    resetAutoSyncGuard();
     setAuthNotice(null);
     setAuthError(null);
     setAuthToken(null);
@@ -355,6 +419,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         clearNotice,
         signingIn,
         signInWithGoogle,
+        retryAuthSync,
         syncProfile,
         refreshAdminStatus,
         logout,

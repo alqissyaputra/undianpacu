@@ -349,7 +349,7 @@ async function appendFsAuditLog(
   }
 }
 
-export async function ensureFirestoreUserDoc(): Promise<UserProfile> {
+export async function ensureFirestoreUserDoc(serverUser?: UserProfile | null): Promise<UserProfile> {
   const fbUser = auth.currentUser;
   if (!fbUser) {
     throw new Error('Sesi login Firebase diperlukan.');
@@ -362,44 +362,108 @@ export async function ensureFirestoreUserDoc(): Promise<UserProfile> {
     handleFirestoreError(err, OperationType.GET, userPath);
   }
 
-  const email = (fbUser.email || '').trim().slice(0, SCHEMA_LIMITS.EMAIL_MAX);
+  const email = (serverUser?.email || fbUser.email || '').trim().slice(0, SCHEMA_LIMITS.EMAIL_MAX);
   const isBootAdmin = email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+  const desiredDisplayName =
+    sanitizeString(
+      serverUser?.displayName || fbUser.displayName || email.split('@')[0] || 'Pengguna',
+      SCHEMA_LIMITS.DISPLAY_NAME_MAX
+    ) || 'Pengguna';
+  const desiredRole: UserRole = isBootAdmin || serverUser?.role === 'admin' ? 'admin' : 'user';
+  const desiredStatus: AccountStatus = isBootAdmin
+    ? 'active'
+    : serverUser?.status === 'suspended'
+    ? 'suspended'
+    : 'active';
+  const desiredApproval: ApprovalStatus = isBootAdmin || desiredRole === 'admin'
+    ? 'approved'
+    : serverUser?.approvalStatus || 'pending';
 
   if (snap.exists()) {
     const profile = mapUserDoc(snap.id, snap.data() as Record<string, unknown>);
-    if (isBootAdmin && (profile.role !== 'admin' || profile.approvalStatus !== 'approved' || profile.status !== 'active')) {
-      const batch = writeBatch(db);
-      batch.set(
-        doc(db, 'admins', fbUser.uid),
-        {
-          uid: fbUser.uid,
-          email: email.toLowerCase(),
-          grantedBy: fbUser.uid,
-          createdAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-      batch.update(doc(db, 'users', fbUser.uid), {
-        role: 'admin',
-        status: 'active',
-        approvalStatus: 'approved',
-        updatedAt: serverTimestamp(),
-      });
+    const effectiveIsAdmin = isBootAdmin || desiredRole === 'admin' || profile.role === 'admin';
+
+    // Pastikan dokumen /admins/{uid} selalu ada (auto-heal jika terhapus di Firebase)
+    if (effectiveIsAdmin) {
       try {
-        await batch.commit();
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, userPath);
+        const adminSnap = await getDoc(doc(db, 'admins', fbUser.uid));
+        if (!adminSnap.exists()) {
+          await setDoc(doc(db, 'admins', fbUser.uid), {
+            uid: fbUser.uid,
+            email: email.toLowerCase(),
+            grantedBy: fbUser.uid,
+            createdAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Jika admin grant terhapus untuk non-bootstrapped admin, tunggu sinkronisasi Root Admin
       }
-      return { ...profile, role: 'admin', status: 'active', approvalStatus: 'approved' };
     }
-    return profile;
+
+    const patch: Record<string, unknown> = {};
+    if (serverUser) {
+      if (desiredDisplayName && desiredDisplayName !== profile.displayName) {
+        patch.displayName = desiredDisplayName;
+      }
+      if ((serverUser.department || '') !== profile.department) {
+        patch.department = sanitizeString(serverUser.department || '', SCHEMA_LIMITS.DEPARTMENT_MAX);
+      }
+      if ((serverUser.phone || '') !== profile.phone) {
+        patch.phone = sanitizeString(serverUser.phone || '', SCHEMA_LIMITS.PHONE_MAX);
+      }
+      if (effectiveIsAdmin && (serverUser.photoURL || '') !== profile.photoURL) {
+        patch.photoURL = sanitizeString(serverUser.photoURL || '', SCHEMA_LIMITS.IMAGE_URL_MAX);
+      }
+      if (typeof serverUser.points === 'number' && serverUser.points !== profile.points) {
+        patch.points = Math.max(0, Math.round(serverUser.points));
+      }
+      if (
+        Array.isArray(serverUser.badges) &&
+        JSON.stringify(serverUser.badges) !== JSON.stringify(profile.badges)
+      ) {
+        patch.badges = serverUser.badges.slice(0, 50);
+      }
+      if (isBootAdmin || profile.role === 'admin') {
+        if (desiredRole !== profile.role) patch.role = desiredRole;
+        if (desiredStatus !== profile.status) patch.status = desiredStatus;
+        if (desiredApproval !== profile.approvalStatus) patch.approvalStatus = desiredApproval;
+      }
+    } else if (
+      isBootAdmin &&
+      (profile.role !== 'admin' || profile.approvalStatus !== 'approved' || profile.status !== 'active')
+    ) {
+      patch.role = 'admin';
+      patch.status = 'active';
+      patch.approvalStatus = 'approved';
+    }
+
+    if (Object.keys(patch).length > 0) {
+      patch.updatedAt = serverTimestamp();
+      try {
+        await updateDoc(doc(db, 'users', fbUser.uid), patch);
+      } catch (err) {
+        if (!serverUser) {
+          handleFirestoreError(err, OperationType.UPDATE, userPath);
+        }
+      }
+    }
+
+    return {
+      ...profile,
+      ...(serverUser || {}),
+      role: isBootAdmin ? 'admin' : (patch.role as UserRole | undefined) || profile.role,
+      status: isBootAdmin ? 'active' : (patch.status as AccountStatus | undefined) || profile.status,
+      approvalStatus: isBootAdmin
+        ? 'approved'
+        : (patch.approvalStatus as ApprovalStatus | undefined) || profile.approvalStatus,
+    };
   }
 
-  const displayName =
-    sanitizeString(fbUser.displayName || email.split('@')[0] || 'Pengguna', SCHEMA_LIMITS.DISPLAY_NAME_MAX) ||
-    'Pengguna';
   // Requirement #1: Default profile photo MUST be empty unless explicitly set by Admin
-  const photoURL = '';
+  const photoURL =
+    serverUser && isBootAdmin
+      ? sanitizeString(serverUser.photoURL || '', SCHEMA_LIMITS.IMAGE_URL_MAX)
+      : '';
 
   const batch = writeBatch(db);
   if (isBootAdmin) {
@@ -410,18 +474,27 @@ export async function ensureFirestoreUserDoc(): Promise<UserProfile> {
       createdAt: serverTimestamp(),
     });
   }
+
+  const createRole: UserRole = isBootAdmin ? 'admin' : 'user';
+  const createApproval: ApprovalStatus = isBootAdmin ? 'approved' : 'pending';
+  const createDept = sanitizeString(
+    serverUser?.department || (isBootAdmin ? 'Panitia Undian Pacu' : ''),
+    SCHEMA_LIMITS.DEPARTMENT_MAX
+  );
+  const createPhone = sanitizeString(serverUser?.phone || '', SCHEMA_LIMITS.PHONE_MAX);
+
   batch.set(doc(db, 'users', fbUser.uid), {
     uid: fbUser.uid,
-    displayName,
+    displayName: desiredDisplayName,
     email,
     photoURL,
-    department: isBootAdmin ? 'Panitia Undian Pacu' : '',
-    phone: '',
-    role: isBootAdmin ? 'admin' : 'user',
+    department: createDept,
+    phone: createPhone,
+    role: createRole,
     status: 'active',
-    approvalStatus: isBootAdmin ? 'approved' : 'pending',
-    points: 0,
-    badges: [],
+    approvalStatus: createApproval,
+    points: serverUser && typeof serverUser.points === 'number' ? Math.max(0, Math.round(serverUser.points)) : 0,
+    badges: serverUser && Array.isArray(serverUser.badges) ? serverUser.badges.slice(0, 50) : [],
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -432,16 +505,16 @@ export async function ensureFirestoreUserDoc(): Promise<UserProfile> {
     handleFirestoreError(err, OperationType.CREATE, userPath);
   }
 
-  return {
+  return serverUser || {
     uid: fbUser.uid,
-    displayName,
+    displayName: desiredDisplayName,
     email,
     photoURL,
-    department: isBootAdmin ? 'Panitia Undian Pacu' : '',
-    phone: '',
-    role: isBootAdmin ? 'admin' : 'user',
+    department: createDept,
+    phone: createPhone,
+    role: createRole,
     status: 'active',
-    approvalStatus: isBootAdmin ? 'approved' : 'pending',
+    approvalStatus: createApproval,
     points: 0,
     badges: [],
     passwordResetRequestedAt: null,

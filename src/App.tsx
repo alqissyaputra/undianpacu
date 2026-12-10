@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { LogOut, ShieldAlert } from 'lucide-react';
+import { LogOut, RefreshCw, ShieldAlert } from 'lucide-react';
 import { AdminLoginPortal } from './components/AdminLoginPortal';
 import { AdminPortal } from './components/AdminPortal';
 import { AdminTab, AppShell, UserTab } from './components/AppShell';
@@ -35,11 +35,15 @@ function ProfileLoadingCard({
   title,
   subtitle,
   authError,
+  onRetry,
+  onBackToPortal,
   onLogout,
 }: {
   title: string;
   subtitle: string;
   authError: string | null;
+  onRetry?: () => void;
+  onBackToPortal?: () => void;
   onLogout: () => void;
 }) {
   return (
@@ -57,14 +61,35 @@ function ProfileLoadingCard({
           {authError || subtitle}
         </p>
         {authError && (
-          <button
-            type="button"
-            onClick={onLogout}
-            className="mt-5 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-theme-primary transition-colors cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Keluar Akun</span>
-          </button>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+            {onRetry && (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-theme-primary transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Coba Lagi</span>
+              </button>
+            )}
+            {onBackToPortal && (
+              <button
+                type="button"
+                onClick={onBackToPortal}
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 dark:text-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 dark:border-slate-700 rounded-lg transition-colors cursor-pointer"
+              >
+                Kembali ke Portal
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 dark:text-red-300 dark:bg-red-950/50 dark:border-red-800/60 rounded-lg transition-colors cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Keluar Akun</span>
+            </button>
+          </div>
         )}
       </div>
     </div>
@@ -82,6 +107,7 @@ function PortalRouter() {
     publicPortal,
     publicLoading,
     authError,
+    retryAuthSync,
     logout,
   } = useAuth();
 
@@ -167,6 +193,12 @@ function PortalRouter() {
           title="Memverifikasi akses admin..."
           subtitle="Menghubungkan ke Undian Pacu"
           authError={authError}
+          onRetry={() => void retryAuthSync()}
+          onBackToPortal={() => {
+            window.history.pushState({}, '', getHomePathFromAdminRoute());
+            setIsAdminRoute(false);
+            setAdminModeInPortal(false);
+          }}
           onLogout={() => void logout()}
         />
       );
@@ -249,8 +281,31 @@ function PortalRouter() {
   const canBrowsePublic = publicPortal?.portalSettings?.publicEventsEnabled ?? true;
 
   if (showLoginPage && !isApproved) {
-    if (firebaseUser && (!emailVerified || (profile && !isApproved))) {
-      return <PendingApprovalScreen />;
+    if (firebaseUser && !emailVerified) {
+      return (
+        <PendingApprovalScreen
+          onBackToPortal={canBrowsePublic ? () => setShowLoginPage(false) : undefined}
+        />
+      );
+    }
+    if (firebaseUser && emailVerified && !profile) {
+      return (
+        <ProfileLoadingCard
+          title="Menyiapkan profil akun..."
+          subtitle="Menyinkronkan sesi login ke portal"
+          authError={authError}
+          onRetry={() => void retryAuthSync()}
+          onBackToPortal={canBrowsePublic ? () => setShowLoginPage(false) : undefined}
+          onLogout={() => void logout()}
+        />
+      );
+    }
+    if (firebaseUser && profile && !isApproved) {
+      return (
+        <PendingApprovalScreen
+          onBackToPortal={canBrowsePublic ? () => setShowLoginPage(false) : undefined}
+        />
+      );
     }
     return (
       <LoginPortal
@@ -274,6 +329,7 @@ function PortalRouter() {
         title="Menyiapkan profil akun..."
         subtitle="Memeriksa status ACC Administrator"
         authError={authError}
+        onRetry={() => void retryAuthSync()}
         onLogout={() => void logout()}
       />
     );

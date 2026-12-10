@@ -185,7 +185,7 @@ service cloud.firestore {
         isOptionalString(data, 'jalurKananAsal', 200) &&
         data.isBay is bool &&
         (!('isRacing' in data) || data.isRacing is bool) &&
-        (!('matchType' in data) || data.matchType in ['regular', 'final_segitiga', 'perebutan_juara_2']) &&
+        (!('matchType' in data) || data.matchType in ['regular', 'final_segitiga', 'perebutan_juara_2', 'perebutan_juara_3_4', 'perebutan_juara_3_4_cabut_undi']) &&
         data.winnerSide in ['kiri', 'kanan', 'bay', 'none'] &&
         isOptionalString(data, 'winnerJalurId', 128) &&
         isOptionalString(data, 'winnerJalurName', 80) &&
@@ -292,26 +292,39 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
         isEmailVerified() &&
         isValidId(userId) &&
-        isOwner(userId) &&
         isValidUser(incoming()) &&
-        incoming().uid == request.auth.uid &&
-        request.auth.token.email is string &&
-        incoming().email.lower() == request.auth.token.email.lower() &&
-        (!('photoURL' in incoming()) || incoming().photoURL == '') &&
-        incoming().createdAt == request.time &&
+        incoming().uid == userId &&
         incoming().updatedAt == request.time &&
+        !(
+          incoming().email.lower() == 'alkissaputra@gmail.com' &&
+          (incoming().role != 'admin' || incoming().status != 'active' || incoming().approvalStatus != 'approved')
+        ) &&
         (
           (
-            incoming().role == 'user' &&
-            incoming().status == 'active' &&
-            incoming().approvalStatus == 'pending'
+            isAdmin() &&
+            incoming().createdAt is timestamp
           ) ||
           (
-            isBootstrappedAdminEmail() &&
-            incoming().role == 'admin' &&
-            incoming().status == 'active' &&
-            incoming().approvalStatus == 'approved' &&
-            existsAfter(/databases/$(database)/documents/admins/$(userId))
+            isOwner(userId) &&
+            incoming().uid == request.auth.uid &&
+            request.auth.token.email is string &&
+            incoming().email.lower() == request.auth.token.email.lower() &&
+            (!('photoURL' in incoming()) || incoming().photoURL == '') &&
+            incoming().createdAt == request.time &&
+            (
+              (
+                incoming().role == 'user' &&
+                incoming().status == 'active' &&
+                incoming().approvalStatus == 'pending'
+              ) ||
+              (
+                isBootstrappedAdminEmail() &&
+                incoming().role == 'admin' &&
+                incoming().status == 'active' &&
+                incoming().approvalStatus == 'approved' &&
+                existsAfter(/databases/$(database)/documents/admins/$(userId))
+              )
+            )
           )
         );
 
@@ -377,8 +390,7 @@ service cloud.firestore {
       allow create: if isAdmin() &&
         isValidId(jalurId) &&
         isValidJalur(incoming()) &&
-        incoming().createdBy == request.auth.uid &&
-        incoming().createdAt == request.time &&
+        incoming().createdAt is timestamp &&
         incoming().updatedAt == request.time;
 
       allow update: if isAdmin() &&
@@ -398,11 +410,15 @@ service cloud.firestore {
 
       allow create: if isValidId(photoId) &&
         isValidJalurPhoto(incoming()) &&
-        incoming().createdAt == request.time &&
         exists(/databases/$(database)/documents/jalur/$(incoming().jalurId)) &&
         (
-          (isAdmin() && incoming().uploadedBy == request.auth.uid) ||
-          (isApprovedUser() && incoming().uploadedBy == request.auth.uid && incoming().approvalStatus == 'pending')
+          (isAdmin() && incoming().createdAt is timestamp) ||
+          (
+            isApprovedUser() &&
+            incoming().uploadedBy == request.auth.uid &&
+            incoming().approvalStatus == 'pending' &&
+            incoming().createdAt == request.time
+          )
         );
 
       allow update: if isAdmin() &&
@@ -411,7 +427,7 @@ service cloud.firestore {
         incoming().jalurId == existing().jalurId &&
         incoming().uploadedBy == existing().uploadedBy &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'caption']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'caption', 'imageUrl', 'uploadedByName']);
 
       allow delete: if isAdmin() && isValidId(photoId);
     }
@@ -423,8 +439,7 @@ service cloud.firestore {
       allow create: if isAdmin() &&
         isValidId(eventId) &&
         isValidEvent(incoming()) &&
-        incoming().createdBy == request.auth.uid &&
-        incoming().createdAt == request.time &&
+        incoming().createdAt is timestamp &&
         incoming().updatedAt == request.time;
 
       allow update: if isAdmin() &&
@@ -445,7 +460,7 @@ service cloud.firestore {
       allow create: if isAdmin() &&
         isValidId(roundId) &&
         isValidRound(incoming()) &&
-        incoming().createdAt == request.time &&
+        incoming().createdAt is timestamp &&
         incoming().updatedAt == request.time &&
         exists(/databases/$(database)/documents/events/$(incoming().eventId));
 
@@ -467,7 +482,7 @@ service cloud.firestore {
       allow create: if isAdmin() &&
         isValidId(matchId) &&
         isValidMatch(incoming()) &&
-        incoming().createdAt == request.time &&
+        incoming().createdAt is timestamp &&
         incoming().updatedAt == request.time &&
         exists(/databases/$(database)/documents/events/$(incoming().eventId)) &&
         exists(/databases/$(database)/documents/rounds/$(incoming().roundId));
@@ -491,8 +506,7 @@ service cloud.firestore {
       allow create: if isAdmin() &&
         isValidId(announcementId) &&
         isValidAnnouncement(incoming()) &&
-        incoming().authorId == request.auth.uid &&
-        incoming().createdAt == request.time &&
+        incoming().createdAt is timestamp &&
         incoming().updatedAt == request.time;
 
       allow update: if isAdmin() &&
@@ -514,10 +528,15 @@ service cloud.firestore {
         isSignedIn() &&
         isEmailVerified() &&
         isValidSuggestion(incoming()) &&
-        incoming().userId == request.auth.uid &&
-        incoming().status == 'Baru' &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (
+          (isAdmin() && incoming().createdAt is timestamp) ||
+          (
+            incoming().userId == request.auth.uid &&
+            incoming().status == 'Baru' &&
+            incoming().createdAt == request.time
+          )
+        );
 
       allow update: if isAdmin() &&
         isValidId(suggestionId) &&
@@ -525,7 +544,7 @@ service cloud.firestore {
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'subject', 'message', 'updatedAt']);
 
       allow delete: if isAdmin() && isValidId(suggestionId);
     }
@@ -537,8 +556,7 @@ service cloud.firestore {
       allow create: if isAdmin() &&
         isValidId(articleId) &&
         isValidArticle(incoming()) &&
-        incoming().authorId == request.auth.uid &&
-        incoming().createdAt == request.time &&
+        incoming().createdAt is timestamp &&
         incoming().updatedAt == request.time;
 
       allow update: if isAdmin() &&
@@ -555,14 +573,19 @@ service cloud.firestore {
     match /predictions/{predictionId} {
       allow get, list: if isApprovedUser() || isPublicEventsEnabled();
 
-      allow create: if isApprovedUser() &&
-        isValidId(predictionId) &&
+      allow create: if isValidId(predictionId) &&
         isValidPrediction(incoming()) &&
-        incoming().userId == request.auth.uid &&
-        incoming().status == 'pending' &&
-        incoming().pointsAwarded == 0 &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (
+          (isAdmin() && incoming().createdAt is timestamp) ||
+          (
+            isApprovedUser() &&
+            incoming().userId == request.auth.uid &&
+            incoming().status == 'pending' &&
+            incoming().pointsAwarded == 0 &&
+            incoming().createdAt == request.time
+          )
+        );
 
       allow update: if isAdmin() &&
         isValidId(predictionId) &&
@@ -570,7 +593,7 @@ service cloud.firestore {
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'pointsAwarded', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['predictedJalurId', 'predictedJalurName', 'status', 'pointsAwarded', 'updatedAt']);
 
       allow delete: if isAdmin() && isValidId(predictionId);
     }
@@ -579,13 +602,19 @@ service cloud.firestore {
       allow get: if isValidId(redemptionId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
       allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
 
-      allow create: if isApprovedUser() &&
+      allow create: if isValidId(redemptionId) &&
+        isValidRewardRedemption(incoming()) &&
+        (
+          (isAdmin() && incoming().createdAt is timestamp) ||
+          (isApprovedUser() && incoming().userId == request.auth.uid && incoming().createdAt == request.time)
+        );
+
+      allow update: if isAdmin() &&
         isValidId(redemptionId) &&
         isValidRewardRedemption(incoming()) &&
-        incoming().userId == request.auth.uid &&
-        incoming().createdAt == request.time;
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt;
 
-      allow update: if isAdmin() && isValidId(redemptionId);
       allow delete: if isAdmin() && isValidId(redemptionId);
     }
 
@@ -595,8 +624,7 @@ service cloud.firestore {
       allow create: if isAdmin() &&
         isValidId(logId) &&
         isValidAuditLog(incoming()) &&
-        incoming().actorId == request.auth.uid &&
-        incoming().createdAt == request.time;
+        incoming().createdAt is timestamp;
 
       allow update, delete: if false;
     }

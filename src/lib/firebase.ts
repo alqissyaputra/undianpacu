@@ -79,6 +79,34 @@ export function toMillis(val: unknown): number | null {
   return null;
 }
 
+export function formatReadableFirebaseError(
+  error: unknown,
+  fallback = 'Terjadi kesalahan saat menghubungkan ke layanan Firebase.'
+): string {
+  if (!(error instanceof Error)) {
+    return typeof error === 'string' && error.trim() ? error : fallback;
+  }
+  const raw = (error.message || '').trim();
+  if (!raw) return fallback;
+  if (raw.startsWith('{') && raw.includes('"error"')) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<FirestoreErrorInfo>;
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        if (/permission|insufficient/i.test(parsed.error)) {
+          return `Akses database Firebase (${parsed.path || 'dokumen'}) ditolak oleh aturan keamanan. Jika Anda Administrator, silakan masuk ulang atau sinkronkan ulang data Firebase.`;
+        }
+        return parsed.error;
+      }
+    } catch {
+      // Fall through to raw message
+    }
+  }
+  if (/Missing or insufficient permissions/i.test(raw)) {
+    return 'Akses database Firebase ditolak oleh aturan keamanan. Silakan masuk ulang atau hubungi Administrator.';
+  }
+  return raw;
+}
+
 export function mapFirebaseAuthError(error: unknown): string {
   const code =
     error && typeof error === 'object' && 'code' in error ? String((error as { code: unknown }).code) : '';
@@ -87,17 +115,29 @@ export function mapFirebaseAuthError(error: unknown): string {
     case 'auth/cancelled-popup-request':
       return 'Jendela login Google ditutup sebelum selesai.';
     case 'auth/popup-blocked':
-      return 'Pop-up login Google diblokir oleh browser. Izinkan pop-up untuk melanjutkan.';
+      return 'Pop-up login Google diblokir oleh browser. Izinkan pop-up untuk situs ini lalu coba lagi.';
+    case 'auth/unauthorized-domain': {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
+      return `Domain "${host}" belum terdaftar di Firebase Authorized Domains. Tambahkan domain tersebut pada Firebase Console > Authentication > Settings.`;
+    }
+    case 'auth/operation-not-allowed':
+      return 'Metode login Google belum diaktifkan pada proyek Firebase Authentication.';
     case 'auth/account-exists-with-different-credential':
       return 'Email ini sudah terdaftar dengan metode masuk berbeda.';
+    case 'auth/invalid-credential':
+    case 'auth/user-token-expired':
+    case 'auth/requires-recent-login':
+      return 'Sesi kredensial Google sudah berakhir. Silakan klik Masuk dengan Google kembali.';
     case 'auth/user-disabled':
       return 'Akun pengguna ini sedang dinonaktifkan.';
     case 'auth/too-many-requests':
       return 'Terlalu banyak percobaan login. Silakan tunggu beberapa saat lalu coba lagi.';
     case 'auth/network-request-failed':
       return 'Koneksi jaringan bermasalah. Periksa koneksi internet Anda.';
+    case 'auth/internal-error':
+      return 'Terjadi kendala internal pada jendela autentikasi Google. Pastikan cookie pihak ketiga / pop-up tidak diblokir browser lalu coba lagi.';
     default:
-      return error instanceof Error ? error.message : 'Autentikasi Firebase gagal.';
+      return formatReadableFirebaseError(error, 'Autentikasi Firebase gagal.');
   }
 }
 

@@ -129,7 +129,7 @@
         "jalurKananAsal": { "type": "string", "maxLength": 200 },
         "isBay": { "type": "boolean" },
         "isRacing": { "type": "boolean" },
-        "matchType": { "type": "string", "enum": ["regular", "final_segitiga", "perebutan_juara_2"] },
+        "matchType": { "type": "string", "enum": ["regular", "final_segitiga", "perebutan_juara_2", "perebutan_juara_3_4", "perebutan_juara_3_4_cabut_undi"] },
         "winnerSide": { "type": "string", "enum": ["kiri", "kanan", "bay", "none"] },
         "winnerJalurId": { "type": "string", "maxLength": 128 },
         "winnerJalurName": { "type": "string", "maxLength": 80 },

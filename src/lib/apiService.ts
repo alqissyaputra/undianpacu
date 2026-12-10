@@ -45,7 +45,17 @@ import {
   WinnerSide,
   normalizePortalSettingsConfig,
 } from '../types/models';
-import { auth } from './firebase';
+import {
+  getAuthToken,
+  getLocalVersion,
+  isStaticDeployment,
+  notifyDataMutated,
+  registerAdminMutateHook,
+  registerApiMutateHook,
+  registerUnauthorizedHook,
+  setAuthToken,
+  sqlApiRequestRaw,
+} from './apiServiceHelper';
 import {
   fsAddJalurPhoto,
   fsAssignMatchOpponent,
@@ -120,108 +130,21 @@ import {
   validateSuggestionInput,
 } from './validation';
 
-let localVersion = 1;
-let sessionToken: string | null = null;
-let onMutateHook: ((version?: number) => void) | null = null;
-let onUnauthorizedHook: (() => void) | null = null;
+export {
+  getAuthToken,
+  isStaticDeployment,
+  notifyDataMutated,
+  registerAdminMutateHook,
+  registerApiMutateHook,
+  registerUnauthorizedHook,
+  setAuthToken,
+};
 
-export function isStaticDeployment(): boolean {
-  if (typeof window === 'undefined') return false;
-  const hostname = window.location.hostname.toLowerCase();
-  return hostname.endsWith('.github.io') || hostname.endsWith('.pages.dev');
-}
-
-export function setAuthToken(token: string | null): void {
-  sessionToken = token && token.trim() ? token.trim() : null;
-}
-
-export function getAuthToken(): string | null {
-  return sessionToken;
-}
-
-export function registerApiMutateHook(hook: ((version?: number) => void) | null): void {
-  onMutateHook = hook;
-}
-
-export function registerUnauthorizedHook(hook: (() => void) | null): void {
-  onUnauthorizedHook = hook;
-}
-
-export function notifyDataMutated(nextVersion?: number): void {
-  if (typeof nextVersion === 'number' && Number.isFinite(nextVersion)) {
-    localVersion = Math.max(localVersion, nextVersion);
-  } else {
-    localVersion += 1;
-  }
-  if (onMutateHook) {
-    onMutateHook(localVersion);
-  }
-}
+const sqlApiRequest = sqlApiRequestRaw;
 
 function toMillis(val: unknown): number | null {
   if (typeof val === 'number' && Number.isFinite(val)) return val;
   return null;
-}
-
-async function resolveBearerToken(): Promise<string | null> {
-  if (auth.currentUser) {
-    try {
-      const fresh = await auth.currentUser.getIdToken();
-      if (fresh) {
-        sessionToken = fresh;
-        return fresh;
-      }
-    } catch {
-      // Fall back to cached token if getIdToken temporarily fails
-    }
-  }
-  return sessionToken;
-}
-
-async function sqlApiRequest<T>(
-  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
-  path: string,
-  body?: unknown,
-  withAuth = true
-): Promise<T> {
-  const headers: Record<string, string> = {};
-  if (body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (withAuth) {
-    const token = await resolveBearerToken();
-    if (!token) {
-      throw new Error('Sesi login Firebase diperlukan.');
-    }
-    headers.Authorization = `Bearer ${token}`;
-  }
-
-  const res = await fetch(path, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
-
-  const payload = (await res.json().catch(() => null)) as
-    | ({ error?: string; message?: string; version?: number } & Record<string, unknown>)
-    | null;
-
-  if (res.status === 401 && withAuth && onUnauthorizedHook) {
-    sessionToken = null;
-    onUnauthorizedHook();
-  }
-
-  if (!res.ok) {
-    throw new Error(
-      payload?.error || payload?.message || `Permintaan ke server gagal (${res.status}).`
-    );
-  }
-
-  if (method !== 'GET') {
-    notifyDataMutated(typeof payload?.version === 'number' ? payload.version : undefined);
-  }
-
-  return (payload ?? {}) as T;
 }
 
 function cleanStr(val: unknown, maxLen: number): string {
@@ -503,9 +426,9 @@ export async function fetchPublicLandingConfig(): Promise<{
   if (isStaticDeployment()) {
     try {
       const cfg = await fsFetchPublicLandingConfig();
-      return { version: localVersion, landingConfig: normalizeLandingConfig(cfg) };
+      return { version: getLocalVersion(), landingConfig: normalizeLandingConfig(cfg) };
     } catch {
-      return { version: localVersion, landingConfig: DEFAULT_LANDING_CONFIG };
+      return { version: getLocalVersion(), landingConfig: DEFAULT_LANDING_CONFIG };
     }
   }
   try {
@@ -516,11 +439,11 @@ export async function fetchPublicLandingConfig(): Promise<{
       false
     );
     return {
-      version: typeof data.version === 'number' ? data.version : localVersion,
+      version: typeof data.version === 'number' ? data.version : getLocalVersion(),
       landingConfig: normalizeLandingConfig(data.landingConfig),
     };
   } catch {
-    return { version: localVersion, landingConfig: DEFAULT_LANDING_CONFIG };
+    return { version: getLocalVersion(), landingConfig: DEFAULT_LANDING_CONFIG };
   }
 }
 
@@ -528,7 +451,7 @@ export async function fetchPublicPortalData(): Promise<PublicPortalDataResponse>
   if (isStaticDeployment()) {
     const data = await fsFetchPublicPortalData();
     return {
-      version: localVersion,
+      version: getLocalVersion(),
       landingConfig: normalizeLandingConfig(data.landingConfig),
       sponsorConfig: normalizeSponsorConfig(data.sponsorConfig),
       themeConfig: normalizeThemeConfig(data.themeConfig),
@@ -565,7 +488,7 @@ export async function fetchPublicEventDraw(eventId: string): Promise<{
   if (isStaticDeployment()) {
     const data = await fsFetchEventDraw(eventId);
     return {
-      version: localVersion,
+      version: getLocalVersion(),
       rounds: data.rounds,
       matches: data.matches,
       pdfWatermarkConfig: normalizePdfWatermarkConfig(data.pdfWatermarkConfig),
@@ -588,7 +511,7 @@ export async function fetchPublicJalurMatches(
 ): Promise<{ version: number; matches: PacuMatch[] }> {
   if (isStaticDeployment()) {
     const matches = await fsFetchJalurMatches(jalurId);
-    return { version: localVersion, matches };
+    return { version: getLocalVersion(), matches };
   }
   return sqlApiRequest<{ version: number; matches: PacuMatch[] }>(
     'GET',
@@ -607,7 +530,7 @@ export async function fetchPublicHeadToHead(
   }
   if (isStaticDeployment()) {
     const res = await fsFetchHeadToHead(jalurAId, jalurBId);
-    return { version: localVersion, ...res };
+    return { version: getLocalVersion(), ...res };
   }
   return sqlApiRequest<HeadToHeadResponse>(
     'GET',
@@ -650,13 +573,15 @@ export async function updateOwnProfile(input: {
   if (isStaticDeployment()) {
     const updated = await fsUpdateOwnProfile(input);
     notifyDataMutated();
-    return { user: updated, version: localVersion };
+    return { user: updated, version: getLocalVersion() };
   }
-  return sqlApiRequest<{ user: UserProfile; version: number }>('PATCH', '/api/profile', {
+  const result = await sqlApiRequest<{ user: UserProfile; version: number }>('PATCH', '/api/profile', {
     displayName: cleanStr(input.displayName, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
     department: cleanStr(input.department, SCHEMA_LIMITS.DEPARTMENT_MAX),
     phone: cleanStr(input.phone, SCHEMA_LIMITS.PHONE_MAX),
   });
+  void fsUpdateOwnProfile(input).catch(() => {});
+  return result;
 }
 
 // --- Portal Read Endpoints ---
@@ -682,7 +607,7 @@ export async function fetchPortalData(isAdmin = false): Promise<PortalDataRespon
   if (isStaticDeployment()) {
     const data = await fsFetchPortalData(isAdmin);
     return {
-      version: localVersion,
+      version: getLocalVersion(),
       ...data,
       sponsorConfig: normalizeSponsorConfig(data.sponsorConfig),
       themeConfig: normalizeThemeConfig(data.themeConfig),
@@ -705,14 +630,14 @@ export async function fetchPdfWatermarkConfig(): Promise<{
 }> {
   if (isStaticDeployment()) {
     const cfg = await fsFetchWatermarkConfig();
-    return { version: localVersion, pdfWatermarkConfig: normalizePdfWatermarkConfig(cfg) };
+    return { version: getLocalVersion(), pdfWatermarkConfig: normalizePdfWatermarkConfig(cfg) };
   }
   const data = await sqlApiRequest<{
     version: number;
     pdfWatermarkConfig: Partial<PdfWatermarkConfig>;
   }>('GET', '/api/watermark');
   return {
-    version: typeof data.version === 'number' ? data.version : localVersion,
+    version: typeof data.version === 'number' ? data.version : getLocalVersion(),
     pdfWatermarkConfig: normalizePdfWatermarkConfig(data.pdfWatermarkConfig),
   };
 }
@@ -726,7 +651,7 @@ export async function fetchEventDraw(eventId: string): Promise<{
   if (isStaticDeployment()) {
     const data = await fsFetchEventDraw(eventId);
     return {
-      version: localVersion,
+      version: getLocalVersion(),
       rounds: data.rounds,
       matches: data.matches,
       pdfWatermarkConfig: normalizePdfWatermarkConfig(data.pdfWatermarkConfig),
@@ -749,7 +674,7 @@ export async function fetchJalurMatches(
 ): Promise<{ version: number; matches: PacuMatch[] }> {
   if (isStaticDeployment()) {
     const matches = await fsFetchJalurMatches(jalurId);
-    return { version: localVersion, matches };
+    return { version: getLocalVersion(), matches };
   }
   return sqlApiRequest<{ version: number; matches: PacuMatch[] }>(
     'GET',
@@ -789,7 +714,7 @@ export async function fetchHeadToHead(
   }
   if (isStaticDeployment()) {
     const res = await fsFetchHeadToHead(jalurAId, jalurBId);
-    return { version: localVersion, ...res };
+    return { version: getLocalVersion(), ...res };
   }
   return sqlApiRequest<HeadToHeadResponse>(
     'GET',
@@ -816,7 +741,7 @@ export async function submitSuggestion(input: {
   if (isStaticDeployment()) {
     const id = await fsSubmitSuggestion(input.subject, input.message);
     notifyDataMutated();
-    return { id, version: localVersion };
+    return { id, version: getLocalVersion() };
   }
   return sqlApiRequest<{ id: string; version: number }>('POST', '/api/suggestions', {
     subject: cleanStr(input.subject, SCHEMA_LIMITS.SUGGESTION_SUBJECT_MAX),
@@ -835,7 +760,7 @@ export async function submitUserJalurPhoto(input: {
   if (isStaticDeployment()) {
     const res = await fsAddJalurPhoto(input, false);
     notifyDataMutated();
-    return { ...res, version: localVersion };
+    return { ...res, version: getLocalVersion() };
   }
   return sqlApiRequest<{ id: string; approvalStatus: ApprovalStatus; version: number }>(
     'POST',
@@ -860,7 +785,7 @@ export async function submitMatchPrediction(input: {
   if (isStaticDeployment()) {
     const id = await fsSubmitPrediction(input.eventId, input.matchId, input.predictedJalurId);
     notifyDataMutated();
-    return { id, version: localVersion };
+    return { id, version: getLocalVersion() };
   }
   return sqlApiRequest<{ id: string; version: number }>('POST', '/api/predictions', input);
 }
@@ -879,7 +804,7 @@ export async function redeemRewardItem(
   if (isStaticDeployment()) {
     const res = await fsRedeemReward(rewardId);
     notifyDataMutated();
-    return { ...res, version: localVersion };
+    return { ...res, version: getLocalVersion() };
   }
   return sqlApiRequest<{ id: string; remainingPoints: number; version: number }>(
     'POST',
@@ -911,7 +836,7 @@ export async function fetchAdminOverview(): Promise<AdminOverviewResponse> {
   if (isStaticDeployment()) {
     const data = await fsFetchAdminOverview();
     return {
-      version: localVersion,
+      version: getLocalVersion(),
       users: data.users,
       events: data.events,
       jalur: data.jalur,
@@ -953,7 +878,7 @@ export async function updateAdminSponsorConfig(
       `Slot sponsor diperbarui (${normalized.sponsors.length} mitra).`
     );
     notifyDataMutated();
-    return { ok: true, sponsorConfig: normalized, version: localVersion };
+    return { ok: true, sponsorConfig: normalized, version: getLocalVersion() };
   }
   return sqlApiRequest<{ ok: boolean; sponsorConfig: SponsorConfig; version: number }>(
     'PUT',
@@ -978,7 +903,7 @@ export async function updateAdminThemeConfig(
         : `Tema warna diubah menjadi ${normalized.presetId}.`
     );
     notifyDataMutated();
-    return { ok: true, themeConfig: normalized, version: localVersion };
+    return { ok: true, themeConfig: normalized, version: getLocalVersion() };
   }
   return sqlApiRequest<{ ok: boolean; themeConfig: ThemeConfig; version: number }>(
     'PUT',
@@ -1000,7 +925,7 @@ export async function updateAdminPortalSettings(
       'Pengaturan akses publik & CTA beranda diperbarui.'
     );
     notifyDataMutated();
-    return { ok: true, portalSettings: normalized, version: localVersion };
+    return { ok: true, portalSettings: normalized, version: getLocalVersion() };
   }
   return sqlApiRequest<{ ok: boolean; portalSettings: PortalSettingsConfig; version: number }>(
     'PUT',
@@ -1022,7 +947,7 @@ export async function updateAdminPdfWatermarkConfig(
       'Pengaturan kop, warna ekspor, dan watermark PDF diperbarui.'
     );
     notifyDataMutated();
-    return { ok: true, pdfWatermarkConfig: normalized, version: localVersion };
+    return { ok: true, pdfWatermarkConfig: normalized, version: getLocalVersion() };
   }
   return sqlApiRequest<{ ok: boolean; pdfWatermarkConfig: PdfWatermarkConfig; version: number }>(
     'PUT',
@@ -1046,7 +971,7 @@ export async function resetAdminPdfWatermarkConfig(): Promise<{
       'Pengaturan kop, warna ekspor, dan watermark PDF dikembalikan ke bawaan.'
     );
     notifyDataMutated();
-    return { ok: true, pdfWatermarkConfig: resetCfg, version: localVersion };
+    return { ok: true, pdfWatermarkConfig: resetCfg, version: getLocalVersion() };
   }
   return sqlApiRequest<{ ok: boolean; pdfWatermarkConfig: PdfWatermarkConfig; version: number }>(
     'POST',
@@ -1069,7 +994,7 @@ export async function updateAdminLandingConfig(
       'Tampilan & foto beranda diperbarui.'
     );
     notifyDataMutated();
-    return { ok: true, landingConfig: normalized, version: localVersion };
+    return { ok: true, landingConfig: normalized, version: getLocalVersion() };
   }
   return sqlApiRequest<{ ok: boolean; landingConfig: LandingConfig; version: number }>(
     'PUT',
@@ -1093,7 +1018,7 @@ export async function resetAdminLandingConfig(): Promise<{
       'Tampilan beranda dikembalikan ke bawaan.'
     );
     notifyDataMutated();
-    return { ok: true, landingConfig: resetCfg, version: localVersion };
+    return { ok: true, landingConfig: resetCfg, version: getLocalVersion() };
   }
   return sqlApiRequest<{ ok: boolean; landingConfig: LandingConfig; version: number }>(
     'POST',
@@ -1275,7 +1200,7 @@ export async function bulkImportJalur(
   if (isStaticDeployment()) {
     const createdCount = await fsBulkImportJalur(items);
     notifyDataMutated();
-    return { createdCount, version: localVersion };
+    return { createdCount, version: getLocalVersion() };
   }
   return sqlApiRequest<{ createdCount: number; version: number }>(
     'POST',
@@ -1711,7 +1636,7 @@ export async function setMatchRacing(
   if (isStaticDeployment()) {
     await fsSetMatchRacing(matchId, isRacing);
     notifyDataMutated();
-    return { ok: true, isRacing, version: localVersion };
+    return { ok: true, isRacing, version: getLocalVersion() };
   }
   return sqlApiRequest<{ ok: boolean; isRacing: boolean; version: number }>(
     'PATCH',

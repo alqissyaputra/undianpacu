@@ -1265,6 +1265,76 @@ export async function getAdminOverviewDb() {
   }
 }
 
+export async function getFirebaseExportPayloadDb() {
+  try {
+    const [
+      ver,
+      userRows,
+      jRows,
+      photoRows,
+      evRows,
+      roundRows,
+      matchRows,
+      annRows,
+      suggRows,
+      artRows,
+      predRows,
+      redempRows,
+      logRows,
+      landingRes,
+      wmRes,
+      sponsorConfig,
+      themeConfig,
+      portalSettings,
+    ] = await Promise.all([
+      getDataVersion(),
+      db.select().from(users).orderBy(asc(users.createdAt)),
+      db.select().from(jalur).orderBy(asc(jalur.createdAt)),
+      db.select().from(jalurPhotos).orderBy(asc(jalurPhotos.createdAt)),
+      db.select().from(events).orderBy(asc(events.createdAt)),
+      db.select().from(rounds).orderBy(asc(rounds.roundNumber)),
+      db.select().from(matches).orderBy(asc(matches.roundNumber), asc(matches.matchOrder)),
+      db.select().from(announcements).orderBy(asc(announcements.createdAt)),
+      db.select().from(suggestions).orderBy(asc(suggestions.createdAt)),
+      db.select().from(articles).orderBy(asc(articles.createdAt)),
+      db.select().from(predictions).orderBy(asc(predictions.createdAt)),
+      db.select().from(rewardRedemptions).orderBy(asc(rewardRedemptions.createdAt)),
+      db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(300),
+      getLandingConfigDb(),
+      getWatermarkConfigDb(),
+      getSponsorConfigDb(),
+      getThemeConfigDb(),
+      getPortalSettingsDb(),
+    ]);
+
+    return {
+      version: ver,
+      users: userRows.map(mapDbUserToProfile),
+      jalur: jRows.map(mapJalurRow),
+      jalurPhotos: photoRows.map(mapPhotoRow),
+      events: evRows.map(mapEventRow),
+      rounds: roundRows.map(mapRoundRow),
+      matches: matchRows.map(mapMatchRow),
+      announcements: annRows.map(mapAnnouncementRow),
+      suggestions: suggRows.map(mapSuggestionRow),
+      articles: artRows.map(mapArticleRow),
+      predictions: predRows.map(mapPredictionRow),
+      rewardRedemptions: redempRows.map(mapRedemptionRow),
+      auditLogs: logRows.map(mapAuditRow),
+      appSettings: {
+        landing: landingRes.landingConfig,
+        watermark: wmRes.pdfWatermarkConfig,
+        sponsor: sponsorConfig,
+        theme: themeConfig,
+        portal: portalSettings,
+      },
+    };
+  } catch (error) {
+    console.error('Failed to export data for Firebase sync:', error);
+    throw new Error('Database export failed. Please try again later.', { cause: error });
+  }
+}
+
 export async function recalculateAllJalurPointsDb(): Promise<void> {
   try {
     const [evRows, mRows, jRows] = await Promise.all([
