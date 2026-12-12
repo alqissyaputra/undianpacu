@@ -558,6 +558,16 @@ function buildPdfWithPreset(
       if (!meta || meta.kind !== 'match') return;
       const { match } = meta;
 
+      if (data.column.index === 2) {
+        // Clear plain text so didDrawCell draws small "Hilir ke" above large bold number
+        data.cell.text = [''];
+        data.cell.styles.minCellHeight =
+          preset.nameFontSize >= 9
+            ? Math.max(8.2, preset.hilirNumberFontSize * 0.72 + 2.4)
+            : Math.max(5.8, preset.hilirNumberFontSize * 0.68 + 1.4);
+        return;
+      }
+
       const kiriWon =
         match.winnerSide === 'kiri' || (match.winnerSide === 'bay' && Boolean(match.jalurKiriId));
       const kananWon = match.winnerSide === 'kanan';
@@ -575,6 +585,26 @@ function buildPdfWithPreset(
         data.cell.styles.textColor = WINNER_GREEN_MUTED;
         data.cell.styles.fontStyle = 'bold';
       }
+    },
+    didDrawCell: (data) => {
+      if (data.section !== 'body' || data.column.index !== 2) return;
+      const meta = rowMeta[data.row.index];
+      if (!meta || meta.kind !== 'match') return;
+      const cx = data.cell.x + data.cell.width / 2;
+      const cellH = data.cell.height;
+      const smallLabelSize = Math.max(4.6, Math.min(6.4, preset.hilirNumberFontSize * 0.44));
+      doc.setTextColor(...primaryRgb);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(smallLabelSize);
+      doc.text('Hilir ke', cx, data.cell.y + cellH * 0.32, {
+        align: 'center',
+        baseline: 'middle',
+      });
+      doc.setFontSize(preset.hilirNumberFontSize);
+      doc.text(String(meta.match.matchOrder), cx, data.cell.y + cellH * 0.69, {
+        align: 'center',
+        baseline: 'middle',
+      });
     },
   });
 
@@ -699,7 +729,7 @@ export function exportAduanPacuImage({
   const primaryHex = wm.exportPrimaryColor || '#1E3A8A';
   const accentHex = wm.exportAccentColor || '#D97706';
 
-  const rowHeight = 46;
+  const rowHeight = 52;
   const groupHeight = 34;
   const headerHeight = 165;
   const tableHeaderHeight = 58;
@@ -877,28 +907,30 @@ export function exportAduanPacuImage({
       // Left cell text (green text if kiri won!)
       ctx.textAlign = 'left';
       ctx.fillStyle = kiriWon ? '#15803D' : '#0F172A';
-      ctx.font = 'bold 14px sans-serif';
-      ctx.fillText(kiriName.slice(0, 32), padX + 12, y + 28);
+      ctx.font = 'bold 15px "Bricolage Grotesque", sans-serif';
+      ctx.fillText(kiriName.slice(0, 32), padX + 12, y + 31);
 
       ctx.fillStyle = kiriWon ? '#16A34A' : '#475569';
       ctx.font = kiriWon ? 'bold 12px sans-serif' : '12px sans-serif';
-      ctx.fillText(kiriAddr.slice(0, 26), padX + nameW + 10, y + 28);
+      ctx.fillText(kiriAddr.slice(0, 26), padX + nameW + 10, y + 31);
 
-      // Center hilir number
+      // Center small "Hilir ke" label above large bold number
       ctx.textAlign = 'center';
       ctx.fillStyle = primaryHex;
-      ctx.font = 'bold 17px sans-serif';
-      ctx.fillText(String(m.matchOrder), padX + sideW + centerW / 2, y + 29);
+      ctx.font = 'bold 10px sans-serif';
+      ctx.fillText('Hilir ke', padX + sideW + centerW / 2, y + 18);
+      ctx.font = 'bold 21px "Bricolage Grotesque", sans-serif';
+      ctx.fillText(String(m.matchOrder), padX + sideW + centerW / 2, y + 41);
 
       // Right cell text (green text if kanan won!)
       ctx.textAlign = 'left';
       ctx.fillStyle = kananWon ? '#15803D' : m.isBay ? '#B45309' : '#0F172A';
-      ctx.font = 'bold 14px sans-serif';
-      ctx.fillText(kananName.slice(0, 32), padX + sideW + centerW + 12, y + 28);
+      ctx.font = 'bold 15px "Bricolage Grotesque", sans-serif';
+      ctx.fillText(kananName.slice(0, 32), padX + sideW + centerW + 12, y + 31);
 
       ctx.fillStyle = kananWon ? '#16A34A' : '#475569';
       ctx.font = kananWon ? 'bold 12px sans-serif' : '12px sans-serif';
-      ctx.fillText(kananAddr.slice(0, 26), padX + sideW + centerW + nameW + 10, y + 28);
+      ctx.fillText(kananAddr.slice(0, 26), padX + sideW + centerW + nameW + 10, y + 31);
 
       y += rowHeight;
     }

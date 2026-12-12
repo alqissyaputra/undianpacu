@@ -44,6 +44,7 @@ export function LoginPortal({ onBackToPortal }: LoginPortalProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [displayNameInput, setDisplayNameInput] = useState('');
+  const [phoneInput, setPhoneInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -120,7 +121,13 @@ export function LoginPortal({ onBackToPortal }: LoginPortalProps) {
     }
 
     if (authTab === 'register') {
-      void registerWithPassword(cleanName, passwordInput);
+      const cleanPhone = phoneInput.trim().replace(/\s+/g, ' ');
+      const digitsOnly = cleanPhone.replace(/\D/g, '');
+      if (digitsOnly.length < 8 || !/^[0-9+\-\s()]{8,24}$/.test(cleanPhone)) {
+        setLocalError('Nomor HP wajib diisi dengan benar (minimal 8 angka).');
+        return;
+      }
+      void registerWithPassword(cleanName, passwordInput, cleanPhone);
     } else {
       void signInWithPassword(cleanName, passwordInput);
     }
@@ -368,6 +375,29 @@ export function LoginPortal({ onBackToPortal }: LoginPortalProps) {
                       />
                     </div>
 
+                    {authTab === 'register' && (
+                      <div>
+                        <label
+                          htmlFor="login-phone"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                        >
+                          Nomor HP / WhatsApp
+                        </label>
+                        <input
+                          id="login-phone"
+                          type="tel"
+                          required
+                          minLength={8}
+                          maxLength={24}
+                          autoComplete="tel"
+                          value={phoneInput}
+                          onChange={(e) => setPhoneInput(e.target.value)}
+                          placeholder="Contoh: 081234567890"
+                          className="w-full min-h-[44px] px-3.5 py-2.5 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                        />
+                      </div>
+                    )}
+
                     <div>
                       <label
                         htmlFor="login-password"
@@ -408,7 +438,7 @@ export function LoginPortal({ onBackToPortal }: LoginPortalProps) {
                         {signingIn
                           ? 'Memproses...'
                           : authTab === 'register'
-                          ? 'Daftar & Masuk dengan Nama'
+                          ? 'Daftar Akun Baru'
                           : 'Masuk dengan Nama & Sandi'}
                       </span>
                       <ArrowRight className="w-4 h-4 shrink-0" />
@@ -416,7 +446,7 @@ export function LoginPortal({ onBackToPortal }: LoginPortalProps) {
 
                     <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
                       {authTab === 'register'
-                        ? 'Tidak perlu akun Google atau email. Akun baru otomatis terdaftar dan menunggu persetujuan (ACC) Administrator untuk menebak pemenang & mengirim saran.'
+                        ? 'Cukup isi Nama, Nomor HP, dan Kata Sandi tanpa perlu email atau akun Google. Akun baru langsung aktif dan menunggu ACC Admin untuk fitur penuh.'
                         : 'Masuk langsung memakai Nama dan Kata Sandi yang telah dibuat tanpa perlu akun Google.'}
                     </p>
                   </form>
@@ -466,7 +496,7 @@ export function LoginPortal({ onBackToPortal }: LoginPortalProps) {
               </div>
 
               <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
-                <span>Tanpa Google · Hanya Nama &amp; Sandi</span>
+                <span>Tanpa Google · Nama, Sandi &amp; No. HP</span>
                 <span className="text-theme-accent font-medium">Pembaruan hasil real-time</span>
               </div>
             </div>

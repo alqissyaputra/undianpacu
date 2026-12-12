@@ -51,6 +51,7 @@ import {
   AnnouncementCategory,
   Article,
   ArticleCategory,
+  DEFAULT_ARTICLE_CATEGORIES,
   DEFAULT_LANDING_CONFIG,
   DEFAULT_PORTAL_SETTINGS,
   DEFAULT_REWARD_CATALOG,
@@ -202,6 +203,7 @@ export function UserPortal({
   const [predFeedback, setPredFeedback] = useState<string | null>(null);
   const [redeemBusyId, setRedeemBusyId] = useState<string | null>(null);
   const [redeemFeedback, setRedeemFeedback] = useState<string | null>(null);
+  const [dismissedLiveSignature, setDismissedLiveSignature] = useState<string | null>(null);
 
   // Suggestions Form (#6)
   const [suggSubject, setSuggSubject] = useState('');
@@ -420,6 +422,10 @@ export function UserPortal({
     () => allMatches.filter((m) => Boolean(m.isRacing) && !m.isBay && m.winnerSide === 'none'),
     [allMatches]
   );
+  const livePopupSignature = useMemo(
+    () => racingMatches.map((m) => `${m.id}:${m.matchOrder}`).join('|'),
+    [racingMatches]
+  );
   const recentCompletedMatches = useMemo(
     () =>
       allMatches
@@ -428,6 +434,30 @@ export function UserPortal({
         .slice(0, 15),
     [allMatches]
   );
+
+  const articleCategoryOptions = useMemo(() => {
+    const base =
+      portalSettings.articleCategories && portalSettings.articleCategories.length > 0
+        ? portalSettings.articleCategories
+        : DEFAULT_ARTICLE_CATEGORIES;
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const c of [...base, ...articles.map((a) => a.category)]) {
+      const clean = (c || '').trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
+    return out;
+  }, [portalSettings.articleCategories, articles]);
+
+  useEffect(() => {
+    if (articleCategory !== 'Semua' && !articleCategoryOptions.includes(articleCategory)) {
+      setArticleCategory('Semua');
+    }
+  }, [articleCategory, articleCategoryOptions]);
 
   const filteredArticles = useMemo(() => {
     if (articleCategory === 'Semua') return articles;
@@ -870,14 +900,15 @@ export function UserPortal({
                   return (
                     <div
                       key={m.id}
-                      className="rounded-xl border border-red-300 dark:border-red-800/70 bg-red-50/40 dark:bg-red-950/20 p-4 space-y-2.5"
+                      className="rounded-xl border border-amber-400 bg-amber-50/50 dark:bg-amber-950/20 p-4 space-y-2.5 animate-racing-glow"
                     >
                       <div className="flex items-center justify-between text-xs">
                         <span className="font-semibold text-theme-primary truncate">
                           {ev?.namaIven || 'Iven Pacu'}
                         </span>
-                        <span className="font-mono font-bold text-red-600 dark:text-red-400">
-                          SEDANG BERPACU · Hilir #{m.matchOrder}
+                        <span className="inline-flex items-center gap-1.5 font-mono font-bold text-red-600 dark:text-amber-300">
+                          <span className="w-2 h-2 rounded-full bg-red-600 animate-racing-lamp" />
+                          <span>SEDANG BERPACU · Hilir ke-{m.matchOrder}</span>
                         </span>
                       </div>
                       <div className="grid grid-cols-11 items-center gap-2 text-sm font-bold">
@@ -1388,7 +1419,7 @@ export function UserPortal({
           {mediaSubTab === 'articles' && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center gap-1.5">
-                {(['Semua', 'Berita', 'Opini', 'Sejarah/Budaya'] as const).map((cat) => (
+                {['Semua', ...articleCategoryOptions].map((cat) => (
                   <button
                     key={cat}
                     type="button"
@@ -2320,6 +2351,85 @@ export function UserPortal({
           </div>
         </div>
       )}
+
+      {/* Floating Non-Blocking Live Racing Popup (#23) */}
+      {racingMatches.length > 0 &&
+        activeTab !== 'live' &&
+        dismissedLiveSignature !== livePopupSignature && (
+          <aside
+            aria-label="Hilir Sedang Berpacu"
+            className="fixed bottom-4 right-4 z-40 w-[calc(100%-2rem)] max-w-sm rounded-2xl bg-white dark:bg-[#0F172A] border-2 border-amber-400 p-4 space-y-3 animate-racing-glow"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-racing-lamp shrink-0" />
+                <span className="text-xs font-extrabold uppercase tracking-wider text-red-600 dark:text-amber-300">
+                  Sedang Berpacu ({racingMatches.length})
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="Tutup notifikasi sedang berpacu"
+                onClick={() => setDismissedLiveSignature(livePopupSignature)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 max-h-48 overflow-y-auto pr-0.5">
+              {racingMatches.slice(0, 2).map((m) => {
+                const ev = eventMap.get(m.eventId);
+                return (
+                  <div
+                    key={m.id}
+                    className="rounded-xl border border-amber-200 dark:border-slate-700 bg-amber-50/60 dark:bg-slate-900/70 p-2.5 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-semibold text-theme-primary truncate">
+                        {ev?.namaIven || 'Iven Pacu'}
+                      </span>
+                      <span className="font-mono font-bold text-slate-700 dark:text-amber-300 shrink-0">
+                        Hilir ke-{m.matchOrder}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                      <span className="font-jalur truncate flex-1">{m.jalurKiriName}</span>
+                      <span className="text-[10px] font-mono text-theme-accent shrink-0">vs</span>
+                      <span className="font-jalur truncate flex-1 text-right">{m.jalurKananName}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const first = racingMatches[0];
+                  const ev = first ? eventMap.get(first.eventId) : undefined;
+                  if (ev && first) {
+                    openEventWorkspace(ev.id, first.roundNumber, first.id);
+                  } else {
+                    setActiveTab('live');
+                  }
+                }}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg bg-theme-primary cursor-pointer"
+              >
+                <Radio className="w-3.5 h-3.5" />
+                <span>Buka Undian Live</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('live')}
+                className="px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Semua Live
+              </button>
+            </div>
+          </aside>
+        )}
     </div>
   );
 }

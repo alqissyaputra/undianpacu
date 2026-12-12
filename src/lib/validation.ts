@@ -44,6 +44,8 @@ export const SCHEMA_LIMITS = {
   SUGGESTION_MESSAGE_MAX: 2000,
   ARTICLE_TITLE_MIN: 3,
   ARTICLE_TITLE_MAX: 140,
+  ARTICLE_CATEGORY_MIN: 2,
+  ARTICLE_CATEGORY_MAX: 60,
   ARTICLE_SUMMARY_MAX: 400,
   ARTICLE_CONTENT_MIN: 10,
   ARTICLE_CONTENT_MAX: 8000,
@@ -217,6 +219,7 @@ export function validateSuggestionInput(input: {
 
 export function validateArticleInput(input: {
   title: string;
+  category?: string;
   content: string;
   imageUrl?: string;
 }): string | null {
@@ -224,6 +227,12 @@ export function validateArticleInput(input: {
   const content = input.content.trim();
   if (title.length < SCHEMA_LIMITS.ARTICLE_TITLE_MIN || title.length > SCHEMA_LIMITS.ARTICLE_TITLE_MAX) {
     return `Judul artikel harus antara ${SCHEMA_LIMITS.ARTICLE_TITLE_MIN} hingga ${SCHEMA_LIMITS.ARTICLE_TITLE_MAX} karakter.`;
+  }
+  if (input.category !== undefined) {
+    const cat = input.category.trim();
+    if (cat.length < SCHEMA_LIMITS.ARTICLE_CATEGORY_MIN || cat.length > SCHEMA_LIMITS.ARTICLE_CATEGORY_MAX) {
+      return `Kategori artikel harus antara ${SCHEMA_LIMITS.ARTICLE_CATEGORY_MIN} hingga ${SCHEMA_LIMITS.ARTICLE_CATEGORY_MAX} karakter.`;
+    }
   }
   if (content.length < SCHEMA_LIMITS.ARTICLE_CONTENT_MIN || content.length > SCHEMA_LIMITS.ARTICLE_CONTENT_MAX) {
     return `Isi artikel harus antara ${SCHEMA_LIMITS.ARTICLE_CONTENT_MIN} hingga ${SCHEMA_LIMITS.ARTICLE_CONTENT_MAX} karakter.`;

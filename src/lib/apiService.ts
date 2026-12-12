@@ -15,6 +15,8 @@ import {
   DEFAULT_SPONSOR_CONFIG,
   DEFAULT_THEME_CONFIG,
   THEME_PRESET_IDS,
+  DatabaseQuotaReport,
+  DatabaseRestoreResult,
   EventBookingSlot,
   EventChampionEntry,
   EventGalleryItem,
@@ -121,6 +123,11 @@ import {
   fsUpdateUserDepartment,
   fsUpdateUserPhoto,
 } from './firestoreFallback';
+import {
+  fetchFirebaseExportFromServer,
+  syncExportPayloadToFirestore,
+  type FirebaseExportPayload,
+} from './firebaseSync';
 import {
   isSafeImageUrl,
   SCHEMA_LIMITS,
@@ -640,7 +647,8 @@ export async function loginWithNamePassword(
 
 export async function registerWithNamePassword(
   displayName: string,
-  password: string
+  password: string,
+  phone: string
 ): Promise<PasswordAuthResponse> {
   if (isStaticDeployment()) {
     throw new Error(PASSWORD_STATIC_HOST_ERR);
@@ -649,7 +657,7 @@ export async function registerWithNamePassword(
     return await sqlApiRequest<PasswordAuthResponse>(
       'POST',
       '/api/auth/register',
-      { displayName, password },
+      { displayName, password, phone },
       false
     );
   } catch (err) {
@@ -1405,6 +1413,8 @@ export interface ParsedJalurDraft {
   kecamatanAsal: string;
   kabupatenAsal: string;
   alamatSingkat?: string;
+  fotoUrl?: string;
+  daftarTukang?: TukangMember[];
 }
 
 function parseJalurTextDeterministic(rawText: string, defaultKabupaten = ''): ParsedJalurDraft[] {
@@ -1494,11 +1504,20 @@ export async function bulkImportJalur(
     notifyDataMutated();
     return { createdCount, version: getLocalVersion() };
   }
-  return sqlApiRequest<{ createdCount: number; version: number }>(
-    'POST',
-    '/api/admin/jalur/bulk',
-    { items }
-  );
+  try {
+    return await sqlApiRequest<{ createdCount: number; version: number }>(
+      'POST',
+      '/api/admin/jalur/bulk',
+      { items }
+    );
+  } catch (err) {
+    if (isBackendUnavailableError(err)) {
+      const createdCount = await fsBulkImportJalur(items);
+      notifyDataMutated();
+      return { createdCount, version: getLocalVersion() };
+    }
+    throw err;
+  }
 }
 
 export async function createJalur(input: {
@@ -2071,6 +2090,17 @@ export async function adminUpdateArticle(
     published: boolean;
   }>
 ): Promise<void> {
+  if (input.category !== undefined) {
+    const cleanCat = input.category.trim();
+    if (
+      cleanCat.length < SCHEMA_LIMITS.ARTICLE_CATEGORY_MIN ||
+      cleanCat.length > SCHEMA_LIMITS.ARTICLE_CATEGORY_MAX
+    ) {
+      throw new Error(
+        `Kategori artikel harus antara ${SCHEMA_LIMITS.ARTICLE_CATEGORY_MIN} hingga ${SCHEMA_LIMITS.ARTICLE_CATEGORY_MAX} karakter.`
+      );
+    }
+  }
   if (isStaticDeployment()) {
     await fsUpdateArticle(id, input);
     notifyDataMutated();
@@ -2135,3 +2165,116 @@ export async function adminGenerateMatchSummaryDraft(event: PacuEvent, eventMatc
     imageUrl: event.fotoUrl || '/src/assets/images/event_pacu_banner_1796617677098.jpg',
   };
 }
+
+export async function fetchAdminDatabaseStats(): Promise<DatabaseQuotaReport> {
+  if (!isStaticDeployment()) {
+    return sqlApiRequest<DatabaseQuotaReport>('GET', '/api/admin/database-stats');
+  }
+  const overview = await fsFetchAdminOverview();
+  const payload = await fetchAdminDatabaseBackupPayload();
+  const estBytes = new Blob([JSON.stringify(payload)]).size;
+  const tables = [
+    { table: 'users', label: 'Akun Pengguna', rowCount: overview.users.length, sizeBytes: new Blob([JSON.stringify(overview.users)]).size },
+    { table: 'jalur', label: 'Master Jalur & Tukang', rowCount: overview.jalur.length, sizeBytes: new Blob([JSON.stringify(overview.jalur)]).size },
+    { table: 'jalur_photos', label: 'Galeri Foto Jalur', rowCount: overview.jalurPhotos.length, sizeBytes: new Blob([JSON.stringify(overview.jalurPhotos)]).size },
+    { table: 'events', label: 'Data Iven & Juara', rowCount: overview.events.length, sizeBytes: new Blob([JSON.stringify(overview.events)]).size },
+    { table: 'rounds', label: 'Putaran Undian', rowCount: payload.rounds.length, sizeBytes: new Blob([JSON.stringify(payload.rounds)]).size },
+    { table: 'matches', label: 'Bagan Hilir Pacu', rowCount: payload.matches.length, sizeBytes: new Blob([JSON.stringify(payload.matches)]).size },
+    { table: 'articles', label: 'Artikel Media', rowCount: overview.articles.length, sizeBytes: new Blob([JSON.stringify(overview.articles)]).size },
+    { table: 'announcements', label: 'Pengumuman Panitia', rowCount: overview.announcements.length, sizeBytes: new Blob([JSON.stringify(overview.announcements)]).size },
+    { table: 'suggestions', label: 'Saran Masuk', rowCount: overview.suggestions.length, sizeBytes: new Blob([JSON.stringify(overview.suggestions)]).size },
+    { table: 'audit_logs', label: 'Log Aktivitas Admin', rowCount: overview.auditLogs.length, sizeBytes: new Blob([JSON.stringify(overview.auditLogs)]).size },
+    { table: 'app_settings', label: 'Pengaturan Portal & Tema', rowCount: 5, sizeBytes: new Blob([JSON.stringify(payload.appSettings)]).size },
+  ];
+  const userTablesBytes = tables.reduce((sum, t) => sum + t.sizeBytes, 0);
+  const largeDocs: Array<{ collection: string; id: string; label: string; sizeBytes: number }> = [];
+  let largestDoc: { collection: string; id: string; label: string; sizeBytes: number } | null = null;
+  const inspectRec = (col: string, id: string, label: string, rec: unknown) => {
+    const sz = new Blob([JSON.stringify(rec)]).size;
+    if (!largestDoc || sz > largestDoc.sizeBytes) largestDoc = { collection: col, id, label, sizeBytes: sz };
+    if (sz >= 150000) largeDocs.push({ collection: col, id, label, sizeBytes: sz });
+  };
+  for (const j of payload.jalur) inspectRec('jalur', j.id, j.namaJalur, j);
+  for (const e of payload.events) inspectRec('events', e.id, e.namaIven, e);
+  for (const a of payload.articles) inspectRec('articles', a.id, a.title, a);
+  for (const u of payload.users) inspectRec('users', u.uid, u.displayName, u);
+  inspectRec('app_settings', 'landing', 'Konfigurasi Beranda', payload.appSettings.landing);
+  inspectRec('app_settings', 'sponsor', 'Konfigurasi Sponsor', payload.appSettings.sponsor);
+
+  return {
+    engine: 'Firebase Firestore (Mode Statis)',
+    databaseName: 'ai-studio-155c2f1f-65bb-4b17-8b5b-1a1b91c75067',
+    totalBytes: estBytes,
+    userTablesBytes,
+    totalRows: tables.reduce((sum, t) => sum + t.rowCount, 0),
+    estimatedBackupBytes: estBytes,
+    largestDoc,
+    largeDocsCount: largeDocs.length,
+    largeDocs: largeDocs.slice(0, 15),
+    tables,
+    checkedAt: Date.now(),
+  };
+}
+
+export async function fetchAdminDatabaseBackupPayload(): Promise<FirebaseExportPayload> {
+  if (!isStaticDeployment()) {
+    return fetchFirebaseExportFromServer();
+  }
+  const overview = await fsFetchAdminOverview();
+  const draws = await Promise.all(overview.events.map((e) => fsFetchEventDraw(e.id).catch(() => ({ rounds: [], matches: [] }))));
+  const rounds = draws.flatMap((d) => d.rounds);
+  const matches = draws.flatMap((d) => d.matches);
+  const wm = await fsFetchWatermarkConfig();
+  return {
+    version: getLocalVersion(),
+    users: overview.users,
+    jalur: overview.jalur,
+    jalurPhotos: overview.jalurPhotos,
+    events: overview.events,
+    rounds,
+    matches,
+    announcements: overview.announcements,
+    suggestions: overview.suggestions,
+    articles: overview.articles,
+    predictions: [],
+    rewardRedemptions: [],
+    auditLogs: overview.auditLogs,
+    appSettings: {
+      landing: { ...DEFAULT_LANDING_CONFIG, ...(overview.landingConfig || {}) },
+      watermark: { ...DEFAULT_PDF_WATERMARK_CONFIG, ...(wm || {}) },
+      sponsor: { ...DEFAULT_SPONSOR_CONFIG, ...(overview.sponsorConfig || {}) },
+      theme: { ...DEFAULT_THEME_CONFIG, ...(overview.themeConfig || {}) },
+      portal: normalizePortalSettingsConfig(overview.portalSettings),
+    },
+  };
+}
+
+export async function restoreAdminDatabaseBackup(
+  payload: FirebaseExportPayload
+): Promise<DatabaseRestoreResult> {
+  if (!isStaticDeployment()) {
+    const res = await sqlApiRequest<DatabaseRestoreResult>('POST', '/api/admin/database-restore', payload);
+    notifyDataMutated();
+    return res;
+  }
+  const summary = await syncExportPayloadToFirestore(payload);
+  notifyDataMutated();
+  return {
+    restoredAt: summary.syncedAt,
+    counts: {
+      appSettings: summary.counts.appSettings,
+      users: summary.counts.users,
+      jalur: summary.counts.jalur,
+      jalurPhotos: summary.counts.jalurPhotos,
+      events: summary.counts.events,
+      rounds: summary.counts.rounds,
+      matches: summary.counts.matches,
+      announcements: summary.counts.announcements,
+      articles: summary.counts.articles,
+      suggestions: summary.counts.suggestions,
+      predictions: summary.counts.predictions,
+      rewardRedemptions: summary.counts.rewardRedemptions,
+    },
+  };
+}
+

@@ -34,6 +34,11 @@ import {
 } from '../types/models';
 import { auth, db, formatReadableFirebaseError } from './firebase';
 import { isStaticDeployment, sqlApiRequestRaw } from './apiServiceHelper';
+import {
+  estimateWriteUnits,
+  trackFirestoreReadUnits,
+  trackFirestoreWriteUnits,
+} from './firestoreUsageTracker';
 import { SCHEMA_LIMITS, sanitizeString } from './validation';
 
 export interface FirebaseExportPayload {
@@ -85,11 +90,21 @@ export interface FirebaseHealthReport {
   adminDocExists: boolean;
   firestoreCounts: {
     users: number;
+    admins: number;
     jalur: number;
+    jalurPhotos: number;
     events: number;
+    rounds: number;
     matches: number;
+    announcements: number;
     articles: number;
+    suggestions: number;
+    predictions: number;
+    rewardRedemptions: number;
+    auditLogs: number;
+    appSettings: number;
   };
+  totalFirestoreDocs: number;
   needsSync: boolean;
   reason: string | null;
 }
@@ -127,7 +142,9 @@ async function commitBatchOps(ops: BatchWriteOp[], chunkSize = 350): Promise<voi
   for (let i = 0; i < ops.length; i += chunkSize) {
     const chunk = ops.slice(i, i + chunkSize);
     const batch: WriteBatch = writeBatch(db);
+    let chunkWriteUnits = 0;
     for (const op of chunk) {
+      chunkWriteUnits += estimateWriteUnits(op.data);
       if (op.mode === 'update') {
         batch.update(op.ref, op.data);
       } else {
@@ -135,6 +152,7 @@ async function commitBatchOps(ops: BatchWriteOp[], chunkSize = 350): Promise<voi
       }
     }
     await batch.commit();
+    trackFirestoreWriteUnits(chunkWriteUnits);
   }
 }
 
@@ -145,6 +163,7 @@ async function loadExistingDocsMeta(
   const map = new Map<string, Record<string, unknown>>();
   try {
     const snap = await getDocs(query(collection(db, collectionName), limit(scanLimit)));
+    trackFirestoreReadUnits(Math.max(1, snap.size));
     for (const d of snap.docs) {
       map.set(d.id, d.data() as Record<string, unknown>);
     }
@@ -167,27 +186,64 @@ export async function checkFirebaseSyncHealth(expectedCounts?: {
   const curUser = auth.currentUser;
   const uid = curUser?.uid;
 
-  const [portalSnap, adminSnap, usersCountSnap, jalurCountSnap, eventsCountSnap, matchesCountSnap, articlesCountSnap] =
-    await Promise.all([
-      getDoc(doc(db, 'app_settings', 'portal')).catch(() => null),
-      uid ? getDoc(doc(db, 'admins', uid)).catch(() => null) : Promise.resolve(null),
-      getCountFromServer(collection(db, 'users')).catch(() => null),
-      getCountFromServer(collection(db, 'jalur')).catch(() => null),
-      getCountFromServer(collection(db, 'events')).catch(() => null),
-      getCountFromServer(collection(db, 'matches')).catch(() => null),
-      getCountFromServer(collection(db, 'articles')).catch(() => null),
-    ]);
+  const [
+    portalSnap,
+    adminSnap,
+    usersCountSnap,
+    adminsCountSnap,
+    jalurCountSnap,
+    photosCountSnap,
+    eventsCountSnap,
+    roundsCountSnap,
+    matchesCountSnap,
+    annCountSnap,
+    articlesCountSnap,
+    suggCountSnap,
+    predCountSnap,
+    redempCountSnap,
+    logsCountSnap,
+    settingsCountSnap,
+  ] = await Promise.all([
+    getDoc(doc(db, 'app_settings', 'portal')).catch(() => null),
+    uid ? getDoc(doc(db, 'admins', uid)).catch(() => null) : Promise.resolve(null),
+    getCountFromServer(collection(db, 'users')).catch(() => null),
+    getCountFromServer(collection(db, 'admins')).catch(() => null),
+    getCountFromServer(collection(db, 'jalur')).catch(() => null),
+    getCountFromServer(collection(db, 'jalur_photos')).catch(() => null),
+    getCountFromServer(collection(db, 'events')).catch(() => null),
+    getCountFromServer(collection(db, 'rounds')).catch(() => null),
+    getCountFromServer(collection(db, 'matches')).catch(() => null),
+    getCountFromServer(collection(db, 'announcements')).catch(() => null),
+    getCountFromServer(collection(db, 'articles')).catch(() => null),
+    getCountFromServer(collection(db, 'suggestions')).catch(() => null),
+    getCountFromServer(collection(db, 'predictions')).catch(() => null),
+    getCountFromServer(collection(db, 'reward_redemptions')).catch(() => null),
+    getCountFromServer(collection(db, 'audit_logs')).catch(() => null),
+    getCountFromServer(collection(db, 'app_settings')).catch(() => null),
+  ]);
 
   const portalSettingsExists = Boolean(portalSnap?.exists());
   const adminDocExists = Boolean(adminSnap?.exists());
+  trackFirestoreReadUnits(16);
 
   const firestoreCounts = {
     users: usersCountSnap?.data().count ?? 0,
+    admins: adminsCountSnap?.data().count ?? 0,
     jalur: jalurCountSnap?.data().count ?? 0,
+    jalurPhotos: photosCountSnap?.data().count ?? 0,
     events: eventsCountSnap?.data().count ?? 0,
+    rounds: roundsCountSnap?.data().count ?? 0,
     matches: matchesCountSnap?.data().count ?? 0,
+    announcements: annCountSnap?.data().count ?? 0,
     articles: articlesCountSnap?.data().count ?? 0,
+    suggestions: suggCountSnap?.data().count ?? 0,
+    predictions: predCountSnap?.data().count ?? 0,
+    rewardRedemptions: redempCountSnap?.data().count ?? 0,
+    auditLogs: logsCountSnap?.data().count ?? 0,
+    appSettings: settingsCountSnap?.data().count ?? 0,
   };
+  const totalFirestoreDocs = Object.values(firestoreCounts).reduce((sum, n) => sum + n, 0);
+  const roundsCount = firestoreCounts.rounds;
 
   let needsSync = false;
   let reason: string | null = null;
@@ -202,10 +258,11 @@ export async function checkFirebaseSyncHealth(expectedCounts?: {
     (expectedCounts?.jalur && firestoreCounts.jalur < expectedCounts.jalur) ||
     (expectedCounts?.events && firestoreCounts.events < expectedCounts.events) ||
     (expectedCounts?.matches && firestoreCounts.matches < expectedCounts.matches) ||
-    (expectedCounts?.users && firestoreCounts.users < expectedCounts.users)
+    (expectedCounts?.users && firestoreCounts.users < expectedCounts.users) ||
+    (firestoreCounts.events > 0 && roundsCount === 0)
   ) {
     needsSync = true;
-    reason = 'Sebagian data di Firebase lebih sedikit dari database utama.';
+    reason = 'Sebagian data di Firebase lebih sedikit dari database utama atau putaran terhapus.';
   } else if (firestoreCounts.jalur === 0 && firestoreCounts.events === 0) {
     needsSync = true;
     reason = 'Koleksi data utama di Firebase masih kosong.';
@@ -215,6 +272,7 @@ export async function checkFirebaseSyncHealth(expectedCounts?: {
     portalSettingsExists,
     adminDocExists,
     firestoreCounts,
+    totalFirestoreDocs,
     needsSync,
     reason,
   };
@@ -228,32 +286,47 @@ export async function syncAllDataToFirebase(
   }
 
   const runSync = async (): Promise<FirebaseSyncSummary> => {
-    const fbUser = auth.currentUser;
-    if (!fbUser || !fbUser.emailVerified) {
-      throw new Error('Login Administrator Firebase terverifikasi diperlukan untuk sinkronisasi.');
-    }
     if (isStaticDeployment()) {
       throw new Error('Sinkronisasi penuh hanya berjalan saat terhubung ke server database utama.');
     }
-
-    onProgress?.('Memeriksa otorisasi Administrator di Firebase...');
-    const adminRef = doc(db, 'admins', fbUser.uid);
-    const adminSnap = await getDoc(adminRef).catch(() => null);
-    if (!adminSnap?.exists()) {
-      const batch = writeBatch(db);
-      batch.set(adminRef, {
-        uid: fbUser.uid,
-        email: (fbUser.email || BOOTSTRAPPED_ADMIN_EMAIL).trim().toLowerCase(),
-        grantedBy: fbUser.uid,
-        createdAt: serverTimestamp(),
-      });
-      await batch.commit();
-    }
-
     onProgress?.('Mengambil seluruh data dari database server...');
     const exported = await fetchFirebaseExportFromServer();
+    return syncExportPayloadToFirestore(exported, onProgress);
+  };
 
-    onProgress?.('Menyinkronkan pengaturan portal, tampilan, & sponsor...');
+  activeSyncPromise = runSync().finally(() => {
+    activeSyncPromise = null;
+  });
+
+  return activeSyncPromise;
+}
+
+export async function syncExportPayloadToFirestore(
+  exported: FirebaseExportPayload,
+  onProgress?: (stage: string) => void
+): Promise<FirebaseSyncSummary> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) {
+    throw new Error('Login Administrator Firebase terverifikasi diperlukan untuk sinkronisasi.');
+  }
+
+  onProgress?.('Memeriksa otorisasi Administrator di Firebase...');
+  const adminRef = doc(db, 'admins', fbUser.uid);
+  const adminSnap = await getDoc(adminRef).catch(() => null);
+  trackFirestoreReadUnits(1);
+  if (!adminSnap?.exists()) {
+    const batch = writeBatch(db);
+    batch.set(adminRef, {
+      uid: fbUser.uid,
+      email: (fbUser.email || BOOTSTRAPPED_ADMIN_EMAIL).trim().toLowerCase(),
+      grantedBy: fbUser.uid,
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+    trackFirestoreWriteUnits(1);
+  }
+
+  onProgress?.('Menyinkronkan pengaturan portal, tampilan, & sponsor...');
     const settingsEntries: Array<{
       key: 'landing' | 'watermark' | 'sponsor' | 'theme' | 'portal';
       payload: Record<string, unknown>;
@@ -615,7 +688,7 @@ export async function syncAllDataToFirebase(
       const prev = existingArticles.get(id);
       const common = {
         title: ensureMinLen(art.title, 3, SCHEMA_LIMITS.ARTICLE_TITLE_MAX, 'Artikel Pacu Jalur'),
-        category: ['Berita', 'Opini', 'Sejarah/Budaya'].includes(art.category) ? art.category : 'Berita',
+        category: ensureMinLen(art.category, SCHEMA_LIMITS.ARTICLE_CATEGORY_MIN, SCHEMA_LIMITS.ARTICLE_CATEGORY_MAX, 'Berita'),
         summary: sanitizeString(art.summary || '', SCHEMA_LIMITS.ARTICLE_SUMMARY_MAX),
         content: ensureMinLen(art.content, 10, SCHEMA_LIMITS.ARTICLE_CONTENT_MAX, 'Liputan resmi Pacu Jalur Kuantan Singingi.'),
         imageUrl: sanitizeString(art.imageUrl || '', SCHEMA_LIMITS.IMAGE_URL_MAX),
@@ -778,19 +851,12 @@ export async function syncAllDataToFirebase(
       auditLogs: logOps.length,
     };
 
-    const totalWritten = Object.values(counts).reduce((sum, n) => sum + n, 0);
-    return {
-      syncedAt: Date.now(),
-      counts,
-      totalWritten,
-    };
+  const totalWritten = Object.values(counts).reduce((sum, n) => sum + n, 0);
+  return {
+    syncedAt: Date.now(),
+    counts,
+    totalWritten,
   };
-
-  activeSyncPromise = runSync().finally(() => {
-    activeSyncPromise = null;
-  });
-
-  return activeSyncPromise;
 }
 
 export async function autoSyncMissingFirebaseDataIfNeeded(): Promise<FirebaseSyncSummary | null> {

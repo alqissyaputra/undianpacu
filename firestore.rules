@@ -224,7 +224,7 @@ service cloud.firestore {
       return data.keys().hasAll(['title', 'category', 'content', 'authorId', 'authorName', 'published', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['title', 'category', 'summary', 'content', 'imageUrl', 'authorId', 'authorName', 'published', 'createdAt', 'updatedAt']) &&
         data.title is string && data.title.size() >= 3 && data.title.size() <= 140 &&
-        data.category in ['Berita', 'Opini', 'Sejarah/Budaya'] &&
+        data.category is string && data.category.size() >= 2 && data.category.size() <= 60 &&
         isOptionalString(data, 'summary', 400) &&
         data.content is string && data.content.size() >= 10 && data.content.size() <= 8000 &&
         isOptionalString(data, 'imageUrl', 180000) &&
@@ -410,7 +410,8 @@ service cloud.firestore {
 
       allow create: if isValidId(photoId) &&
         isValidJalurPhoto(incoming()) &&
-        exists(/databases/$(database)/documents/jalur/$(incoming().jalurId)) &&
+        (exists(/databases/$(database)/documents/jalur/$(incoming().jalurId)) ||
+          existsAfter(/databases/$(database)/documents/jalur/$(incoming().jalurId))) &&
         (
           (isAdmin() && incoming().createdAt is timestamp) ||
           (
@@ -462,7 +463,8 @@ service cloud.firestore {
         isValidRound(incoming()) &&
         incoming().createdAt is timestamp &&
         incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/events/$(incoming().eventId));
+        (exists(/databases/$(database)/documents/events/$(incoming().eventId)) ||
+          existsAfter(/databases/$(database)/documents/events/$(incoming().eventId)));
 
       allow update: if isAdmin() &&
         isValidId(roundId) &&
@@ -484,8 +486,10 @@ service cloud.firestore {
         isValidMatch(incoming()) &&
         incoming().createdAt is timestamp &&
         incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/events/$(incoming().eventId)) &&
-        exists(/databases/$(database)/documents/rounds/$(incoming().roundId));
+        (exists(/databases/$(database)/documents/events/$(incoming().eventId)) ||
+          existsAfter(/databases/$(database)/documents/events/$(incoming().eventId))) &&
+        (exists(/databases/$(database)/documents/rounds/$(incoming().roundId)) ||
+          existsAfter(/databases/$(database)/documents/rounds/$(incoming().roundId)));
 
       allow update: if isAdmin() &&
         isValidId(matchId) &&

@@ -52,9 +52,11 @@ export async function findUsersByIdentifierDb(identifier: string): Promise<DbUse
 
 export async function registerPasswordUserDb(
   displayName: string,
-  passwordHash: string
+  passwordHash: string,
+  phone = ''
 ): Promise<DbUserRecord> {
   const cleanName = displayName.trim().replace(/\s+/g, ' ').slice(0, 80);
+  const cleanPhone = phone.trim().replace(/\s+/g, ' ').slice(0, 24);
   const normalized = cleanName.toLowerCase();
   if (!cleanName || cleanName.length < 2) {
     throw new Error('Nama pengguna minimal 2 karakter.');
@@ -86,7 +88,7 @@ export async function registerPasswordUserDb(
       email: syntheticEmail,
       photoUrl: '',
       department: '',
-      phone: '',
+      phone: cleanPhone,
       role: 'user',
       status: 'active',
       approvalStatus: 'pending',

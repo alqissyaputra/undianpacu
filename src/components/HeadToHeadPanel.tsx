@@ -441,7 +441,7 @@ export function HeadToHeadPanel({
                         <span className="text-slate-900 dark:text-slate-200 font-medium">
                           {m.jalurKiriName}
                         </span>{' '}
-                        vs Jalur Kanan:{' '}
+                        vs Jalan Kanan:{' '}
                         <span className="text-slate-900 dark:text-slate-200 font-medium">
                           {m.jalurKananName}
                         </span>
@@ -627,7 +627,7 @@ export function HeadToHeadPanel({
                           >
                             {m.jalurKananName}
                           </button>
-                          <span className="text-xs text-slate-500">(Jalur Kanan)</span>
+                          <span className="text-xs text-slate-500">(Jalan Kanan)</span>
                         </div>
                       </div>
 

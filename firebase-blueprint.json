@@ -192,7 +192,7 @@
       "type": "object",
       "properties": {
         "title": { "type": "string", "minLength": 3, "maxLength": 140 },
-        "category": { "type": "string", "enum": ["Berita", "Opini", "Sejarah/Budaya"] },
+        "category": { "type": "string", "minLength": 2, "maxLength": 60 },
         "summary": { "type": "string", "maxLength": 400 },
         "content": { "type": "string", "minLength": 10, "maxLength": 8000 },
         "imageUrl": { "type": "string", "maxLength": 180000 },

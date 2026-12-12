@@ -6,6 +6,7 @@ import {
   Bell,
   Calendar,
   ChevronDown,
+  Database,
   Flame,
   Gift,
   History,
@@ -56,6 +57,7 @@ export type AdminTab =
   | 'community_inbox'
   | 'announcements'
   | 'appearance'
+  | 'database'
   | 'audit';
 
 interface AppShellProps {
@@ -83,6 +85,7 @@ const ADMIN_NAV_ITEMS: { id: AdminTab; label: string; icon: React.ComponentType<
   { id: 'community_inbox', label: 'Artikel & Kotak Saran', icon: MessageSquarePlus },
   { id: 'announcements', label: 'Pengumuman', icon: Bell },
   { id: 'appearance', label: 'Tema, Sponsor & Beranda', icon: LayoutTemplate },
+  { id: 'database', label: 'Kuota & Backup DB', icon: Database },
   { id: 'audit', label: 'Log Aktivitas', icon: History },
 ];
 

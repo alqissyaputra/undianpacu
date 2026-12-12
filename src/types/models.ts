@@ -180,7 +180,13 @@ export interface Suggestion {
   updatedAt: number | null;
 }
 
-export type ArticleCategory = 'Berita' | 'Opini' | 'Sejarah/Budaya';
+export const DEFAULT_ARTICLE_CATEGORIES: string[] = [
+  'Berita',
+  'Opini',
+  'Sejarah/Budaya',
+];
+
+export type ArticleCategory = string;
 
 export interface Article {
   id: string;
@@ -315,6 +321,7 @@ export interface PortalSettingsConfig {
   tukangUnitLabel: string;
   tukangEmptyText: string;
   tukangCategories: string[];
+  articleCategories: string[];
   // Navbar & Drawer menu labels
   navBerandaLabel: string;
   navKompetisiLabel: string;
@@ -485,6 +492,7 @@ export const DEFAULT_PORTAL_SETTINGS: PortalSettingsConfig = {
   tukangUnitLabel: 'Tukang',
   tukangEmptyText: 'Daftar nama tukang belum ditambahkan oleh Administrator.',
   tukangCategories: DEFAULT_TUKANG_CATEGORIES,
+  articleCategories: DEFAULT_ARTICLE_CATEGORIES,
   navBerandaLabel: 'Beranda',
   navKompetisiLabel: 'Kompetisi',
   navEventsLabel: 'Jadwal, Iven & Bagan Undian',
@@ -561,21 +569,25 @@ function cleanPortalString(value: unknown, maxLen: number): string {
   return value.trim().slice(0, maxLen);
 }
 
-function cleanPortalCategories(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [...DEFAULT_TUKANG_CATEGORIES];
+function cleanPortalCategories(
+  raw: unknown,
+  fallback: string[] = DEFAULT_TUKANG_CATEGORIES,
+  minLen = 1
+): string[] {
+  if (!Array.isArray(raw)) return [...fallback];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of raw) {
     if (typeof item !== 'string') continue;
     const trimmed = item.trim().slice(0, 60);
-    if (!trimmed) continue;
+    if (trimmed.length < minLen) continue;
     const key = trimmed.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(trimmed);
     if (out.length >= 30) break;
   }
-  return out.length > 0 ? out : [...DEFAULT_TUKANG_CATEGORIES];
+  return out.length > 0 ? out : [...fallback];
 }
 
 export function normalizePortalSettingsConfig(
@@ -599,7 +611,8 @@ export function normalizePortalSettingsConfig(
     tukangSectionTitle: pick(src.tukangSectionTitle, 80, d.tukangSectionTitle),
     tukangUnitLabel: pick(src.tukangUnitLabel, 40, d.tukangUnitLabel),
     tukangEmptyText: pick(src.tukangEmptyText, 240, d.tukangEmptyText),
-    tukangCategories: cleanPortalCategories(src.tukangCategories),
+    tukangCategories: cleanPortalCategories(src.tukangCategories, DEFAULT_TUKANG_CATEGORIES, 1),
+    articleCategories: cleanPortalCategories(src.articleCategories, DEFAULT_ARTICLE_CATEGORIES, 2),
     navBerandaLabel: pick(src.navBerandaLabel, 40, d.navBerandaLabel),
     navKompetisiLabel: pick(src.navKompetisiLabel, 40, d.navKompetisiLabel),
     navEventsLabel: pick(src.navEventsLabel, 80, d.navEventsLabel),
@@ -733,3 +746,50 @@ export const DEFAULT_PDF_WATERMARK_CONFIG: PdfWatermarkConfig = {
   exportAccentColor: '#D97706',
   updatedAt: null,
 };
+
+export interface DatabaseTableStat {
+  table: string;
+  label: string;
+  rowCount: number;
+  sizeBytes: number;
+}
+
+export interface LargeDocumentWarning {
+  collection: string;
+  id: string;
+  label: string;
+  sizeBytes: number;
+}
+
+export interface DatabaseQuotaReport {
+  engine: string;
+  databaseName: string;
+  totalBytes: number;
+  userTablesBytes: number;
+  totalRows: number;
+  estimatedBackupBytes: number;
+  largestDoc: LargeDocumentWarning | null;
+  largeDocsCount: number;
+  largeDocs: LargeDocumentWarning[];
+  tables: DatabaseTableStat[];
+  checkedAt: number;
+}
+
+export interface DatabaseRestoreResult {
+  restoredAt: number;
+  counts: {
+    appSettings: number;
+    users: number;
+    jalur: number;
+    jalurPhotos: number;
+    events: number;
+    rounds: number;
+    matches: number;
+    announcements: number;
+    articles: number;
+    suggestions: number;
+    predictions: number;
+    rewardRedemptions: number;
+  };
+}
+

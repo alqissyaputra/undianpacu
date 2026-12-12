@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   Sparkles,
   Stamp,
+  Tag,
   Trash2,
   Trophy,
   UserCheck,
@@ -89,6 +90,7 @@ import {
   ArticleCategory,
   AuditLog,
   BOOTSTRAPPED_ADMIN_EMAIL,
+  DEFAULT_ARTICLE_CATEGORIES,
   DEFAULT_LANDING_CONFIG,
   DEFAULT_PDF_WATERMARK_CONFIG,
   DEFAULT_PORTAL_SETTINGS,
@@ -113,6 +115,7 @@ import {
 } from '../types/models';
 import { AiJalurImportModal } from './AiJalurImportModal';
 import { AdminTab } from './AppShell';
+import { DatabaseQuotaBackupPanel } from './DatabaseQuotaBackupPanel';
 import { EventDrawWorkspace } from './EventDrawWorkspace';
 import { HeadToHeadPanel } from './HeadToHeadPanel';
 import { ImagePickerField } from './ImagePickerField';
@@ -139,7 +142,6 @@ const ANNOUNCEMENT_CATEGORIES: AnnouncementCategory[] = [
   'Kebijakan',
 ];
 const EVENT_STATUS_OPTIONS: EventStatus[] = ['Akan Datang', 'Berlangsung', 'Selesai'];
-const ARTICLE_CATEGORIES: ArticleCategory[] = ['Berita', 'Opini', 'Sejarah/Budaya'];
 const SUGGESTION_STATUS_OPTIONS: SuggestionStatus[] = ['Baru', 'Dibaca', 'Selesai'];
 
 export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
@@ -260,6 +262,15 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
   const [deleteArticleTarget, setDeleteArticleTarget] = useState<Article | null>(null);
   const [genNewsEventId, setGenNewsEventId] = useState('');
   const [genNewsBusy, setGenNewsBusy] = useState(false);
+  const [adminArticleCatFilter, setAdminArticleCatFilter] = useState<string>('Semua');
+  const [articleCatManagerOpen, setArticleCatManagerOpen] = useState(false);
+  const [newArticleCatName, setNewArticleCatName] = useState('');
+  const [editingArticleCatOld, setEditingArticleCatOld] = useState<string | null>(null);
+  const [editingArticleCatVal, setEditingArticleCatVal] = useState('');
+  const [articleCatBusy, setArticleCatBusy] = useState(false);
+  const [articleCatMsg, setArticleCatMsg] = useState<string | null>(null);
+  const [quickNewArticleCat, setQuickNewArticleCat] = useState('');
+  const [quickArticleCatBusy, setQuickArticleCatBusy] = useState(false);
 
   // Announcements Modal
   const [annModalOpen, setAnnModalOpen] = useState(false);
@@ -924,14 +935,191 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     }
   };
 
+  const activeArticleCategories = useMemo(
+    () =>
+      portalSettings.articleCategories && portalSettings.articleCategories.length > 0
+        ? portalSettings.articleCategories
+        : DEFAULT_ARTICLE_CATEGORIES,
+    [portalSettings.articleCategories]
+  );
+
+  const articleCategoryOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const c of [...activeArticleCategories, ...articles.map((a) => a.category)]) {
+      const clean = (c || '').trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
+    return out;
+  }, [activeArticleCategories, articles]);
+
+  const filteredAdminArticles = useMemo(() => {
+    if (adminArticleCatFilter === 'Semua') return articles;
+    return articles.filter((a) => a.category === adminArticleCatFilter);
+  }, [articles, adminArticleCatFilter]);
+
+  useEffect(() => {
+    if (
+      adminArticleCatFilter !== 'Semua' &&
+      !articleCategoryOptions.includes(adminArticleCatFilter)
+    ) {
+      setAdminArticleCatFilter('Semua');
+    }
+  }, [adminArticleCatFilter, articleCategoryOptions]);
+
+  const persistArticleCategories = async (nextCats: string[], successMessage: string) => {
+    setArticleCatBusy(true);
+    setArticleCatMsg(null);
+    try {
+      const { updatedAt: _omit, ...rest } = portalSettings;
+      const res = await updateAdminPortalSettings({
+        ...rest,
+        articleCategories: nextCats,
+      });
+      setPortalSettings(res.portalSettings);
+      setArticleCatMsg(successMessage);
+      void refreshPublicPortal();
+    } catch (errObj) {
+      setArticleCatMsg(
+        errObj instanceof Error ? errObj.message : 'Gagal memperbarui kategori artikel.'
+      );
+    } finally {
+      setArticleCatBusy(false);
+    }
+  };
+
+  const handleAddArticleCategory = async () => {
+    const clean = newArticleCatName.trim().slice(0, SCHEMA_LIMITS.ARTICLE_CATEGORY_MAX);
+    if (clean.length < SCHEMA_LIMITS.ARTICLE_CATEGORY_MIN) {
+      setArticleCatMsg(
+        `Nama kategori minimal ${SCHEMA_LIMITS.ARTICLE_CATEGORY_MIN} karakter.`
+      );
+      return;
+    }
+    if (activeArticleCategories.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      setArticleCatMsg(`Kategori "${clean}" sudah ada.`);
+      return;
+    }
+    await persistArticleCategories(
+      [...activeArticleCategories, clean],
+      `Kategori "${clean}" berhasil ditambahkan.`
+    );
+    setNewArticleCatName('');
+  };
+
+  const handleRenameArticleCategory = async (oldName: string) => {
+    const cleanNew = editingArticleCatVal.trim().slice(0, SCHEMA_LIMITS.ARTICLE_CATEGORY_MAX);
+    if (cleanNew.length < SCHEMA_LIMITS.ARTICLE_CATEGORY_MIN) {
+      setArticleCatMsg(
+        `Nama kategori minimal ${SCHEMA_LIMITS.ARTICLE_CATEGORY_MIN} karakter.`
+      );
+      return;
+    }
+    if (cleanNew === oldName) {
+      setEditingArticleCatOld(null);
+      return;
+    }
+    const conflict = activeArticleCategories.some(
+      (c) => c !== oldName && c.toLowerCase() === cleanNew.toLowerCase()
+    );
+    if (conflict) {
+      setArticleCatMsg(`Kategori "${cleanNew}" sudah ada.`);
+      return;
+    }
+    setArticleCatBusy(true);
+    setArticleCatMsg(null);
+    try {
+      const nextCats = activeArticleCategories.map((c) => (c === oldName ? cleanNew : c));
+      const { updatedAt: _omit, ...rest } = portalSettings;
+      const res = await updateAdminPortalSettings({
+        ...rest,
+        articleCategories: nextCats,
+      });
+      setPortalSettings(res.portalSettings);
+
+      const affected = articles.filter((a) => a.category === oldName);
+      for (const art of affected) {
+        await adminUpdateArticle(art.id, { category: cleanNew });
+      }
+      if (affected.length > 0) {
+        setArticles((prev) =>
+          prev.map((a) => (a.category === oldName ? { ...a, category: cleanNew } : a))
+        );
+      }
+      if (adminArticleCatFilter === oldName) {
+        setAdminArticleCatFilter(cleanNew);
+      }
+      setEditingArticleCatOld(null);
+      setArticleCatMsg(
+        affected.length > 0
+          ? `Kategori "${oldName}" diubah menjadi "${cleanNew}" (${affected.length} artikel ikut diperbarui).`
+          : `Kategori "${oldName}" diubah menjadi "${cleanNew}".`
+      );
+      void refreshPublicPortal();
+    } catch (errObj) {
+      setArticleCatMsg(
+        errObj instanceof Error ? errObj.message : 'Gagal mengubah nama kategori artikel.'
+      );
+    } finally {
+      setArticleCatBusy(false);
+    }
+  };
+
+  const handleDeleteArticleCategory = async (catName: string) => {
+    if (activeArticleCategories.length <= 1) return;
+    const nextCats = activeArticleCategories.filter((c) => c !== catName);
+    await persistArticleCategories(
+      nextCats,
+      `Kategori "${catName}" dihapus dari daftar pilihan.`
+    );
+  };
+
+  const handleQuickAddArticleCategoryInModal = async () => {
+    const clean = quickNewArticleCat.trim().slice(0, SCHEMA_LIMITS.ARTICLE_CATEGORY_MAX);
+    if (clean.length < SCHEMA_LIMITS.ARTICLE_CATEGORY_MIN) {
+      setArtError(`Nama kategori minimal ${SCHEMA_LIMITS.ARTICLE_CATEGORY_MIN} karakter.`);
+      return;
+    }
+    const existing = activeArticleCategories.find((c) => c.toLowerCase() === clean.toLowerCase());
+    if (existing) {
+      setArtCategory(existing);
+      setQuickNewArticleCat('');
+      return;
+    }
+    setQuickArticleCatBusy(true);
+    setArtError(null);
+    try {
+      const { updatedAt: _omit, ...rest } = portalSettings;
+      const res = await updateAdminPortalSettings({
+        ...rest,
+        articleCategories: [...activeArticleCategories, clean],
+      });
+      setPortalSettings(res.portalSettings);
+      setArtCategory(clean);
+      setQuickNewArticleCat('');
+      void refreshPublicPortal();
+    } catch (errObj) {
+      setArtError(
+        errObj instanceof Error ? errObj.message : 'Gagal menambah kategori artikel baru.'
+      );
+    } finally {
+      setQuickArticleCatBusy(false);
+    }
+  };
+
   const openCreateArticleModal = () => {
     setEditingArticle(null);
     setArtTitle('');
-    setArtCategory('Berita');
+    setArtCategory(activeArticleCategories[0] || 'Berita');
     setArtSummary('');
     setArtContent('');
     setArtImageUrl('');
     setArtPublished(true);
+    setQuickNewArticleCat('');
     setArtError(null);
     setArticleModalOpen(true);
   };
@@ -944,6 +1132,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     setArtContent(a.content);
     setArtImageUrl(a.imageUrl || '');
     setArtPublished(a.published);
+    setQuickNewArticleCat('');
     setArtError(null);
     setArticleModalOpen(true);
   };
@@ -962,6 +1151,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
       setArtContent(draft.content);
       setArtImageUrl(draft.imageUrl || '');
       setArtPublished(true);
+      setQuickNewArticleCat('');
       setArtError(null);
       setArticleModalOpen(true);
     } finally {
@@ -973,6 +1163,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     e.preventDefault();
     const err = validateArticleInput({
       title: artTitle,
+      category: artCategory,
       content: artContent,
       imageUrl: artImageUrl,
     });
@@ -1205,7 +1396,15 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('database')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 dark:text-amber-300 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 dark:border-amber-800/60 rounded-lg transition-colors cursor-pointer"
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  <span>Kuota &amp; Backup DB</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => void handleRefreshFirebaseHealth()}
@@ -2390,7 +2589,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
             </div>
           ) : (
             <div className="space-y-4">
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <select
                     aria-label="Pilih iven untuk ringkasan berita"
@@ -2418,26 +2617,197 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                     <span>{genNewsBusy ? 'Menyusun...' : 'Auto-Berita Hasil Iven'}</span>
                   </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={openCreateArticleModal}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-theme-primary rounded-lg cursor-pointer self-start md:self-auto"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Tulis Artikel Baru</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setArticleCatManagerOpen((prev) => !prev);
+                      setArticleCatMsg(null);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
+                      articleCatManagerOpen
+                        ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-400 text-amber-800 dark:text-amber-200'
+                        : 'bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Tag className="w-3.5 h-3.5" />
+                    <span>Kelola Kategori ({activeArticleCategories.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openCreateArticleModal}
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-theme-primary rounded-lg cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Tulis Artikel Baru</span>
+                  </button>
+                </div>
               </div>
 
-              {articles.length === 0 ? (
+              {articleCatManagerOpen && (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                        <Tag className="w-4 h-4 text-theme-accent" />
+                        <span>Kelola Kategori Artikel Media</span>
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        Tambah, ubah nama (otomatis memperbarui artikel terkait), atau hapus kategori media.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {activeArticleCategories.map((cat) => {
+                      const isEditing = editingArticleCatOld === cat;
+                      const artCount = articles.filter((a) => a.category === cat).length;
+                      return (
+                        <div
+                          key={cat}
+                          className="flex items-center justify-between gap-2 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/60"
+                        >
+                          {isEditing ? (
+                            <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                              <input
+                                type="text"
+                                maxLength={SCHEMA_LIMITS.ARTICLE_CATEGORY_MAX}
+                                value={editingArticleCatVal}
+                                onChange={(e) => setEditingArticleCatVal(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleRenameArticleCategory(cat);
+                                  } else if (e.key === 'Escape') {
+                                    setEditingArticleCatOld(null);
+                                  }
+                                }}
+                                autoFocus
+                                className="flex-1 min-w-0 px-2 py-1 text-xs bg-white dark:bg-slate-900 border border-amber-400 rounded"
+                              />
+                              <button
+                                type="button"
+                                disabled={articleCatBusy}
+                                onClick={() => void handleRenameArticleCategory(cat)}
+                                title="Simpan perubahan nama"
+                                className="p-1.5 bg-emerald-600 text-white rounded hover:bg-emerald-500 disabled:opacity-50 cursor-pointer shrink-0"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={articleCatBusy}
+                                onClick={() => setEditingArticleCatOld(null)}
+                                title="Batal"
+                                className="p-1.5 bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 rounded cursor-pointer shrink-0"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                  {cat}
+                                </p>
+                                <p className="text-[11px] text-slate-500">{artCount} artikel</p>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={articleCatBusy}
+                                  onClick={() => {
+                                    setEditingArticleCatOld(cat);
+                                    setEditingArticleCatVal(cat);
+                                    setArticleCatMsg(null);
+                                  }}
+                                  title="Ubah nama kategori"
+                                  className="p-1.5 text-slate-500 hover:text-amber-700 hover:bg-amber-50 dark:text-slate-400 dark:hover:bg-slate-800 rounded cursor-pointer"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={articleCatBusy || activeArticleCategories.length <= 1}
+                                  onClick={() => void handleDeleteArticleCategory(cat)}
+                                  title="Hapus kategori"
+                                  className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 dark:text-slate-400 dark:hover:bg-red-950/60 disabled:opacity-30 rounded cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      maxLength={SCHEMA_LIMITS.ARTICLE_CATEGORY_MAX}
+                      value={newArticleCatName}
+                      onChange={(e) => setNewArticleCatName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleAddArticleCategory();
+                        }
+                      }}
+                      placeholder="Nama kategori baru (mis. Liputan Tepian, Tokoh & Tradisi)..."
+                      className="flex-1 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      disabled={
+                        articleCatBusy ||
+                        newArticleCatName.trim().length < SCHEMA_LIMITS.ARTICLE_CATEGORY_MIN
+                      }
+                      onClick={() => void handleAddArticleCategory()}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-40 rounded-lg cursor-pointer shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Tambah Kategori</span>
+                    </button>
+                  </div>
+
+                  {articleCatMsg && (
+                    <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{articleCatMsg}</span>
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {['Semua', ...articleCategoryOptions].map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setAdminArticleCatFilter(cat)}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+                      adminArticleCatFilter === cat
+                        ? 'bg-theme-primary border-transparent'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+
+              {filteredAdminArticles.length === 0 ? (
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center">
                   <Newspaper className="w-8 h-8 text-slate-400 mx-auto mb-2" />
                   <p className="text-sm text-slate-600 dark:text-slate-400">
-                    Belum ada artikel media.
+                    Belum ada artikel media pada kategori ini.
                   </p>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {articles.map((a) => (
+                  {filteredAdminArticles.map((a) => (
                     <div
                       key={a.id}
                       className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col justify-between"
@@ -2627,6 +2997,24 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
           onSavedPortalSettings={(next) => {
             setPortalSettings(next);
             void refreshPublicPortal();
+          }}
+        />
+      )}
+
+      {/* DATABASE QUOTA & BACKUP TAB */}
+      {activeTab === 'database' && (
+        <DatabaseQuotaBackupPanel
+          firebaseSignedIn={Boolean(firebaseUser?.emailVerified)}
+          fbHealth={fbHealth}
+          fbHealthLoading={fbHealthLoading}
+          fbSyncBusy={fbSyncBusy}
+          fbSyncStage={fbSyncStage}
+          fbSyncResult={fbSyncResult}
+          fbSyncError={fbSyncError}
+          onRefreshFirebaseHealth={handleRefreshFirebaseHealth}
+          onSyncAllToFirebase={handleSyncAllToFirebase}
+          onRestoredData={async () => {
+            await refreshPublicPortal();
           }}
         />
       )}
@@ -3747,22 +4135,53 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                   className="w-full px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium mb-1">Kategori</label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <label className="block text-sm font-medium">Kategori</label>
                   <select
                     value={artCategory}
                     onChange={(e) => setArtCategory(e.target.value as ArticleCategory)}
                     className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                   >
-                    {ARTICLE_CATEGORIES.map((c) => (
+                    {(articleCategoryOptions.includes(artCategory)
+                      ? articleCategoryOptions
+                      : [artCategory, ...articleCategoryOptions].filter(Boolean)
+                    ).map((c) => (
                       <option key={c} value={c}>
                         {c}
                       </option>
                     ))}
                   </select>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      maxLength={SCHEMA_LIMITS.ARTICLE_CATEGORY_MAX}
+                      value={quickNewArticleCat}
+                      onChange={(e) => setQuickNewArticleCat(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleQuickAddArticleCategoryInModal();
+                        }
+                      }}
+                      placeholder="Kategori baru..."
+                      className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      disabled={
+                        quickArticleCatBusy ||
+                        quickNewArticleCat.trim().length < SCHEMA_LIMITS.ARTICLE_CATEGORY_MIN
+                      }
+                      onClick={() => void handleQuickAddArticleCategoryInModal()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-amber-500 text-slate-950 disabled:opacity-40 rounded-lg cursor-pointer shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Tambah</span>
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-end pb-2">
+                <div className="flex items-center sm:items-end pb-2">
                   <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
                     <input
                       type="checkbox"

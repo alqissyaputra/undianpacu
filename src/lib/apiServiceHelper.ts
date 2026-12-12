@@ -121,16 +121,27 @@ export async function sqlApiRequestRaw<T>(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  let res: Response;
-  try {
-    res = await fetch(path, {
+  const doFetch = async (): Promise<Response> =>
+    fetch(path, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
+
+  let res: Response;
+  try {
+    res = await doFetch();
+    if (res.status === 502 || res.status === 503) {
+      await new Promise((r) => setTimeout(r, 450));
+      res = await doFetch();
+    }
   } catch {
-    markBackendUnavailable();
-    throw new BackendUnavailableError('Tidak dapat terhubung ke server API.');
+    try {
+      await new Promise((r) => setTimeout(r, 450));
+      res = await doFetch();
+    } catch {
+      throw new BackendUnavailableError('Tidak dapat terhubung ke server API.');
+    }
   }
 
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
@@ -158,17 +169,22 @@ export async function sqlApiRequestRaw<T>(
     res.status === 404 &&
     (!isJson || CORE_STATIC_MISSING_PREFIXES.some((prefix) => path.startsWith(prefix)));
 
-  const missingExpressApi =
+  const staticHostMissingApi =
     res.status === 405 ||
     res.status === 501 ||
     isCoreRoute404 ||
-    (res.ok && !isJson) ||
-    (res.status >= 502 && !isJson);
+    (res.ok && !isJson);
 
-  if (missingExpressApi) {
+  if (staticHostMissingApi) {
     markBackendUnavailable();
     throw new BackendUnavailableError(
       `Endpoint server API tidak tersedia pada host ini (${res.status}).`
+    );
+  }
+
+  if (res.status >= 502 && !isJson) {
+    throw new BackendUnavailableError(
+      `Server API sedang memulai ulang (${res.status}).`
     );
   }
 

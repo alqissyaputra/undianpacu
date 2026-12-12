@@ -38,6 +38,7 @@ import {
   resetAutoSyncGuard,
   scheduleAdminBackgroundFirebaseSync,
 } from '../lib/firebaseSync';
+import { trackFirestoreRealtimeUnits } from '../lib/firestoreUsageTracker';
 import { BOOTSTRAPPED_ADMIN_EMAIL, UserProfile } from '../types/models';
 import { useTheme } from './ThemeContext';
 
@@ -64,7 +65,7 @@ interface AuthContextValue {
   signingIn: boolean;
   signInWithGoogle: () => Promise<void>;
   signInWithPassword: (displayName: string, password: string) => Promise<void>;
-  registerWithPassword: (displayName: string, password: string) => Promise<void>;
+  registerWithPassword: (displayName: string, password: string, phone: string) => Promise<void>;
   bootstrapAdminWithPassword: (displayName: string, password: string) => Promise<void>;
   signInAdminWithPassword: (displayName: string, password: string) => Promise<void>;
   retryAuthSync: () => Promise<void>;
@@ -190,8 +191,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         synced = await fetchSyncState();
       } catch (firstErr) {
-        if (isUnavailable(firstErr)) {
-          markBackendUnavailable();
+        if (isStaticDeployment()) {
           setStaticFallbackMode(true);
           const fsUser = await ensureFirestoreUserDoc();
           setProfile(fsUser);
@@ -203,15 +203,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         try {
           synced = await fetchSyncState();
         } catch (secondErr) {
-          if (isUnavailable(secondErr)) {
-            markBackendUnavailable();
+          if (isUnavailable(secondErr) || isUnavailable(firstErr)) {
             setStaticFallbackMode(true);
             const fsUser = await ensureFirestoreUserDoc();
             setProfile(fsUser);
             setAuthError(null);
             return;
           }
-          throw firstErr;
+          throw secondErr;
         }
       }
 
@@ -299,6 +298,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const unsubUser = onSnapshot(
       doc(db, 'users', firebaseUser.uid),
       (snap) => {
+        trackFirestoreRealtimeUnits(1);
         if (!snap.exists()) return;
         const d = snap.data() as Record<string, unknown>;
         setProfile({
@@ -337,7 +337,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let firstEventsSnap = true;
     const unsubEvents = onSnapshot(
       query(collection(db, 'events'), limit(100)),
-      () => {
+      (snap) => {
+        trackFirestoreRealtimeUnits(Math.max(1, snap.docChanges().length));
         if (firstEventsSnap) {
           firstEventsSnap = false;
           return;
@@ -352,7 +353,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let firstMatchesSnap = true;
     const unsubMatches = onSnapshot(
       query(collection(db, 'matches'), limit(300)),
-      () => {
+      (snap) => {
+        trackFirestoreRealtimeUnits(Math.max(1, snap.docChanges().length));
         if (firstMatchesSnap) {
           firstMatchesSnap = false;
           return;
@@ -446,12 +448,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const registerWithPassword = useCallback(
-    async (displayName: string, password: string) => {
+    async (displayName: string, password: string, phone: string) => {
       setAuthError(null);
       setAuthNotice(null);
       setSigningIn(true);
       try {
-        const res = await registerWithNamePassword(displayName, password);
+        const res = await registerWithNamePassword(displayName, password, phone);
         await applyPasswordAuthResult(
           res,
           'Akun berhasil dibuat. Menunggu persetujuan (ACC) Administrator untuk akses penuh.'

@@ -17,6 +17,7 @@ import {
   formatJalurAsal,
   getAdminOverviewDb,
   getDataVersion,
+  getDatabaseStatsDb,
   getEventDrawDb,
   getFirebaseExportPayloadDb,
   getHeadToHeadDb,
@@ -50,6 +51,7 @@ import {
   recalculateAllJalurPointsDb,
   removeJalurFromSubsequentRoundsDb,
   resolveMatchPredictionsDb,
+  restoreDatabaseBackupDb,
   rewardRedemptions,
   rounds,
   saveLandingConfigDb,
@@ -135,7 +137,17 @@ function getGeminiClient(): GoogleGenAI {
   return geminiClient;
 }
 
-const PORT = Number(process.env.PORT) || 3000;
+function resolveServerPort(): number {
+  const idx = process.argv.indexOf('--port');
+  if (idx !== -1 && process.argv[idx + 1]) {
+    const cliPort = Number(process.argv[idx + 1]);
+    if (Number.isInteger(cliPort) && cliPort > 0) return cliPort;
+  }
+  const envPort = Number(process.env.PORT);
+  return Number.isInteger(envPort) && envPort > 0 ? envPort : 3000;
+}
+
+const PORT = resolveServerPort();
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'alkissaputra@gmail.com').trim().toLowerCase();
 
 function sendRouteError(res: express.Response, err: unknown, fallbackMessage: string): void {
@@ -421,11 +433,30 @@ function parseTukangArray(raw: unknown): TukangMember[] {
 }
 
 async function startServer(): Promise<void> {
-  await seedInitialDataIfEmptyDb();
+  const seedReady = seedInitialDataIfEmptyDb().catch((err) => {
+    console.error('Initial database seed error:', err);
+  });
 
   const app = express();
   app.set('trust proxy', true);
-  app.use(express.json({ limit: '2mb' }));
+  const defaultJsonParser = express.json({ limit: '2mb' });
+  const largeBackupJsonParser = express.json({ limit: '25mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/admin/database-restore') {
+      largeBackupJsonParser(req, res, next);
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  app.use('/api', async (_req, _res, next) => {
+    await seedReady;
+    next();
+  });
 
   // --- Public Pre-Login Config & Portal Routes ---
 
@@ -530,9 +561,15 @@ async function startServer(): Promise<void> {
 
     const rawName = cleanStr(req.body?.displayName, LIMITS.DISPLAY_NAME_MAX).replace(/\s+/g, ' ');
     const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+    const rawPhone = cleanStr(req.body?.phone, LIMITS.PHONE_MAX).replace(/\s+/g, ' ');
+    const digitsCount = rawPhone.replace(/\D/g, '').length;
 
     if (rawName.length < 2) {
       res.status(400).json({ error: 'Nama pengguna minimal 2 karakter.' });
+      return;
+    }
+    if (digitsCount < 8 || !/^[0-9+\-\s()]{8,24}$/.test(rawPhone)) {
+      res.status(400).json({ error: 'Nomor HP wajib diisi dengan benar (minimal 8 angka).' });
       return;
     }
     if (rawPassword.length < 4 || rawPassword.length > 128) {
@@ -541,7 +578,7 @@ async function startServer(): Promise<void> {
     }
 
     try {
-      const created = await registerPasswordUserDb(rawName, hashPassword(rawPassword));
+      const created = await registerPasswordUserDb(rawName, hashPassword(rawPassword), rawPhone);
       const version = await bumpDataVersion();
       const token = issuePasswordSessionToken(created.uid, created.displayName);
       res.status(201).json({
@@ -1113,6 +1150,27 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.get('/api/admin/database-stats', requireAdmin, async (_req, res) => {
+    try {
+      const stats = await getDatabaseStatsDb();
+      res.json(stats);
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memeriksa statistik & kuota database.');
+    }
+  });
+
+  app.post('/api/admin/database-restore', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const result = await restoreDatabaseBackupDb(req.body, {
+        uid: req.dbUser!.uid,
+        displayName: req.dbUser!.displayName,
+      });
+      res.json(result);
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memulihkan backup database.');
+    }
+  });
+
   app.put('/api/admin/landing', requireAdmin, async (req: AuthRequest, res) => {
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
     const brandTitle = cleanStr(body.brandTitle, LIMITS.LANDING_BRAND_MAX);
@@ -1673,6 +1731,9 @@ async function startServer(): Promise<void> {
       const kecamatanAsal = cleanStr(item?.kecamatanAsal, LIMITS.KECAMATAN_MAX);
       const kabupatenAsal = cleanStr(item?.kabupatenAsal, LIMITS.KABUPATEN_MAX);
       const alamatSingkat = cleanStr(item?.alamatSingkat || '', LIMITS.ALAMAT_SINGKAT_MAX);
+      const rawFoto = cleanStr(item?.fotoUrl || '', LIMITS.IMAGE_URL_MAX);
+      const fotoUrl = rawFoto && isSafeImageUrl(rawFoto) ? rawFoto : '';
+      const daftarTukang = parseTukangArray(item?.daftarTukang);
 
       if (
         namaJalur.length < LIMITS.JALUR_NAME_MIN ||
@@ -1692,8 +1753,8 @@ async function startServer(): Promise<void> {
         kecamatanAsal,
         kabupatenAsal,
         alamatSingkat,
-        fotoUrl: '',
-        daftarTukang: [],
+        fotoUrl,
+        daftarTukang,
         totalPoints: 0,
         totalWins: 0,
         totalEvents: 0,
@@ -3584,7 +3645,7 @@ async function startServer(): Promise<void> {
   // Media Articles CRUD & Match Result Auto News Generator
   app.post('/api/admin/articles', requireAdmin, async (req: AuthRequest, res) => {
     const title = cleanStr(req.body?.title, LIMITS.ARTICLE_TITLE_MAX);
-    const category = req.body?.category as ArticleCategory;
+    const category = cleanStr(req.body?.category, LIMITS.ARTICLE_CATEGORY_MAX);
     const summary = cleanStr(req.body?.summary || '', LIMITS.ARTICLE_SUMMARY_MAX);
     const content = cleanStr(req.body?.content, LIMITS.ARTICLE_CONTENT_MAX);
     const imageUrl = cleanStr(req.body?.imageUrl || '', LIMITS.IMAGE_URL_MAX);
@@ -3593,7 +3654,7 @@ async function startServer(): Promise<void> {
     if (
       title.length < LIMITS.ARTICLE_TITLE_MIN ||
       content.length < LIMITS.ARTICLE_CONTENT_MIN ||
-      !['Berita', 'Opini', 'Sejarah/Budaya'].includes(category) ||
+      category.length < LIMITS.ARTICLE_CATEGORY_MIN ||
       !isSafeImageUrl(imageUrl)
     ) {
       res.status(400).json({ error: 'Judul, kategori, atau isi artikel tidak valid.' });
@@ -3628,6 +3689,16 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'ID artikel tidak valid.' });
       return;
     }
+    const incomingCat =
+      req.body?.category !== undefined
+        ? cleanStr(req.body.category, LIMITS.ARTICLE_CATEGORY_MAX)
+        : null;
+    if (incomingCat !== null && incomingCat.length < LIMITS.ARTICLE_CATEGORY_MIN) {
+      res.status(400).json({
+        error: `Kategori artikel minimal ${LIMITS.ARTICLE_CATEGORY_MIN} karakter.`,
+      });
+      return;
+    }
     try {
       const existing = await db.select().from(articles).where(eq(articles.id, id)).limit(1);
       if (!existing[0]) {
@@ -3638,9 +3709,7 @@ async function startServer(): Promise<void> {
         .update(articles)
         .set({
           title: req.body?.title ? cleanStr(req.body.title, LIMITS.ARTICLE_TITLE_MAX) : existing[0].title,
-          category: ['Berita', 'Opini', 'Sejarah/Budaya'].includes(req.body?.category)
-            ? req.body.category
-            : existing[0].category,
+          category: incomingCat ?? existing[0].category,
           summary:
             req.body?.summary !== undefined
               ? cleanStr(req.body.summary, LIMITS.ARTICLE_SUMMARY_MAX)
@@ -3744,9 +3813,20 @@ async function startServer(): Promise<void> {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Undian Pacu server berjalan di http://0.0.0.0:${PORT}`);
   });
+  server.on('error', (err) => {
+    console.error('HTTP server listen error:', err);
+  });
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled Promise Rejection:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('Uncaught Exception:', err);
+});
 
 void startServer();

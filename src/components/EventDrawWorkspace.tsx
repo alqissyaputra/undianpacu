@@ -38,6 +38,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import { useAuth } from '../context/AuthContext';
 import {
   adminImportEventDraw,
@@ -1103,7 +1104,7 @@ export function EventDrawWorkspace({
     const isBayChoice = editKananChoice === '__BAY__';
     const kananId = !isBayChoice ? editKananChoice : '';
     if (editKiriId && kananId && editKiriId === kananId) {
-      setActionError('Jalan Kiri dan Jalur Kanan tidak boleh sama.');
+      setActionError('Jalan Kiri dan Jalan Kanan tidak boleh sama.');
       return;
     }
 
@@ -1185,6 +1186,54 @@ export function EventDrawWorkspace({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+      try {
+        const buffer = await file.arrayBuffer();
+        const workbook = XLSX.read(buffer, { type: 'array' });
+        const firstSheet = workbook.SheetNames[0];
+        if (!firstSheet) {
+          setActionError('File Excel undian tidak memiliki sheet yang terbaca.');
+          return;
+        }
+        const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets[firstSheet], {
+          defval: '',
+        });
+        const mapped = rows.map((row, idx) => {
+          const norm: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(row)) {
+            norm[k.toLowerCase().replace(/[^a-z0-9]/g, '')] = v;
+          }
+          const hilir = Number(norm.hilir || norm.matchorder || norm.no || idx + 1) || idx + 1;
+          const kiri = String(
+            norm.jalurkiri || norm.jalankiri || norm.kiri || norm.namajalurkiri || ''
+          ).trim();
+          const kanan = String(
+            norm.jalurkanan || norm.jalankanan || norm.kanan || norm.namajalurkanan || ''
+          ).trim();
+          const menang = String(norm.pemenang || norm.menang || norm.winnerside || 'none')
+            .trim()
+            .toLowerCase();
+          const ket = String(norm.keterangan || norm.catatan || norm.note || '').trim();
+          return {
+            matchOrder: hilir,
+            jalurKiriName: kiri,
+            jalurKananName: kanan,
+            isBay: /^bay$/i.test(kanan),
+            winnerSide: menang,
+            keterangan: ket,
+          };
+        });
+        const jsonPreview = JSON.stringify(mapped, null, 2);
+        setImportText(jsonPreview);
+        setParsedImportRows(parseDrawImportText(jsonPreview, allJalur));
+      } catch (err) {
+        setActionError(
+          err instanceof Error ? `Gagal membaca Excel undian: ${err.message}` : 'File Excel tidak valid.'
+        );
+      }
+      return;
+    }
     const text = await file.text();
     setImportText(text);
     setParsedImportRows(parseDrawImportText(text, allJalur));
@@ -1257,7 +1306,7 @@ export function EventDrawWorkspace({
         ? allJalur.find((j) => j.id === manualKananChoice) || null
         : null;
     if (kiri && kanan && kanan.id === kiri.id) {
-      setActionError('Jalan Kiri dan Jalur Kanan tidak boleh sama.');
+      setActionError('Jalan Kiri dan Jalan Kanan tidak boleh sama.');
       return;
     }
 
@@ -2578,7 +2627,7 @@ export function EventDrawWorkspace({
                                   <button
                                     type="button"
                                     onClick={() => onOpenJalurProfile?.(match.jalurKiriId)}
-                                    className={`font-display text-sm sm:text-base font-extrabold text-left hover:underline cursor-pointer break-words ${
+                                    className={`font-jalur text-base sm:text-lg font-extrabold text-left hover:underline cursor-pointer break-words ${
                                       kiriWon
                                         ? 'text-emerald-700 dark:text-emerald-400'
                                         : 'text-slate-900 dark:text-white'
@@ -2629,9 +2678,14 @@ export function EventDrawWorkspace({
                                   Segitiga
                                 </span>
                               )}
-                              <span className="font-display text-xl sm:text-2xl font-extrabold text-theme-primary tabular-nums">
-                                {match.matchOrder}
-                              </span>
+                              <div className="flex flex-col items-center leading-none">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                                  Hilir ke
+                                </span>
+                                <span className="font-display text-2xl sm:text-3xl font-extrabold text-theme-primary tabular-nums mt-0.5">
+                                  {match.matchOrder}
+                                </span>
+                              </div>
                               {onInspectHeadToHead && !match.isBay && hasKiri && hasKanan && (
                                 <button
                                   type="button"
@@ -2699,7 +2753,7 @@ export function EventDrawWorkspace({
                                   <button
                                     type="button"
                                     onClick={() => onOpenJalurProfile?.(match.jalurKananId)}
-                                    className={`font-display text-sm sm:text-base font-extrabold text-left hover:underline cursor-pointer break-words ${
+                                    className={`font-jalur text-base sm:text-lg font-extrabold text-left hover:underline cursor-pointer break-words ${
                                       kananWon
                                         ? 'text-emerald-700 dark:text-emerald-400'
                                         : 'text-slate-900 dark:text-white'
@@ -2839,19 +2893,23 @@ export function EventDrawWorkspace({
                                       </button>
                                     ) : (
                                       match.winnerSide === 'none' && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            void handleToggleRacing(match.id, !match.isRacing)
-                                          }
-                                          className={`px-2 py-1 text-[11px] font-semibold rounded border cursor-pointer ${
+                                        <label
+                                          className={`inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-semibold rounded border cursor-pointer select-none ${
                                             isCurrentlyRacing
-                                              ? 'bg-red-600 text-white border-red-600'
-                                              : 'border-slate-300 dark:border-slate-700'
+                                              ? 'bg-red-600 text-white border-red-600 shadow-sm'
+                                              : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
                                           }`}
                                         >
-                                          Pacu
-                                        </button>
+                                          <input
+                                            type="checkbox"
+                                            checked={isCurrentlyRacing}
+                                            onChange={() =>
+                                              void handleToggleRacing(match.id, !match.isRacing)
+                                            }
+                                            className="w-3.5 h-3.5 accent-amber-300 cursor-pointer"
+                                          />
+                                          <span>Sedang Berpacu</span>
+                                        </label>
                                       )
                                     )}
                                     <button
@@ -2924,6 +2982,12 @@ export function EventDrawWorkspace({
               {currentRoundMatches.map((match) => {
                 const hasKiri = Boolean(match.jalurKiriId);
                 const hasKanan = Boolean(match.jalurKananId);
+                const isCurrentlyRacing =
+                  Boolean(match.isRacing) &&
+                  !match.isBay &&
+                  hasKiri &&
+                  hasKanan &&
+                  match.winnerSide === 'none';
                 const kiriWon =
                   match.winnerSide === 'kiri' || (match.winnerSide === 'bay' && hasKiri);
                 const kananWon = match.winnerSide === 'kanan';
@@ -2941,21 +3005,46 @@ export function EventDrawWorkspace({
                 return (
                   <div
                     key={match.id}
-                    className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-3"
+                    className={`rounded-xl p-4 sm:p-5 space-y-3 border transition-all ${
+                      isCurrentlyRacing
+                        ? 'animate-racing-glow bg-amber-50/50 dark:bg-amber-950/20 border-amber-400 shadow-lg -translate-y-0.5'
+                        : 'bg-white dark:bg-[#0F172A] border-slate-200 dark:border-slate-800'
+                    }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 border-b border-slate-200 dark:border-slate-800 pb-2">
-                      <span className="font-mono font-bold text-theme-accent">
-                        Hilir #{match.matchOrder} · Putaran {match.roundNumber}
-                        {matchTypeTag ? ` · ${matchTypeTag}` : ''}
-                      </span>
-                      <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                        {match.winnerSide !== 'none'
-                          ? `${isCabutUndiOnly ? 'Juara 3 Undi' : 'Pemenang'}: ${match.winnerJalurName}`
-                          : isCabutUndiOnly
-                          ? 'Tidak Hilir · Cabut Undi'
-                          : match.isRacing
-                          ? 'Sedang Berpacu'
-                          : 'Terjadwal'}
+                      <div className="flex items-center gap-2.5">
+                        <div className="inline-flex flex-col items-center px-2.5 py-1 rounded-lg bg-theme-soft border border-slate-200 dark:border-slate-800 leading-none">
+                          <span className="text-[9px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                            Hilir ke
+                          </span>
+                          <span className="font-display text-lg font-extrabold text-theme-primary tabular-nums mt-0.5">
+                            {match.matchOrder}
+                          </span>
+                        </div>
+                        <span className="font-mono font-bold text-theme-accent">
+                          Putaran {match.roundNumber}
+                          {matchTypeTag ? ` · ${matchTypeTag}` : ''}
+                        </span>
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1.5 font-semibold ${
+                          isCurrentlyRacing
+                            ? 'text-red-600 dark:text-amber-300 font-bold'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {isCurrentlyRacing && (
+                          <span className="w-2 h-2 rounded-full bg-red-600 animate-racing-lamp" />
+                        )}
+                        <span>
+                          {match.winnerSide !== 'none'
+                            ? `${isCabutUndiOnly ? 'Juara 3 Undi' : 'Pemenang'}: ${match.winnerJalurName}`
+                            : isCabutUndiOnly
+                            ? 'Tidak Hilir · Cabut Undi'
+                            : isCurrentlyRacing
+                            ? 'Sedang Berpacu'
+                            : 'Terjadwal'}
+                        </span>
                       </span>
                     </div>
 
@@ -2967,7 +3056,7 @@ export function EventDrawWorkspace({
                             <button
                               type="button"
                               onClick={() => onOpenJalurProfile?.(match.jalurKiriId)}
-                              className={`font-display text-base font-extrabold hover:underline text-left cursor-pointer ${
+                              className={`font-jalur text-base sm:text-lg font-extrabold hover:underline text-left cursor-pointer ${
                                 kiriWon ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-white'
                               }`}
                             >
@@ -2993,7 +3082,7 @@ export function EventDrawWorkspace({
                             <button
                               type="button"
                               onClick={() => onOpenJalurProfile?.(match.jalurKananId)}
-                              className={`font-display text-base font-extrabold hover:underline text-left cursor-pointer ${
+                              className={`font-jalur text-base sm:text-lg font-extrabold hover:underline text-left cursor-pointer ${
                                 kananWon ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-white'
                               }`}
                             >
@@ -3045,7 +3134,7 @@ export function EventDrawWorkspace({
                         )}
                         {!match.isBay && hasKiri && hasKanan && (
                           <>
-                            {isCabutUndiOnly && (
+                            {isCabutUndiOnly ? (
                               <button
                                 type="button"
                                 disabled={busyAction}
@@ -3055,6 +3144,26 @@ export function EventDrawWorkspace({
                                 <Shuffle className="w-3.5 h-3.5" />
                                 <span>Acak Undi</span>
                               </button>
+                            ) : (
+                              match.winnerSide === 'none' && (
+                                <label
+                                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer select-none ${
+                                    isCurrentlyRacing
+                                      ? 'bg-red-600 text-white border-red-600'
+                                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={isCurrentlyRacing}
+                                    onChange={() =>
+                                      void handleToggleRacing(match.id, !match.isRacing)
+                                    }
+                                    className="w-3.5 h-3.5 accent-amber-300 cursor-pointer"
+                                  />
+                                  <span>Sedang Berpacu</span>
+                                </label>
+                              )
                             )}
                             <button
                               type="button"
@@ -3320,11 +3429,11 @@ export function EventDrawWorkspace({
                       <tr key={m.id}>
                         <td className="py-2.5 px-4">
                           <span
-                            className={
+                            className={`font-jalur text-sm sm:text-base font-extrabold ${
                               kiriWon
-                                ? 'font-bold text-emerald-700 dark:text-emerald-400'
-                                : 'font-semibold text-slate-900 dark:text-white'
-                            }
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-slate-900 dark:text-white'
+                            }`}
                           >
                             {m.jalurKiriName || 'Belum Cabut Undi'}
                           </span>
@@ -3348,17 +3457,22 @@ export function EventDrawWorkspace({
                               Juara 2
                             </span>
                           )}
-                          {m.matchOrder}
+                          <span className="block text-[9px] font-sans font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 leading-none">
+                            Hilir ke
+                          </span>
+                          <span className="block font-display text-lg sm:text-xl font-extrabold leading-tight">
+                            {m.matchOrder}
+                          </span>
                         </td>
                         <td className="py-2.5 px-4">
                           <span
-                            className={
+                            className={`font-jalur text-sm sm:text-base font-extrabold ${
                               kananWon
-                                ? 'font-bold text-emerald-700 dark:text-emerald-400'
+                                ? 'text-emerald-700 dark:text-emerald-400'
                                 : m.isBay
-                                ? 'font-semibold text-amber-600'
-                                : 'font-semibold text-slate-900 dark:text-white'
-                            }
+                                ? 'text-amber-600'
+                                : 'text-slate-900 dark:text-white'
+                            }`}
                           >
                             {m.isBay ? 'BAY (Tanpa Lawan)' : m.jalurKananName || 'Belum Cabut Undi'}
                           </span>
@@ -3384,15 +3498,15 @@ export function EventDrawWorkspace({
                     <span>Import Hasil Undian ke Putaran {selectedRoundNum} (Admin)</span>
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Tempel teks baris (misal: &ldquo;1. Tuah Keramat vs Siposan Rimbo | kiri&rdquo;) atau unggah file .txt / .csv / .json.
+                    Tempel teks baris (misal: &ldquo;1. Tuah Keramat vs Siposan Rimbo | kiri&rdquo;) atau unggah file Excel (.xlsx/.xls), .csv, .txt, atau .json.
                   </p>
                 </div>
                 <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800">
                   <Upload className="w-3.5 h-3.5 text-theme-accent" />
-                  <span>Pilih File (.txt/.csv/.json)</span>
+                  <span>Pilih File (.xlsx/.csv/.json/.txt)</span>
                   <input
                     type="file"
-                    accept=".txt,.csv,.json"
+                    accept=".txt,.csv,.json,.xlsx,.xls"
                     onChange={(e) => void handleImportFile(e)}
                     className="hidden"
                   />

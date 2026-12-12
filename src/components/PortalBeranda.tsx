@@ -22,6 +22,7 @@ import { LeaderboardEntry, PortalStatsSummary } from '../lib/apiService';
 import {
   Article,
   ArticleCategory,
+  DEFAULT_ARTICLE_CATEGORIES,
   Jalur,
   LandingConfig,
   PacuEvent,
@@ -165,6 +166,30 @@ export function PortalBeranda({
       totalPredictions: predictions.length,
     };
   }, [allMatches, jalur, predictions]);
+
+  const articleCategoryOptions = useMemo(() => {
+    const base =
+      portalSettings.articleCategories && portalSettings.articleCategories.length > 0
+        ? portalSettings.articleCategories
+        : DEFAULT_ARTICLE_CATEGORIES;
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const c of [...base, ...articles.map((a) => a.category)]) {
+      const clean = (c || '').trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
+    return out;
+  }, [portalSettings.articleCategories, articles]);
+
+  useEffect(() => {
+    if (articleCategory !== 'Semua' && !articleCategoryOptions.includes(articleCategory)) {
+      setArticleCategory('Semua');
+    }
+  }, [articleCategory, articleCategoryOptions]);
 
   const filteredArticles = useMemo(() => {
     if (articleCategory === 'Semua') return articles;
@@ -741,7 +766,7 @@ export function PortalBeranda({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {(['Semua', 'Berita', 'Opini', 'Sejarah/Budaya'] as const).map((cat) => (
+            {['Semua', ...articleCategoryOptions].map((cat) => (
               <button
                 key={cat}
                 type="button"

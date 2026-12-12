@@ -52,6 +52,7 @@ import {
   normalizePortalSettingsConfig,
 } from '../types/models';
 import { auth, db, handleFirestoreError, OperationType, toMillis } from './firebase';
+import { trackFirestoreReadUnits } from './firestoreUsageTracker';
 import { buildSeedArticles, buildSeedEventsAndDraws, buildSeedJalur } from './seedData';
 import { computeAutoPodiumFromMatches } from './podiumUtils';
 import { SCHEMA_LIMITS, isSafeImageUrl, sanitizeString } from './validation';
@@ -277,12 +278,11 @@ function mapSuggestionDoc(id: string, d: Record<string, unknown>): Suggestion {
 }
 
 function mapArticleDoc(id: string, d: Record<string, unknown>): Article {
+  const rawCat = String(d.category || '').trim().slice(0, SCHEMA_LIMITS.ARTICLE_CATEGORY_MAX);
   return {
     id,
     title: String(d.title || ''),
-    category: (['Berita', 'Opini', 'Sejarah/Budaya'].includes(String(d.category))
-      ? d.category
-      : 'Berita') as ArticleCategory,
+    category: rawCat.length >= SCHEMA_LIMITS.ARTICLE_CATEGORY_MIN ? rawCat : 'Berita',
     summary: String(d.summary || ''),
     content: String(d.content || ''),
     imageUrl: String(d.imageUrl || ''),
@@ -607,6 +607,16 @@ export async function fsFetchPublicPortalData() {
     getDocs(query(collection(db, 'articles'), where('published', '==', true), limit(50))).catch(() => null),
   ]);
 
+  trackFirestoreReadUnits(
+    4 +
+      (evSnap?.size || 0) +
+      (jSnap?.size || 0) +
+      (mSnap?.size || 0) +
+      (pSnap?.size || 0) +
+      (annSnap?.size || 0) +
+      (artSnap?.size || 0)
+  );
+
   const portalSettings: PortalSettingsConfig = normalizePortalSettingsConfig(portalCfg);
 
   let eventsList = evSnap
@@ -723,6 +733,18 @@ export async function fsFetchPortalData(isAdmin = false) {
     fsFetchThemeConfig(),
     fsFetchPortalSettings(),
   ]);
+
+  trackFirestoreReadUnits(
+    3 +
+      evSnap.size +
+      jSnap.size +
+      mSnap.size +
+      pSnap.size +
+      annSnap.size +
+      artSnap.size +
+      (predSnap?.size || 0) +
+      (uSnap?.size || 0)
+  );
 
   const eventsList = evSnap.docs
     .map((d) => mapEventDoc(d.id, d.data() as Record<string, unknown>))
@@ -947,6 +969,18 @@ export async function fsFetchAdminOverview() {
     fsFetchThemeConfig(),
     fsFetchPortalSettings(),
   ]);
+
+  trackFirestoreReadUnits(
+    5 +
+      uSnap.size +
+      evSnap.size +
+      jSnap.size +
+      pSnap.size +
+      annSnap.size +
+      logSnap.size +
+      (suggSnap?.size || 0) +
+      (artSnap?.size || 0)
+  );
 
   return {
     users: uSnap.docs
@@ -1291,6 +1325,8 @@ export async function fsBulkImportJalur(
     kecamatanAsal: string;
     kabupatenAsal: string;
     alamatSingkat?: string;
+    fotoUrl?: string;
+    daftarTukang?: TukangMember[];
   }>
 ): Promise<number> {
   const actor = requireCurrentFirebaseUid();
@@ -1303,8 +1339,8 @@ export async function fsBulkImportJalur(
       kecamatanAsal: sanitizeString(item.kecamatanAsal, SCHEMA_LIMITS.KECAMATAN_MAX),
       kabupatenAsal: sanitizeString(item.kabupatenAsal, SCHEMA_LIMITS.KABUPATEN_MAX),
       alamatSingkat: sanitizeString(item.alamatSingkat || '', SCHEMA_LIMITS.ALAMAT_SINGKAT_MAX),
-      fotoUrl: '',
-      daftarTukang: [],
+      fotoUrl: sanitizeString(item.fotoUrl || '', SCHEMA_LIMITS.IMAGE_URL_MAX),
+      daftarTukang: parseTukangArray(item.daftarTukang),
       totalPoints: 0,
       totalWins: 0,
       totalEvents: 0,
@@ -1453,71 +1489,72 @@ export async function fsCreatePacuEvent(input: {
   const actor = requireCurrentFirebaseUid();
   const id = newClientId('evt');
   const roundId = newClientId('rnd');
-  const estimated = Math.max(0, Math.min(500, Math.round(Number(input.estimatedJalurCount) || 0)));
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'events', id), {
-    namaIven: sanitizeString(input.namaIven, SCHEMA_LIMITS.EVENT_NAME_MAX),
-    lokasi: sanitizeString(input.lokasi, SCHEMA_LIMITS.LOKASI_MAX),
-    tanggalMulai: sanitizeString(input.tanggalMulai, SCHEMA_LIMITS.DATE_MAX),
-    tanggalSelesai: sanitizeString(input.tanggalSelesai || input.tanggalMulai, SCHEMA_LIMITS.DATE_MAX),
-    fotoUrl: sanitizeString(input.fotoUrl || '', SCHEMA_LIMITS.IMAGE_URL_MAX),
-    description: sanitizeString(input.description || '', SCHEMA_LIMITS.EVENT_DESC_MAX),
-    streamUrl: sanitizeString(input.streamUrl || '', 1500),
-    estimatedJalurCount: estimated,
-    bookingSlots: [],
-    eventGallery: [],
-    champions: [],
-    winPoints: Math.round(input.winPoints),
-    status: input.status,
-    currentRound: 1,
-    participantIds: [],
-    championJalurId: '',
-    championJalurName: '',
-    createdBy: actor.uid,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-  batch.set(doc(db, 'rounds', roundId), {
-    eventId: id,
-    dayNumber: 1,
-    roundNumber: 1,
-    roundName: 'Putaran 1',
-    targetJalurCount: estimated,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  if (estimated > 0) {
-    const totalHilir = Math.ceil(estimated / 2);
-    const hasOdd = estimated % 2 === 1;
-    for (let order = 1; order <= totalHilir; order += 1) {
-      const isLastBay = hasOdd && order === totalHilir;
-      batch.set(doc(db, 'matches', newClientId('mch')), {
-        eventId: id,
-        roundId,
-        roundNumber: 1,
-        matchOrder: order,
-        jalurKiriId: '',
-        jalurKiriName: '',
-        jalurKiriAsal: '',
-        jalurKananId: '',
-        jalurKananName: isLastBay ? 'BAY' : '',
-        jalurKananAsal: '',
-        isBay: isLastBay,
-        isRacing: false,
-        matchType: 'regular',
-        winnerSide: isLastBay ? 'bay' : 'none',
-        winnerJalurId: '',
-        winnerJalurName: '',
-        keterangan: '',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  }
-
   try {
-    await batch.commit();
+    const estimated = Math.max(0, Math.min(500, Math.round(Number(input.estimatedJalurCount) || 0)));
+    await setDoc(doc(db, 'events', id), {
+      namaIven: sanitizeString(input.namaIven, SCHEMA_LIMITS.EVENT_NAME_MAX),
+      lokasi: sanitizeString(input.lokasi, SCHEMA_LIMITS.LOKASI_MAX),
+      tanggalMulai: sanitizeString(input.tanggalMulai, SCHEMA_LIMITS.DATE_MAX),
+      tanggalSelesai: sanitizeString(input.tanggalSelesai || input.tanggalMulai, SCHEMA_LIMITS.DATE_MAX),
+      fotoUrl: sanitizeString(input.fotoUrl || '', SCHEMA_LIMITS.IMAGE_URL_MAX),
+      description: sanitizeString(input.description || '', SCHEMA_LIMITS.EVENT_DESC_MAX),
+      streamUrl: sanitizeString(input.streamUrl || '', 1500),
+      estimatedJalurCount: estimated,
+      bookingSlots: [],
+      eventGallery: [],
+      champions: [],
+      winPoints: Math.round(input.winPoints),
+      status: input.status,
+      currentRound: 1,
+      participantIds: [],
+      championJalurId: '',
+      championJalurName: '',
+      createdBy: actor.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await setDoc(doc(db, 'rounds', roundId), {
+      eventId: id,
+      dayNumber: 1,
+      roundNumber: 1,
+      roundName: 'Putaran 1',
+      targetJalurCount: estimated,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (estimated > 0) {
+      const batch = writeBatch(db);
+      const totalHilir = Math.ceil(estimated / 2);
+      const hasOdd = estimated % 2 === 1;
+      for (let order = 1; order <= totalHilir; order += 1) {
+        const isLastBay = hasOdd && order === totalHilir;
+        batch.set(doc(db, 'matches', newClientId('mch')), {
+          eventId: id,
+          roundId,
+          roundNumber: 1,
+          matchOrder: order,
+          jalurKiriId: '',
+          jalurKiriName: '',
+          jalurKiriAsal: '',
+          jalurKananId: '',
+          jalurKananName: isLastBay ? 'BAY' : '',
+          jalurKananAsal: '',
+          isBay: isLastBay,
+          isRacing: false,
+          matchType: 'regular',
+          winnerSide: isLastBay ? 'bay' : 'none',
+          winnerJalurId: '',
+          winnerJalurName: '',
+          keterangan: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+
     await appendFsAuditLog('Buat Iven Pacu', id, input.namaIven, `Iven "${input.namaIven}" dibuat.`);
     return id;
   } catch (err) {
@@ -2213,11 +2250,10 @@ async function fsSyncSemifinalFollowupMatches(eventId: string, roundNumber: numb
   const w2 = pick(mainCurr[1], true);
   const l2 = pick(mainCurr[1], false);
 
-  const batch = writeBatch(db);
-
   if (!nextRound) {
     const newRndId = newClientId('rnd');
-    batch.set(doc(db, 'rounds', newRndId), {
+    const roundBatch = writeBatch(db);
+    roundBatch.set(doc(db, 'rounds', newRndId), {
       eventId,
       dayNumber: currRound?.dayNumber || 1,
       roundNumber: nextRoundNum,
@@ -2226,10 +2262,11 @@ async function fsSyncSemifinalFollowupMatches(eventId: string, roundNumber: numb
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    batch.update(doc(db, 'events', eventId), {
+    roundBatch.update(doc(db, 'events', eventId), {
       currentRound: Math.max(ev.currentRound, nextRoundNum),
       updatedAt: serverTimestamp(),
     });
+    await roundBatch.commit();
     nextRound = {
       id: newRndId,
       eventId,
@@ -2241,6 +2278,8 @@ async function fsSyncSemifinalFollowupMatches(eventId: string, roundNumber: numb
       updatedAt: Date.now(),
     };
   }
+
+  const batch = writeBatch(db);
 
   const existingThird = nextMatches.find(
     (m) => m.matchType === 'perebutan_juara_3_4' || m.matchType === 'perebutan_juara_3_4_cabut_undi'
@@ -2589,10 +2628,11 @@ export async function fsCreateArticle(input: {
   const actor = requireCurrentFirebaseUid();
   const id = newClientId('art');
   const path = `articles/${id}`;
+  const cat = sanitizeString(input.category || '', SCHEMA_LIMITS.ARTICLE_CATEGORY_MAX);
   try {
     await setDoc(doc(db, 'articles', id), {
       title: sanitizeString(input.title, SCHEMA_LIMITS.ARTICLE_TITLE_MAX),
-      category: input.category,
+      category: cat.length >= SCHEMA_LIMITS.ARTICLE_CATEGORY_MIN ? cat : 'Berita',
       summary: sanitizeString(input.summary || input.content.slice(0, 180), SCHEMA_LIMITS.ARTICLE_SUMMARY_MAX),
       content: sanitizeString(input.content, SCHEMA_LIMITS.ARTICLE_CONTENT_MAX),
       imageUrl: sanitizeString(input.imageUrl || '', SCHEMA_LIMITS.IMAGE_URL_MAX),
@@ -2623,7 +2663,10 @@ export async function fsUpdateArticle(
   try {
     const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
     if (input.title !== undefined) patch.title = sanitizeString(input.title, SCHEMA_LIMITS.ARTICLE_TITLE_MAX);
-    if (input.category !== undefined) patch.category = input.category;
+    if (input.category !== undefined) {
+      const cat = sanitizeString(input.category, SCHEMA_LIMITS.ARTICLE_CATEGORY_MAX);
+      if (cat.length >= SCHEMA_LIMITS.ARTICLE_CATEGORY_MIN) patch.category = cat;
+    }
     if (input.summary !== undefined) patch.summary = sanitizeString(input.summary, SCHEMA_LIMITS.ARTICLE_SUMMARY_MAX);
     if (input.content !== undefined) patch.content = sanitizeString(input.content, SCHEMA_LIMITS.ARTICLE_CONTENT_MAX);
     if (input.imageUrl !== undefined) patch.imageUrl = sanitizeString(input.imageUrl, SCHEMA_LIMITS.IMAGE_URL_MAX);

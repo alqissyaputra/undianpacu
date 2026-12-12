@@ -251,10 +251,10 @@ export function WatermarkSettingsModal({
                   <span className="text-neutral-500">Kuanteng</span>
                 </div>
                 <div className="grid grid-cols-5 px-2 py-1.5 border-t border-stone-200 text-neutral-700 bg-white items-center">
-                  <span className="font-bold text-emerald-800 bg-emerald-50/70 px-1 rounded-l border-y border-l border-emerald-600">
+                  <span className="font-bold text-emerald-700">
                     Jalur C
                   </span>
-                  <span className="text-emerald-700 bg-emerald-50/70 px-1 rounded-r border-y border-r border-emerald-600">
+                  <span className="font-semibold text-emerald-600">
                     Cerenti
                   </span>
                   <span className="text-center font-bold" style={{ color: safePrimary }}>
@@ -387,7 +387,7 @@ export function WatermarkSettingsModal({
                   Warna Tema Ekspor PDF
                 </h3>
                 <p className="text-[11px] text-stone-600 dark:text-stone-400">
-                  Mengatur warna garis kop, header tabel, dan angka hilir. Pemenang tetap bergaris hijau.
+                  Mengatur warna garis kop, header tabel, dan angka hilir. Pemenang ditampilkan dengan teks hijau.
                 </p>
               </div>
             </div>

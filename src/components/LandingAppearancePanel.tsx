@@ -30,6 +30,7 @@ import { SCHEMA_LIMITS, validateLandingInput } from '../lib/validation';
 import DEFAULT_HERO_IMAGE_PATH from '../assets/images/pacu_hero_crimson_gold_1796619009897.jpg';
 import {
   CustomThemeColors,
+  DEFAULT_ARTICLE_CATEGORIES,
   DEFAULT_CUSTOM_THEME_COLORS,
   DEFAULT_LANDING_CONFIG,
   DEFAULT_PORTAL_SETTINGS,
@@ -80,6 +81,10 @@ export function LandingAppearancePanel({
         Array.isArray(src.tukangCategories) && src.tukangCategories.length > 0
           ? [...src.tukangCategories]
           : [...DEFAULT_TUKANG_CATEGORIES],
+      articleCategories:
+        Array.isArray(src.articleCategories) && src.articleCategories.length > 0
+          ? [...src.articleCategories]
+          : [...DEFAULT_ARTICLE_CATEGORIES],
     };
   };
 
@@ -87,6 +92,7 @@ export function LandingAppearancePanel({
     toPortalDraft(portalSettings)
   );
   const [newTukangCategory, setNewTukangCategory] = useState('');
+  const [newArticleCategory, setNewArticleCategory] = useState('');
   const [copySubTab, setCopySubTab] = useState<'nav' | 'beranda' | 'pages' | 'event' | 'jalur'>('nav');
   const [portalBusy, setPortalBusy] = useState(false);
   const [portalNotice, setPortalNotice] = useState<string | null>(null);
@@ -236,6 +242,20 @@ export function LandingAppearancePanel({
       tukangCategories: [...prev.tukangCategories, clean],
     }));
     setNewTukangCategory('');
+  };
+
+  const handleAddArticleCategory = () => {
+    const clean = newArticleCategory.trim().slice(0, 60);
+    if (clean.length < 2) return;
+    if (portalDraft.articleCategories.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      setNewArticleCategory('');
+      return;
+    }
+    setPortalDraft((prev) => ({
+      ...prev,
+      articleCategories: [...prev.articleCategories, clean],
+    }));
+    setNewArticleCategory('');
   };
 
   const handleResetAllTitlesAndCategories = async () => {
@@ -974,6 +994,74 @@ export function LandingAppearancePanel({
             </div>
           </div>
 
+          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                Kategori Artikel Media ({portalDraft.articleCategories.length}) — Klik teks untuk mengubah nama kategori:
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {portalDraft.articleCategories.map((cat, idx) => (
+                <div
+                  key={idx}
+                  className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-lg p-1.5"
+                >
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={cat}
+                    onChange={(e) => {
+                      const next = [...portalDraft.articleCategories];
+                      next[idx] = e.target.value;
+                      setPortalDraft((prev) => ({ ...prev, articleCategories: next }));
+                    }}
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded"
+                  />
+                  <button
+                    type="button"
+                    disabled={portalDraft.articleCategories.length <= 1}
+                    onClick={() =>
+                      setPortalDraft((prev) => ({
+                        ...prev,
+                        articleCategories: prev.articleCategories.filter((_, i) => i !== idx),
+                      }))
+                    }
+                    title="Hapus kategori artikel ini"
+                    className="p-1.5 text-slate-400 hover:text-red-600 disabled:opacity-30 cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <input
+                type="text"
+                maxLength={60}
+                value={newArticleCategory}
+                onChange={(e) => setNewArticleCategory(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddArticleCategory();
+                  }
+                }}
+                placeholder="Tambah kategori artikel baru (mis. Liputan Lapangan, Tokoh Adat)..."
+                className="flex-1 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+              <button
+                type="button"
+                onClick={handleAddArticleCategory}
+                disabled={newArticleCategory.trim().length < 2}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg bg-amber-500 text-slate-950 disabled:opacity-40 cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Tambah Kategori Media</span>
+              </button>
+            </div>
+          </div>
+
           {tukangNotice && (
             <p className="text-xs text-emerald-700 dark:text-emerald-300 font-medium flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4" />
@@ -988,7 +1076,7 @@ export function LandingAppearancePanel({
               className="inline-flex items-center gap-2 px-5 py-2 text-xs font-bold rounded-lg bg-theme-primary disabled:opacity-50 cursor-pointer"
             >
               <Save className="w-4 h-4" />
-              <span>{portalBusy ? 'Menyimpan...' : 'Simpan Judul & Kategori Tukang'}</span>
+              <span>{portalBusy ? 'Menyimpan...' : 'Simpan Pengaturan Kategori'}</span>
             </button>
           </div>
         </form>
