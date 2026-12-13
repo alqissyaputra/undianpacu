@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Award, Trophy } from 'lucide-react';
+import { useTheme } from '../context/ThemeContext';
 import defaultEventImg from '../assets/images/event_banner_crimson_gold_1796619011390.jpg';
 import eventPacuBannerImg from '../assets/images/event_pacu_banner_1796617677098.jpg';
 import defaultJalurImg from '../assets/images/jalur_boat_crimson_gold_1796619012461.jpg';
@@ -48,18 +49,28 @@ export function SafeMediaImage({
   className = 'w-full h-full object-cover',
   variant = 'jalur',
 }: SafeMediaImageProps) {
+  const { defaultJalurPhotoUrl } = useTheme();
   const [failedPrimary, setFailedPrimary] = useState(false);
+  const [failedAdminDefault, setFailedAdminDefault] = useState(false);
   const [failedFallback, setFailedFallback] = useState(false);
 
   const resolvedSrc = resolveMediaSrc(src);
+  const resolvedAdminJalurDefault =
+    variant === 'jalur' ? resolveMediaSrc(defaultJalurPhotoUrl) : undefined;
   const resolvedFallback = resolveMediaSrc(fallbackSrc) || fallbackSrc;
 
   useEffect(() => {
     setFailedPrimary(false);
+    setFailedAdminDefault(false);
     setFailedFallback(false);
-  }, [resolvedSrc, resolvedFallback]);
+  }, [resolvedSrc, resolvedAdminJalurDefault, resolvedFallback]);
 
-  const activeSrc = !failedPrimary && resolvedSrc ? resolvedSrc : resolvedFallback;
+  const activeSrc =
+    !failedPrimary && resolvedSrc
+      ? resolvedSrc
+      : !failedAdminDefault && resolvedAdminJalurDefault
+      ? resolvedAdminJalurDefault
+      : resolvedFallback;
 
   if (failedFallback) {
     return (
@@ -80,8 +91,10 @@ export function SafeMediaImage({
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => {
-        if (!failedPrimary && src) {
+        if (!failedPrimary && resolvedSrc) {
           setFailedPrimary(true);
+        } else if (!failedAdminDefault && resolvedAdminJalurDefault) {
+          setFailedAdminDefault(true);
         } else {
           setFailedFallback(true);
         }

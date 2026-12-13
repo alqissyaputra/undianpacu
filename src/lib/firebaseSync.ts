@@ -493,6 +493,11 @@ export async function syncExportPayloadToFirestore(
         participantIds: Array.isArray(ev.participantIds) ? ev.participantIds.slice(0, 256) : [],
         championJalurId: sanitizeString(ev.championJalurId || '', 128),
         championJalurName: sanitizeString(ev.championJalurName || '', 80),
+        predictionsClosed: Boolean(ev.predictionsClosed),
+        predictionsCloseAt:
+          typeof ev.predictionsCloseAt === 'number' && Number.isFinite(ev.predictionsCloseAt) && ev.predictionsCloseAt > 0
+            ? Math.round(ev.predictionsCloseAt)
+            : null,
         updatedAt: serverTimestamp(),
       };
       if (prev) {

@@ -11,6 +11,7 @@ import {
   Flame,
   Images,
   MapPin,
+  Medal,
   Plus,
   Swords,
   Trophy,
@@ -26,6 +27,7 @@ import {
 import { formatDateShort, formatEventDateRange } from '../lib/format';
 import { DEFAULT_PORTAL_SETTINGS, Jalur, JalurPhoto, PacuEvent, PacuMatch } from '../types/models';
 import { ImagePickerField } from './ImagePickerField';
+import { JalurName } from './JalurName';
 import { DEFAULT_EVENT_IMAGE, DEFAULT_JALUR_IMAGE, SafeMediaImage } from './SafeMediaImage';
 
 interface JalurProfileViewProps {
@@ -187,6 +189,21 @@ export function JalurProfileView({
     return items.sort((a, b) => a.rank - b.rank || b.event.tanggalMulai.localeCompare(a.event.tanggalMulai));
   }, [events, jalur.id]);
 
+  // Hitungan Prestasi Podium Iven: Juara 1, Juara 2, Juara 3, Peringkat 10 Besar
+  const podiumStats = useMemo(() => {
+    let juara1 = 0;
+    let juara2 = 0;
+    let juara3 = 0;
+    let top10 = 0;
+    for (const item of wonEvents) {
+      if (item.rank === 1) juara1 += 1;
+      else if (item.rank === 2) juara2 += 1;
+      else if (item.rank === 3) juara3 += 1;
+      if (item.rank >= 1 && item.rank <= 10) top10 += 1;
+    }
+    return { juara1, juara2, juara3, top10 };
+  }, [wonEvents]);
+
   // Approved gallery photos for this Jalur (#2)
   const approvedPhotos = useMemo(
     () =>
@@ -281,7 +298,7 @@ export function JalurProfileView({
                 Profil Resmi Jalur Pacu
               </p>
               <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                {jalur.namaJalur}
+                <JalurName name={jalur.namaJalur} />
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
                 <MapPin className="w-4 h-4 text-theme-accent shrink-0" />
@@ -310,6 +327,54 @@ export function JalurProfileView({
                   </p>
                 </div>
               ))}
+            </div>
+
+            {/* Hitungan Prestasi Juara 1, Juara 2, Juara 3, & Peringkat 10 Besar */}
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                <Trophy className="w-3.5 h-3.5 text-amber-500" />
+                <span>Catatan Prestasi Podium &amp; 10 Besar Iven</span>
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60">
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">Juara 1</p>
+                    <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  </div>
+                  <p className="mt-1 font-display text-xl font-extrabold tabular-nums text-amber-700 dark:text-amber-300">
+                    {podiumStats.juara1}×
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-100/80 dark:bg-slate-800/60 border border-slate-300 dark:border-slate-700">
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">Juara 2</p>
+                    <Medal className="w-3.5 h-3.5 text-slate-500 dark:text-slate-300 shrink-0" />
+                  </div>
+                  <p className="mt-1 font-display text-xl font-extrabold tabular-nums text-slate-900 dark:text-slate-100">
+                    {podiumStats.juara2}×
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-orange-50/70 dark:bg-orange-950/25 border border-orange-200 dark:border-orange-800/60">
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-[11px] font-semibold text-orange-800 dark:text-orange-300">Juara 3</p>
+                    <Medal className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400 shrink-0" />
+                  </div>
+                  <p className="mt-1 font-display text-xl font-extrabold tabular-nums text-orange-700 dark:text-orange-300">
+                    {podiumStats.juara3}×
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/60">
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                      Peringkat 10 Besar
+                    </p>
+                    <Award className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  </div>
+                  <p className="mt-1 font-display text-xl font-extrabold tabular-nums text-emerald-700 dark:text-emerald-300">
+                    {podiumStats.top10}×
+                  </p>
+                </div>
+              </div>
             </div>
 
             {/* #18: Catatan Menang & Kalah Terakhir */}
@@ -383,8 +448,8 @@ export function JalurProfileView({
                   key={m.id}
                   className="rounded-xl border border-amber-400/70 dark:border-amber-500/40 bg-amber-50/40 dark:bg-amber-950/15 p-4 space-y-3"
                 >
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold text-theme-primary truncate">
+                  <div className="flex items-start justify-between gap-2 text-xs">
+                    <span className="font-semibold text-theme-primary leading-snug">
                       {ev?.namaIven || 'Iven Pacu'}
                     </span>
                     <span className="font-mono font-bold text-theme-accent shrink-0 tabular-nums">
@@ -403,16 +468,16 @@ export function JalurProfileView({
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {jalur.namaJalur} ({isKiri ? 'Jalan Kiri' : 'Jalan Kanan'}) vs
+                        <JalurName name={jalur.namaJalur} className="font-semibold" /> ({isKiri ? 'Jalan Kiri' : 'Jalan Kanan'}) vs
                       </p>
                       <button
                         type="button"
                         onClick={() => oppId && onOpenJalurProfile(oppId)}
-                        className="font-display text-base font-bold text-slate-900 dark:text-white hover:text-theme-primary hover:underline text-left truncate block cursor-pointer"
+                        className="font-display text-base font-bold text-slate-900 dark:text-white hover:text-theme-primary hover:underline text-left leading-snug block cursor-pointer"
                       >
-                        {oppName}
+                        <JalurName name={oppName} />
                       </button>
-                      <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-snug">
                         {oppAsal || '-'} · Lawan di {isKiri ? 'Jalan Kanan' : 'Jalan Kiri'}
                       </p>
                     </div>
@@ -439,13 +504,18 @@ export function JalurProfileView({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Won Events (#4): 7 cols */}
         <section className="lg:col-span-7 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <Crown className="w-5 h-5 text-amber-500 shrink-0" />
               <span>
                 {portalSettings.jalurWinsSectionTitle || 'Iven yang Pernah Dimenangkan'} ({wonEvents.length})
               </span>
             </h2>
+            {wonEvents.length > 0 && (
+              <p className="text-[11px] font-mono text-slate-600 dark:text-slate-400 tabular-nums">
+                Juara 1: {podiumStats.juara1} · Juara 2: {podiumStats.juara2} · Juara 3: {podiumStats.juara3} · 10 Besar: {podiumStats.top10}
+              </p>
+            )}
           </div>
 
           {wonEvents.length === 0 ? (
@@ -460,7 +530,7 @@ export function JalurProfileView({
                   onClick={() => onOpenEvent(ev.id)}
                   className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 overflow-hidden hover:border-amber-500/70 transition-colors cursor-pointer"
                 >
-                  <div className="relative h-32 bg-slate-950">
+                  <div className="relative h-40 bg-slate-950">
                     <SafeMediaImage
                       src={ev.fotoUrl}
                       fallbackSrc={DEFAULT_EVENT_IMAGE}
@@ -468,12 +538,12 @@ export function JalurProfileView({
                       variant="event"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent p-3 flex flex-col justify-between">
-                      <span className="self-start inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500 text-slate-950 text-[11px] font-bold">
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent p-3 flex flex-col justify-between gap-2">
+                      <span className="self-start inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500 text-slate-950 text-[11px] font-bold shrink-0">
                         <Trophy className="w-3 h-3" />
                         <span>Juara {rank}</span>
                       </span>
-                      <h3 className="font-display text-sm font-bold text-white line-clamp-1">
+                      <h3 className="font-display text-sm font-bold text-white leading-snug">
                         {ev.namaIven}
                       </h3>
                     </div>
@@ -622,7 +692,7 @@ export function JalurProfileView({
                             onClick={() => onOpenJalurProfile(oppId)}
                             className="text-slate-900 dark:text-white hover:text-theme-primary hover:underline text-left cursor-pointer"
                           >
-                            {oppName}
+                            <JalurName name={oppName} />
                           </button>
                         ) : (
                           <span className="text-slate-500">{oppName}</span>
@@ -748,7 +818,7 @@ export function JalurProfileView({
             </div>
             <div className="p-4 flex items-center justify-between gap-3 text-xs sm:text-sm">
               <span className="font-medium text-slate-900 dark:text-white">
-                {lightboxPhoto.caption || jalur.namaJalur}
+                {lightboxPhoto.caption ? lightboxPhoto.caption : <JalurName name={jalur.namaJalur} />}
               </span>
               <span className="text-slate-500 shrink-0">{formatDateShort(lightboxPhoto.createdAt)}</span>
             </div>
@@ -764,7 +834,7 @@ export function JalurProfileView({
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <div>
                 <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                  Kirim Foto ke Galeri {jalur.namaJalur}
+                  Kirim Foto ke Galeri <JalurName name={jalur.namaJalur} />
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Foto akan muncul di galeri setelah disetujui (ACC) oleh Admin.

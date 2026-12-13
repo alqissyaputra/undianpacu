@@ -38,6 +38,7 @@ import {
   LIMITS,
   mapArticleRow,
   mapDbUserToProfile,
+  mapEventRow,
   mapPredictionRow,
   mapRedemptionRow,
   mapSuggestionRow,
@@ -97,6 +98,7 @@ import {
   DEFAULT_LANDING_CONFIG,
   DEFAULT_PDF_WATERMARK_CONFIG,
   DEFAULT_REWARD_CATALOG,
+  getEventPredictionStatus,
   type AccountStatus,
   type AnnouncementCategory,
   type ApprovalStatus,
@@ -1030,8 +1032,18 @@ async function startServer(): Promise<void> {
     try {
       const mRows = await db.select().from(matches).where(eq(matches.id, matchId)).limit(1);
       const m = mRows[0];
-      if (!m || m.isBay || m.winnerSide !== 'none') {
-        res.status(400).json({ error: 'Hilir sudah selesai atau tidak valid untuk ditebak.' });
+      if (!m || m.isBay || m.winnerSide !== 'none' || !m.jalurKiriId || !m.jalurKananId) {
+        res.status(400).json({ error: 'Hilir sudah selesai, belum memiliki lawan, atau tidak valid untuk ditebak.' });
+        return;
+      }
+      const evRows = await db.select().from(events).where(eq(events.id, m.eventId)).limit(1);
+      if (!evRows[0]) {
+        res.status(404).json({ error: 'Iven pacu tidak ditemukan.' });
+        return;
+      }
+      const predStatus = getEventPredictionStatus(mapEventRow(evRows[0]));
+      if (!predStatus.isOpen) {
+        res.status(400).json({ error: predStatus.label || 'Tebak pemenang untuk iven ini sudah ditutup.' });
         return;
       }
       if (predictedJalurId !== m.jalurKiriId && predictedJalurId !== m.jalurKananId) {
@@ -1063,7 +1075,7 @@ async function startServer(): Promise<void> {
         id,
         userId: req.dbUser!.uid,
         userName: req.dbUser!.displayName,
-        eventId,
+        eventId: m.eventId,
         matchId,
         predictedJalurId,
         predictedJalurName,
@@ -2115,6 +2127,17 @@ async function startServer(): Promise<void> {
     }
 
     const winPoints = Math.round(winPointsRaw);
+    const predictionsClosed = Boolean(req.body?.predictionsClosed);
+    const rawCloseAt =
+      req.body?.predictionsCloseAt !== undefined && req.body?.predictionsCloseAt !== null && req.body?.predictionsCloseAt !== ''
+        ? Number(req.body.predictionsCloseAt)
+        : null;
+    if (rawCloseAt !== null && (!Number.isFinite(rawCloseAt) || rawCloseAt <= 0)) {
+      res.status(400).json({ error: 'Batas waktu tutup otomatis tebak pemenang tidak valid.' });
+      return;
+    }
+    const predictionsCloseAt = rawCloseAt !== null ? Math.round(rawCloseAt) : null;
+
     const now = Date.now();
     const eventId = newId('evt');
     const roundId = newId('rnd');
@@ -2139,6 +2162,8 @@ async function startServer(): Promise<void> {
         participantIds: [],
         championJalurId: '',
         championJalurName: '',
+        predictionsClosed,
+        predictionsCloseAt,
         createdBy: req.dbUser!.uid,
         createdAt: now,
         updatedAt: now,
@@ -2259,6 +2284,23 @@ async function startServer(): Promise<void> {
         req.body?.estimatedJalurCount !== undefined
           ? Math.max(0, Math.min(500, Math.round(Number(req.body.estimatedJalurCount) || 0)))
           : existing.estimatedJalurCount;
+      const predictionsClosed =
+        req.body?.predictionsClosed !== undefined
+          ? Boolean(req.body.predictionsClosed)
+          : Boolean(existing.predictionsClosed);
+      let predictionsCloseAt = existing.predictionsCloseAt ?? null;
+      if (req.body?.predictionsCloseAt !== undefined) {
+        if (req.body.predictionsCloseAt === null || req.body.predictionsCloseAt === '') {
+          predictionsCloseAt = null;
+        } else {
+          const parsedCloseAt = Number(req.body.predictionsCloseAt);
+          if (!Number.isFinite(parsedCloseAt) || parsedCloseAt <= 0) {
+            res.status(400).json({ error: 'Batas waktu tutup otomatis tebak pemenang tidak valid.' });
+            return;
+          }
+          predictionsCloseAt = Math.round(parsedCloseAt);
+        }
+      }
 
       await db
         .update(events)
@@ -2273,6 +2315,8 @@ async function startServer(): Promise<void> {
           estimatedJalurCount,
           winPoints: cleanPoints,
           status,
+          predictionsClosed,
+          predictionsCloseAt,
           updatedAt: Date.now(),
         })
         .where(eq(events.id, eventId));
@@ -2332,6 +2376,24 @@ async function startServer(): Promise<void> {
             .filter((g) => g.imageUrl.length >= 5)
         : existing.eventGallery;
 
+      const predictionsClosed =
+        req.body?.predictionsClosed !== undefined
+          ? Boolean(req.body.predictionsClosed)
+          : Boolean(existing.predictionsClosed);
+      let predictionsCloseAt = existing.predictionsCloseAt ?? null;
+      if (req.body?.predictionsCloseAt !== undefined) {
+        if (req.body.predictionsCloseAt === null || req.body.predictionsCloseAt === '') {
+          predictionsCloseAt = null;
+        } else {
+          const parsedCloseAt = Number(req.body.predictionsCloseAt);
+          if (!Number.isFinite(parsedCloseAt) || parsedCloseAt <= 0) {
+            res.status(400).json({ error: 'Batas waktu tutup otomatis tebak pemenang tidak valid.' });
+            return;
+          }
+          predictionsCloseAt = Math.round(parsedCloseAt);
+        }
+      }
+
       await db
         .update(events)
         .set({
@@ -2340,6 +2402,8 @@ async function startServer(): Promise<void> {
           estimatedJalurCount,
           bookingSlots,
           eventGallery,
+          predictionsClosed,
+          predictionsCloseAt,
           updatedAt: Date.now(),
         })
         .where(eq(events.id, eventId));

@@ -456,6 +456,11 @@ function mapEventRow(r: typeof events.$inferSelect): PacuEvent {
     participantIds: Array.isArray(r.participantIds) ? r.participantIds : [],
     championJalurId: r.championJalurId || '',
     championJalurName: r.championJalurName || '',
+    predictionsClosed: Boolean(r.predictionsClosed),
+    predictionsCloseAt:
+      typeof r.predictionsCloseAt === 'number' && Number.isFinite(r.predictionsCloseAt)
+        ? r.predictionsCloseAt
+        : null,
     createdBy: r.createdBy,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
@@ -2026,6 +2031,15 @@ export async function restoreDatabaseBackupDb(
           : [];
         const championJalurId = cleanStr(e.championJalurId, 128);
         const championJalurName = cleanStr(e.championJalurName, LIMITS.JALUR_NAME_MAX);
+        const predictionsClosed = Boolean(e.predictionsClosed);
+        const rawCloseAt = Number(e.predictionsCloseAt);
+        const predictionsCloseAt =
+          e.predictionsCloseAt !== null &&
+          e.predictionsCloseAt !== undefined &&
+          Number.isFinite(rawCloseAt) &&
+          rawCloseAt > 0
+            ? Math.round(rawCloseAt)
+            : null;
         const createdBy = cleanStr(e.createdBy, 128) || actor.uid;
         const createdAt = typeof e.createdAt === 'number' && e.createdAt > 0 ? Math.round(e.createdAt) : now;
         const updatedAt = typeof e.updatedAt === 'number' && e.updatedAt > 0 ? Math.round(e.updatedAt) : now;
@@ -2051,6 +2065,8 @@ export async function restoreDatabaseBackupDb(
             participantIds,
             championJalurId,
             championJalurName,
+            predictionsClosed,
+            predictionsCloseAt,
             createdBy,
             createdAt,
             updatedAt,
@@ -2075,6 +2091,8 @@ export async function restoreDatabaseBackupDb(
               participantIds,
               championJalurId,
               championJalurName,
+              predictionsClosed,
+              predictionsCloseAt,
               updatedAt,
             },
           });

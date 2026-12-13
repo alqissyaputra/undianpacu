@@ -1642,6 +1642,8 @@ export async function createPacuEvent(input: {
   estimatedJalurCount?: number;
   winPoints: number;
   status: EventStatus;
+  predictionsClosed?: boolean;
+  predictionsCloseAt?: number | null;
 }): Promise<string> {
   const err = validateEventInput(input);
   if (err) throw new Error(err);
@@ -1667,6 +1669,8 @@ export async function updatePacuEvent(
     estimatedJalurCount?: number;
     winPoints: number;
     status: EventStatus;
+    predictionsClosed?: boolean;
+    predictionsCloseAt?: number | null;
   }
 ): Promise<void> {
   const err = validateEventInput(input);
@@ -1687,6 +1691,8 @@ export async function adminUpdateEventDetails(
     estimatedJalurCount?: number;
     bookingSlots?: EventBookingSlot[];
     eventGallery?: EventGalleryItem[];
+    predictionsClosed?: boolean;
+    predictionsCloseAt?: number | null;
   }
 ): Promise<void> {
   if (isStaticDeployment()) {

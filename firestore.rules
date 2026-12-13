@@ -74,6 +74,33 @@ service cloud.firestore {
       return !(field in data) || (data[field] is int && data[field] >= minVal && data[field] <= maxVal);
     }
 
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isOptionalNullableInt(data, field, minVal, maxVal) {
+      return !(field in data) || data[field] == null || (data[field] is int && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isEventPredictionOpen(eventId, matchId) {
+      return exists(/databases/$(database)/documents/events/$(eventId)) &&
+        exists(/databases/$(database)/documents/matches/$(matchId)) &&
+        get(/databases/$(database)/documents/events/$(eventId)).data.status != 'Selesai' &&
+        (!('predictionsClosed' in get(/databases/$(database)/documents/events/$(eventId)).data) ||
+          get(/databases/$(database)/documents/events/$(eventId)).data.predictionsClosed != true) &&
+        (!('predictionsCloseAt' in get(/databases/$(database)/documents/events/$(eventId)).data) ||
+          get(/databases/$(database)/documents/events/$(eventId)).data.predictionsCloseAt == null ||
+          (get(/databases/$(database)/documents/events/$(eventId)).data.predictionsCloseAt is int &&
+            request.time.toMillis() < get(/databases/$(database)/documents/events/$(eventId)).data.predictionsCloseAt)) &&
+        get(/databases/$(database)/documents/matches/$(matchId)).data.eventId == eventId &&
+        get(/databases/$(database)/documents/matches/$(matchId)).data.isBay == false &&
+        get(/databases/$(database)/documents/matches/$(matchId)).data.winnerSide == 'none' &&
+        get(/databases/$(database)/documents/matches/$(matchId)).data.jalurKiriId is string &&
+        get(/databases/$(database)/documents/matches/$(matchId)).data.jalurKiriId.size() > 0 &&
+        get(/databases/$(database)/documents/matches/$(matchId)).data.jalurKananId is string &&
+        get(/databases/$(database)/documents/matches/$(matchId)).data.jalurKananId.size() > 0;
+    }
+
     // --- Entity Validation Blueprints ---
 
     function isValidUser(data) {
@@ -135,7 +162,7 @@ service cloud.firestore {
 
     function isValidEvent(data) {
       return data.keys().hasAll(['namaIven', 'lokasi', 'tanggalMulai', 'winPoints', 'status', 'currentRound', 'participantIds', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['namaIven', 'lokasi', 'tanggalMulai', 'tanggalSelesai', 'fotoUrl', 'description', 'estimatedJalurCount', 'bookingSlots', 'eventGallery', 'champions', 'streamUrl', 'winPoints', 'status', 'currentRound', 'participantIds', 'championJalurId', 'championJalurName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['namaIven', 'lokasi', 'tanggalMulai', 'tanggalSelesai', 'fotoUrl', 'description', 'estimatedJalurCount', 'bookingSlots', 'eventGallery', 'champions', 'streamUrl', 'winPoints', 'status', 'currentRound', 'participantIds', 'championJalurId', 'championJalurName', 'predictionsClosed', 'predictionsCloseAt', 'createdBy', 'createdAt', 'updatedAt']) &&
         data.namaIven is string && data.namaIven.size() >= 3 && data.namaIven.size() <= 120 &&
         data.lokasi is string && data.lokasi.size() >= 2 && data.lokasi.size() <= 120 &&
         data.tanggalMulai is string && data.tanggalMulai.size() >= 4 && data.tanggalMulai.size() <= 30 &&
@@ -153,6 +180,8 @@ service cloud.firestore {
         data.participantIds is list && data.participantIds.size() <= 256 &&
         isOptionalString(data, 'championJalurId', 128) &&
         isOptionalString(data, 'championJalurName', 80) &&
+        isOptionalBool(data, 'predictionsClosed') &&
+        isOptionalNullableInt(data, 'predictionsCloseAt', 0, 9999999999999) &&
         isValidId(data.createdBy) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -449,7 +478,7 @@ service cloud.firestore {
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['namaIven', 'lokasi', 'tanggalMulai', 'tanggalSelesai', 'fotoUrl', 'description', 'estimatedJalurCount', 'bookingSlots', 'eventGallery', 'champions', 'streamUrl', 'winPoints', 'status', 'currentRound', 'participantIds', 'championJalurId', 'championJalurName', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['namaIven', 'lokasi', 'tanggalMulai', 'tanggalSelesai', 'fotoUrl', 'description', 'estimatedJalurCount', 'bookingSlots', 'eventGallery', 'champions', 'streamUrl', 'winPoints', 'status', 'currentRound', 'participantIds', 'championJalurId', 'championJalurName', 'predictionsClosed', 'predictionsCloseAt', 'updatedAt']);
 
       allow delete: if isAdmin() && isValidId(eventId);
     }
@@ -587,17 +616,33 @@ service cloud.firestore {
             incoming().userId == request.auth.uid &&
             incoming().status == 'pending' &&
             incoming().pointsAwarded == 0 &&
-            incoming().createdAt == request.time
+            incoming().createdAt == request.time &&
+            isEventPredictionOpen(incoming().eventId, incoming().matchId)
           )
         );
 
-      allow update: if isAdmin() &&
-        isValidId(predictionId) &&
+      allow update: if isValidId(predictionId) &&
         isValidPrediction(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['predictedJalurId', 'predictedJalurName', 'status', 'pointsAwarded', 'updatedAt']);
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['predictedJalurId', 'predictedJalurName', 'status', 'pointsAwarded', 'updatedAt'])
+          ) ||
+          (
+            isApprovedUser() &&
+            existing().userId == request.auth.uid &&
+            existing().status == 'pending' &&
+            incoming().eventId == existing().eventId &&
+            incoming().matchId == existing().matchId &&
+            incoming().status == existing().status &&
+            incoming().pointsAwarded == existing().pointsAwarded &&
+            isEventPredictionOpen(existing().eventId, existing().matchId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['predictedJalurId', 'predictedJalurName', 'updatedAt'])
+          )
+        );
 
       allow delete: if isAdmin() && isValidId(predictionId);
     }

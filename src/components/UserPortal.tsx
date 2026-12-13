@@ -7,12 +7,14 @@ import {
   BookOpen,
   Calendar,
   CheckCircle2,
+  Clock,
   Crown,
   Flame,
   Gift,
   History,
   Images,
   KeyRound,
+  Lock,
   LogIn,
   LogOut,
   MapPin,
@@ -31,6 +33,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 import {
   changeOwnPassword,
   fetchMyPredictions,
@@ -45,6 +48,7 @@ import {
   updateOwnProfile,
 } from '../lib/apiService';
 import { formatDateShort, formatDateTime, formatEventDateRange } from '../lib/format';
+import { formatJalurDisplayName } from '../lib/themeUtils';
 import { SCHEMA_LIMITS, validateProfileInput } from '../lib/validation';
 import {
   Announcement,
@@ -56,6 +60,7 @@ import {
   DEFAULT_PORTAL_SETTINGS,
   DEFAULT_REWARD_CATALOG,
   EventStatus,
+  getEventPredictionStatus,
   Jalur,
   JalurPhoto,
   PacuEvent,
@@ -68,6 +73,7 @@ import {
 import { UserTab } from './AppShell';
 import { EventDrawWorkspace } from './EventDrawWorkspace';
 import { HeadToHeadPanel } from './HeadToHeadPanel';
+import { JalurName } from './JalurName';
 import { JalurProfileView } from './JalurProfileView';
 import { PortalBeranda } from './PortalBeranda';
 import { DEFAULT_EVENT_IMAGE, DEFAULT_JALUR_IMAGE, SafeMediaImage } from './SafeMediaImage';
@@ -150,6 +156,7 @@ export function UserPortal({
     syncProfile,
     logout,
   } = useAuth();
+  const { jalurUseAlphabetOnly, jalurTextTransform } = useTheme();
   const uid = user?.uid;
   const isSuspended = profile?.status === 'suspended';
 
@@ -198,7 +205,13 @@ export function UserPortal({
   const [lightboxPhoto, setLightboxPhoto] = useState<JalurPhoto | null>(null);
   const [annCategoryFilter, setAnnCategoryFilter] = useState<'Semua' | AnnouncementCategory>('Semua');
 
-  // Gamification actions
+  // Gamification actions & filters
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [predEventFilter, setPredEventFilter] = useState<string>('Semua');
+  const [predSearch, setPredSearch] = useState('');
+  const [predStatusFilter, setPredStatusFilter] = useState<'Semua' | 'Terbuka' | 'Sudah Tebak'>(
+    'Semua'
+  );
   const [predBusyMatchId, setPredBusyMatchId] = useState<string | null>(null);
   const [predFeedback, setPredFeedback] = useState<string | null>(null);
   const [redeemBusyId, setRedeemBusyId] = useState<string | null>(null);
@@ -400,18 +413,59 @@ export function UserPortal({
     });
   }, [filteredJalur, jalurList, allMatches]);
 
-  // Open matches available for "Tebak Pemenang"
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Open matches available for "Tebak Pemenang" (every paired undecided match)
   const openPredictableMatches = useMemo(() => {
-    return allMatches.filter(
+    const list = allMatches.filter(
       (m) => !m.isBay && m.winnerSide === 'none' && Boolean(m.jalurKiriId) && Boolean(m.jalurKananId)
     );
-  }, [allMatches]);
+    return [...list].sort((a, b) => {
+      const evA = eventMap.get(a.eventId);
+      const evB = eventMap.get(b.eventId);
+      const openA = evA ? getEventPredictionStatus(evA, nowMs).isOpen : false;
+      const openB = evB ? getEventPredictionStatus(evB, nowMs).isOpen : false;
+      if (openA !== openB) return openA ? -1 : 1;
+      if (a.eventId !== b.eventId) {
+        return (evA?.namaIven || '').localeCompare(evB?.namaIven || '');
+      }
+      if (a.roundNumber !== b.roundNumber) return a.roundNumber - b.roundNumber;
+      return a.matchOrder - b.matchOrder;
+    });
+  }, [allMatches, eventMap, nowMs]);
 
   const myPredictionByMatch = useMemo(() => {
     const map = new Map<string, Prediction>();
     myPredictions.forEach((p) => map.set(p.matchId, p));
     return map;
   }, [myPredictions]);
+
+  const filteredPredictableMatches = useMemo(() => {
+    const q = predSearch.trim().toLowerCase();
+    return openPredictableMatches.filter((m) => {
+      if (predEventFilter !== 'Semua' && m.eventId !== predEventFilter) return false;
+      const ev = eventMap.get(m.eventId);
+      const st = ev ? getEventPredictionStatus(ev, nowMs) : { isOpen: false };
+      if (predStatusFilter === 'Terbuka' && !st.isOpen) return false;
+      if (predStatusFilter === 'Sudah Tebak' && !myPredictionByMatch.has(m.id)) return false;
+      if (q) {
+        const hay = `${m.jalurKiriName} ${m.jalurKananName} ${ev?.namaIven || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [
+    openPredictableMatches,
+    predEventFilter,
+    predStatusFilter,
+    predSearch,
+    eventMap,
+    nowMs,
+    myPredictionByMatch,
+  ]);
 
   // Live Center matches & timeline
   const liveEvents = useMemo(
@@ -682,6 +736,11 @@ export function UserPortal({
             initialRoundNumber={jumpRoundNum}
             highlightedMatchId={jumpMatchId}
             h2hPair={h2hJalurAId && h2hJalurBId ? [h2hJalurAId, h2hJalurBId] : null}
+            myPredictions={myPredictions}
+            canPredict={Boolean(user && isApproved && !isSuspended)}
+            predBusyMatchId={predBusyMatchId}
+            onPredictMatch={handlePredict}
+            onEventUpdated={() => void refreshPublicPortal()}
             onInspectHeadToHead={(aId, bId) => {
               setH2hJalurAId(aId);
               setH2hJalurBId(bId);
@@ -751,7 +810,12 @@ export function UserPortal({
                     className="group bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col justify-between hover:border-amber-500/60 transition-colors shadow-xs"
                   >
                     <div>
-                      <div className="relative h-48 bg-black overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => openEventWorkspace(ev.id)}
+                        aria-label={`Buka iven ${ev.namaIven}`}
+                        className="relative h-52 sm:h-56 w-full text-left bg-black overflow-hidden block cursor-pointer"
+                      >
                         <SafeMediaImage
                           src={ev.fotoUrl}
                           fallbackSrc={DEFAULT_EVENT_IMAGE}
@@ -763,7 +827,7 @@ export function UserPortal({
                         <div className="absolute inset-x-0 bottom-0 p-4 sm:p-5 flex items-end justify-between gap-3">
                           <div className="min-w-0">
                             <EventStatusLabel status={ev.status} light />
-                            <h2 className="mt-1 font-display text-lg font-bold text-white leading-snug line-clamp-2">
+                            <h2 className="mt-1 font-display text-lg font-bold text-white leading-snug">
                               {ev.namaIven}
                             </h2>
                           </div>
@@ -771,7 +835,7 @@ export function UserPortal({
                             +{ev.winPoints} poin/menang
                           </span>
                         </div>
-                      </div>
+                      </button>
 
                       <div className="p-5 pb-0 space-y-2">
                         <p className="text-xs text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
@@ -785,6 +849,25 @@ export function UserPortal({
                           {ev.estimatedJalurCount ? ` / perkiraan ${ev.estimatedJalurCount}` : ''} ·
                           Putaran aktif #{ev.currentRound}
                         </p>
+                        {(() => {
+                          const predSt = getEventPredictionStatus(ev, nowMs);
+                          return (
+                            <p
+                              className={`text-xs font-semibold flex items-center gap-1.5 ${
+                                predSt.isOpen
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-amber-700 dark:text-amber-300'
+                              }`}
+                            >
+                              {predSt.isOpen ? (
+                                <Swords className="w-3.5 h-3.5 shrink-0" />
+                              ) : (
+                                <Lock className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span>Tebak Pemenang: {predSt.label}</span>
+                            </p>
+                          );
+                        })()}
                         {ev.championJalurName && (
                           <button
                             type="button"
@@ -793,7 +876,7 @@ export function UserPortal({
                             }
                             className="text-xs font-semibold text-amber-700 dark:text-amber-300 hover:underline text-left cursor-pointer"
                           >
-                            Juara 1: {ev.championJalurName}
+                            Juara 1: <JalurName name={ev.championJalurName} />
                           </button>
                         )}
                       </div>
@@ -847,26 +930,32 @@ export function UserPortal({
                       />
                     </div>
                   ) : (
-                    <div className="relative h-44 bg-slate-950">
+                    <button
+                      type="button"
+                      onClick={() => openEventWorkspace(ev.id)}
+                      aria-label={`Buka undian ${ev.namaIven}`}
+                      className="group relative h-44 w-full text-left bg-slate-950 block overflow-hidden cursor-pointer"
+                    >
                       <SafeMediaImage
                         src={ev.fotoUrl}
                         fallbackSrc={DEFAULT_EVENT_IMAGE}
                         alt={ev.namaIven}
                         variant="event"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/80 to-transparent flex items-end p-4">
                         <span className="px-2.5 py-1 rounded bg-red-600 text-white text-xs font-bold">
                           LIVE BERLANGSUNG
                         </span>
                       </div>
-                    </div>
+                    </button>
                   )}
                   <div className="p-4 flex items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <h2 className="font-display text-base font-bold text-slate-900 dark:text-white truncate">
+                      <h2 className="font-display text-base font-bold text-slate-900 dark:text-white leading-snug">
                         {ev.namaIven}
                       </h2>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
                         {ev.lokasi} · Putaran #{ev.currentRound}
                       </p>
                     </div>
@@ -902,11 +991,11 @@ export function UserPortal({
                       key={m.id}
                       className="rounded-xl border border-amber-400 bg-amber-50/50 dark:bg-amber-950/20 p-4 space-y-2.5 animate-racing-glow"
                     >
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-theme-primary truncate">
+                      <div className="flex items-start justify-between gap-2 text-xs">
+                        <span className="font-semibold text-theme-primary leading-snug">
                           {ev?.namaIven || 'Iven Pacu'}
                         </span>
-                        <span className="inline-flex items-center gap-1.5 font-mono font-bold text-red-600 dark:text-amber-300">
+                        <span className="inline-flex items-center gap-1.5 font-mono font-bold text-red-600 dark:text-amber-300 shrink-0">
                           <span className="w-2 h-2 rounded-full bg-red-600 animate-racing-lamp" />
                           <span>SEDANG BERPACU · Hilir ke-{m.matchOrder}</span>
                         </span>
@@ -915,17 +1004,17 @@ export function UserPortal({
                         <button
                           type="button"
                           onClick={() => m.jalurKiriId && openJalurDetailPage(m.jalurKiriId)}
-                          className="col-span-5 text-left hover:underline text-slate-900 dark:text-white truncate cursor-pointer"
+                          className="col-span-5 text-left hover:underline text-slate-900 dark:text-white leading-snug cursor-pointer"
                         >
-                          {m.jalurKiriName}
+                          <JalurName name={m.jalurKiriName} />
                         </button>
                         <span className="col-span-1 text-center text-xs text-theme-accent">vs</span>
                         <button
                           type="button"
                           onClick={() => m.jalurKananId && openJalurDetailPage(m.jalurKananId)}
-                          className="col-span-5 text-right hover:underline text-slate-900 dark:text-white truncate cursor-pointer"
+                          className="col-span-5 text-right hover:underline text-slate-900 dark:text-white leading-snug cursor-pointer"
                         >
-                          {m.jalurKananName}
+                          <JalurName name={m.jalurKananName} />
                         </button>
                       </div>
                       {ev && (
@@ -975,7 +1064,7 @@ export function UserPortal({
                                 : ''
                             }`}
                           >
-                            {m.jalurKiriName}
+                            <JalurName name={m.jalurKiriName} />
                           </button>{' '}
                           vs{' '}
                           <button
@@ -987,12 +1076,12 @@ export function UserPortal({
                                 : ''
                             }`}
                           >
-                            {m.jalurKananName}
+                            <JalurName name={m.jalurKananName} />
                           </button>
                         </p>
                       </div>
                       <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
-                        Menang: {m.winnerJalurName}
+                        Menang: <JalurName name={m.winnerJalurName} />
                       </span>
                     </div>
                   );
@@ -1099,7 +1188,7 @@ export function UserPortal({
                     onClick={() => openJalurDetailPage(j.id)}
                     className="group text-left bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden hover:border-amber-500/70 transition-colors cursor-pointer flex flex-col"
                   >
-                    <div className="relative h-44 bg-slate-950 overflow-hidden">
+                    <div className="relative h-48 bg-slate-950 overflow-hidden">
                       <SafeMediaImage
                         src={j.fotoUrl}
                         fallbackSrc={DEFAULT_JALUR_IMAGE}
@@ -1107,11 +1196,11 @@ export function UserPortal({
                         variant="jalur"
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent p-4 flex flex-col justify-end">
-                        <h2 className="font-display text-base sm:text-lg font-bold text-white group-hover:text-amber-300 line-clamp-1">
-                          {j.namaJalur}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent p-4 flex flex-col justify-end">
+                        <h2 className="font-display text-base sm:text-lg font-bold text-white group-hover:text-amber-300 leading-snug">
+                          <JalurName name={j.namaJalur} />
                         </h2>
-                        <p className="text-xs text-slate-300 truncate">
+                        <p className="text-xs text-slate-300 leading-snug mt-0.5">
                           Desa {j.desaAsal}, Kec. {j.kecamatanAsal}
                         </p>
                       </div>
@@ -1203,7 +1292,7 @@ export function UserPortal({
                             />
                           </div>
                           <span className="font-semibold text-theme-primary hover:underline">
-                            {j.namaJalur}
+                            <JalurName name={j.namaJalur} />
                           </span>
                         </div>
                       </td>
@@ -1286,7 +1375,9 @@ export function UserPortal({
                       Legenda Peringkat #{idx + 1}
                     </span>
                     <div>
-                      <h2 className="font-display text-lg font-bold text-white">{j.namaJalur}</h2>
+                      <h2 className="font-display text-lg font-bold text-white">
+                        <JalurName name={j.namaJalur} />
+                      </h2>
                       <p className="text-xs text-slate-300">
                         {j.desaAsal}, {j.kecamatanAsal}
                       </p>
@@ -1324,19 +1415,24 @@ export function UserPortal({
                       className="p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
                     >
                       <div className="flex items-center gap-3.5 min-w-0">
-                        <div className="w-16 h-12 rounded-lg overflow-hidden bg-slate-900 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEventWorkspace(ev.id)}
+                          aria-label={`Buka arsip ${ev.namaIven}`}
+                          className="w-16 h-12 rounded-lg overflow-hidden bg-slate-900 shrink-0 cursor-pointer border border-transparent hover:border-amber-500 transition-colors"
+                        >
                           <SafeMediaImage
                             src={ev.fotoUrl}
                             fallbackSrc={DEFAULT_EVENT_IMAGE}
                             alt={ev.namaIven}
                             variant="event"
                           />
-                        </div>
+                        </button>
                         <div className="min-w-0">
                           <button
                             type="button"
                             onClick={() => openEventWorkspace(ev.id)}
-                            className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white hover:text-theme-primary hover:underline text-left truncate block cursor-pointer"
+                            className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white hover:text-theme-primary hover:underline text-left leading-snug block cursor-pointer"
                           >
                             {ev.namaIven}
                           </button>
@@ -1365,7 +1461,7 @@ export function UserPortal({
                             onClick={() => c.jalurId && openJalurDetailPage(c.jalurId)}
                             className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300/70 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:underline cursor-pointer"
                           >
-                            Juara {c.rank}: {c.jalurName}
+                            Juara {c.rank}: <JalurName name={c.jalurName} />
                           </button>
                         ))}
                       </div>
@@ -1464,7 +1560,7 @@ export function UserPortal({
                           <p className="text-[11px] font-bold text-theme-accent uppercase">
                             {art.category}
                           </p>
-                          <h2 className="mt-1 font-display text-base font-bold text-slate-900 dark:text-white line-clamp-2">
+                          <h2 className="mt-1 font-display text-base font-bold text-slate-900 dark:text-white leading-snug">
                             {art.title}
                           </h2>
                           <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
@@ -1500,7 +1596,7 @@ export function UserPortal({
                   <option value="Semua">Semua Jalur ({approvedPhotos.length} foto)</option>
                   {jalurList.map((j) => (
                     <option key={j.id} value={j.id}>
-                      {j.namaJalur} ({photosByJalur.get(j.id)?.length || 0})
+                      {formatJalurDisplayName(j.namaJalur, jalurUseAlphabetOnly, jalurTextTransform)} ({photosByJalur.get(j.id)?.length || 0})
                     </option>
                   ))}
                 </select>
@@ -1540,7 +1636,11 @@ export function UserPortal({
                             onClick={() => parentJalur && openJalurDetailPage(parentJalur.id)}
                             className="font-display text-sm font-bold text-theme-primary hover:underline text-left cursor-pointer"
                           >
-                            {parentJalur?.namaJalur || 'Jalur Pacu'}
+                            {parentJalur?.namaJalur ? (
+                              <JalurName name={parentJalur.namaJalur} />
+                            ) : (
+                              'Jalur Pacu'
+                            )}
                           </button>
                           <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
                             {photo.caption || 'Dokumentasi jalur'}
@@ -1651,31 +1751,118 @@ export function UserPortal({
             </div>
           )}
 
-          {/* Tebak Pemenang Pertandingan Terbuka */}
+          {/* Tebak Pemenang Pertandingan Terbuka (Semua Jalur yang Sudah Ada Lawan) */}
           <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
-            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Swords className="w-5 h-5 text-theme-accent" />
-              <span>Jadwal Laga Terbuka untuk Tebakan ({openPredictableMatches.length})</span>
-            </h2>
-            {openPredictableMatches.length === 0 ? (
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Swords className="w-5 h-5 text-theme-accent" />
+                  <span>
+                    Jadwal Laga Terbuka untuk Tebakan ({filteredPredictableMatches.length} dari{' '}
+                    {openPredictableMatches.length})
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Setiap jalur yang sudah memiliki lawan tampil di sini. Penguncian tebakan mengikuti jadwal masing-masing iven.
+                </p>
+              </div>
+
+              {openPredictableMatches.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative w-full sm:w-52">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={predSearch}
+                      onChange={(e) => setPredSearch(e.target.value)}
+                      placeholder="Cari nama jalur atau iven..."
+                      className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                  </div>
+                  <select
+                    aria-label="Filter Iven Tebak Pemenang"
+                    value={predEventFilter}
+                    onChange={(e) => setPredEventFilter(e.target.value)}
+                    className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                  >
+                    <option value="Semua">Semua Iven</option>
+                    {events
+                      .filter((ev) => openPredictableMatches.some((m) => m.eventId === ev.id))
+                      .map((ev) => (
+                        <option key={ev.id} value={ev.id}>
+                          {ev.namaIven}
+                        </option>
+                      ))}
+                  </select>
+                  <select
+                    aria-label="Filter Status Tebakan"
+                    value={predStatusFilter}
+                    onChange={(e) =>
+                      setPredStatusFilter(e.target.value as 'Semua' | 'Terbuka' | 'Sudah Tebak')
+                    }
+                    className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                  >
+                    <option value="Semua">Semua Status</option>
+                    <option value="Terbuka">Masih Dibuka</option>
+                    <option value="Sudah Tebak">Sudah Saya Tebak</option>
+                  </select>
+                </div>
+              )}
+            </div>
+
+            {filteredPredictableMatches.length === 0 ? (
               <p className="text-sm text-slate-500 py-4">
-                Semua hilir pada undian saat ini sudah memiliki pemenang atau belum diisi pasangan jalurnya.
+                {openPredictableMatches.length === 0
+                  ? 'Semua hilir pada undian saat ini sudah memiliki pemenang atau belum diisi pasangan jalurnya.'
+                  : 'Tidak ada hilir yang cocok dengan filter pencarian Anda.'}
               </p>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {openPredictableMatches.slice(0, 10).map((m) => {
+                {filteredPredictableMatches.map((m) => {
                   const ev = eventMap.get(m.eventId);
                   const existingPred = myPredictionByMatch.get(m.id);
                   const busy = predBusyMatchId === m.id;
+                  const predSt = ev
+                    ? getEventPredictionStatus(ev, nowMs)
+                    : { isOpen: false, reason: 'event_missing' as const, label: 'Iven Ditutup' };
                   return (
                     <div
                       key={m.id}
-                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 p-4 space-y-3"
+                      className={`rounded-xl border p-4 space-y-3 ${
+                        predSt.isOpen
+                          ? 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60'
+                          : 'border-amber-300/60 dark:border-amber-800/40 bg-amber-50/30 dark:bg-slate-900/40 opacity-90'
+                      }`}
                     >
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-theme-primary truncate">
-                          {ev?.namaIven || 'Iven Pacu'}
-                        </span>
+                      <div className="flex items-start justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => ev && openEventWorkspace(ev.id, m.roundNumber, m.id)}
+                            className="font-semibold text-theme-primary hover:underline leading-snug text-left cursor-pointer"
+                          >
+                            {ev?.namaIven || 'Iven Pacu'}
+                          </button>
+                          <p
+                            className={`text-[11px] font-semibold mt-0.5 flex items-center gap-1 ${
+                              predSt.isOpen
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            {predSt.isOpen ? (
+                              <Clock className="w-3 h-3 shrink-0" />
+                            ) : (
+                              <Lock className="w-3 h-3 shrink-0" />
+                            )}
+                            <span>
+                              {predSt.label}
+                              {ev?.predictionsCloseAt
+                                ? ` · ${formatDateTime(ev.predictionsCloseAt)}`
+                                : ''}
+                            </span>
+                          </p>
+                        </div>
                         <span className="font-mono text-slate-500 tabular-nums shrink-0">
                           Put. {m.roundNumber} · Hilir #{m.matchOrder}
                         </span>
@@ -1684,45 +1871,68 @@ export function UserPortal({
                       <div className="grid grid-cols-2 gap-2.5">
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={busy || !predSt.isOpen}
                           onClick={() => handlePredict(m.eventId, m.id, m.jalurKiriId)}
-                          className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                          className={`p-3 rounded-lg border text-left transition-colors ${
                             existingPred?.predictedJalurId === m.jalurKiriId
                               ? 'bg-emerald-50 border-emerald-500 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200'
-                              : 'bg-white dark:bg-[#0F172A] border-slate-200 dark:border-slate-700 hover:border-amber-500'
+                              : predSt.isOpen
+                              ? 'bg-white dark:bg-[#0F172A] border-slate-200 dark:border-slate-700 hover:border-amber-500 cursor-pointer'
+                              : 'bg-slate-100 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800 text-slate-500 cursor-not-allowed'
                           }`}
                         >
                           <p className="text-[10px] font-bold uppercase text-theme-accent">Jalan Kiri</p>
-                          <p className="font-display text-xs sm:text-sm font-bold truncate mt-0.5">
-                            {m.jalurKiriName}
+                          <p className="font-display text-xs sm:text-sm font-bold leading-snug mt-0.5">
+                            <JalurName name={m.jalurKiriName} />
                           </p>
                         </button>
 
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={busy || !predSt.isOpen}
                           onClick={() => handlePredict(m.eventId, m.id, m.jalurKananId)}
-                          className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                          className={`p-3 rounded-lg border text-left transition-colors ${
                             existingPred?.predictedJalurId === m.jalurKananId
                               ? 'bg-emerald-50 border-emerald-500 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200'
-                              : 'bg-white dark:bg-[#0F172A] border-slate-200 dark:border-slate-700 hover:border-amber-500'
+                              : predSt.isOpen
+                              ? 'bg-white dark:bg-[#0F172A] border-slate-200 dark:border-slate-700 hover:border-amber-500 cursor-pointer'
+                              : 'bg-slate-100 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800 text-slate-500 cursor-not-allowed'
                           }`}
                         >
                           <p className="text-[10px] font-bold uppercase text-sky-600 dark:text-sky-400">
                             Jalan Kanan
                           </p>
-                          <p className="font-display text-xs sm:text-sm font-bold truncate mt-0.5">
-                            {m.jalurKananName}
+                          <p className="font-display text-xs sm:text-sm font-bold leading-snug mt-0.5">
+                            <JalurName name={m.jalurKananName} />
                           </p>
                         </button>
                       </div>
 
-                      {existingPred && (
-                        <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Pilihan Anda: {existingPred.predictedJalurName}</span>
-                        </p>
-                      )}
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        {existingPred ? (
+                          <p className="font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              Pilihan Anda: <JalurName name={existingPred.predictedJalurName} />
+                            </span>
+                          </p>
+                        ) : (
+                          <span className="text-slate-500 dark:text-slate-400">
+                            {predSt.isOpen
+                              ? 'Pilih pemenang untuk raih +10 poin'
+                              : 'Tebak pemenang sudah dikunci'}
+                          </span>
+                        )}
+                        {ev && (
+                          <button
+                            type="button"
+                            onClick={() => openEventWorkspace(ev.id, m.roundNumber, m.id)}
+                            className="font-semibold text-theme-primary hover:underline shrink-0 cursor-pointer"
+                          >
+                            Buka Undian
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -2394,9 +2604,13 @@ export function UserPortal({
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-900 dark:text-white">
-                      <span className="font-jalur truncate flex-1">{m.jalurKiriName}</span>
+                      <span className="truncate flex-1">
+                        <JalurName name={m.jalurKiriName} />
+                      </span>
                       <span className="text-[10px] font-mono text-theme-accent shrink-0">vs</span>
-                      <span className="font-jalur truncate flex-1 text-right">{m.jalurKananName}</span>
+                      <span className="truncate flex-1 text-right">
+                        <JalurName name={m.jalurKananName} />
+                      </span>
                     </div>
                   </div>
                 );

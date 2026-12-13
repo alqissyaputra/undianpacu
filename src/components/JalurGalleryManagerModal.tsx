@@ -8,6 +8,7 @@ import {
 import { compressImageFile } from '../lib/imageUtils';
 import { isSafeImageUrl, SCHEMA_LIMITS } from '../lib/validation';
 import { ApprovalStatus, Jalur, JalurPhoto } from '../types/models';
+import { JalurName } from './JalurName';
 
 interface JalurGalleryManagerModalProps {
   jalur: Jalur;
@@ -114,7 +115,7 @@ export function JalurGalleryManagerModal({
               Galeri Foto Jalur {pendingCount > 0 ? `· ${pendingCount} menunggu ACC` : ''}
             </p>
             <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-              {jalur.namaJalur} ({photos.length} foto)
+              <JalurName name={jalur.namaJalur} /> ({photos.length} foto)
             </h2>
           </div>
           <button

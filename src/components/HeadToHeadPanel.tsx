@@ -10,12 +10,15 @@ import {
   Trophy,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 import {
   fetchHeadToHead,
   fetchPublicHeadToHead,
   HeadToHeadResponse,
 } from '../lib/apiService';
+import { formatJalurDisplayName } from '../lib/themeUtils';
 import { DEFAULT_PORTAL_SETTINGS, Jalur } from '../types/models';
+import { JalurName } from './JalurName';
 import { DEFAULT_JALUR_IMAGE, SafeMediaImage } from './SafeMediaImage';
 import { EventStatusLabel } from './StatusText';
 
@@ -37,6 +40,7 @@ export function HeadToHeadPanel({
   onOpenJalurProfile,
 }: HeadToHeadPanelProps) {
   const { authReady, user, isApproved, syncVersion, publicPortal } = useAuth();
+  const { jalurUseAlphabetOnly, jalurTextTransform } = useTheme();
   const portalSettings = publicPortal?.portalSettings || DEFAULT_PORTAL_SETTINGS;
   const [searchA, setSearchA] = useState('');
   const [searchB, setSearchB] = useState('');
@@ -229,7 +233,7 @@ export function HeadToHeadPanel({
                             </div>
                             <div className="min-w-0">
                               <p className="font-semibold text-slate-900 dark:text-white truncate">
-                                {j.namaJalur}
+                                <JalurName name={j.namaJalur} />
                               </p>
                               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                                 {j.desaAsal}, {j.kecamatanAsal}
@@ -255,7 +259,7 @@ export function HeadToHeadPanel({
                 <option value="">— Pilih Jalur Pertama —</option>
                 {jalurOptionsA.map((j) => (
                   <option key={j.id} value={j.id}>
-                    {j.namaJalur} — {j.desaAsal}, {j.kecamatanAsal}
+                    {formatJalurDisplayName(j.namaJalur, jalurUseAlphabetOnly, jalurTextTransform)} — {j.desaAsal}, {j.kecamatanAsal}
                   </option>
                 ))}
               </select>
@@ -330,7 +334,7 @@ export function HeadToHeadPanel({
                             </div>
                             <div className="min-w-0">
                               <p className="font-semibold text-slate-900 dark:text-white truncate">
-                                {j.namaJalur}
+                                <JalurName name={j.namaJalur} />
                               </p>
                               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                                 {j.desaAsal}, {j.kecamatanAsal}
@@ -356,7 +360,7 @@ export function HeadToHeadPanel({
                 <option value="">— Pilih Jalur Kedua —</option>
                 {jalurOptionsB.map((j) => (
                   <option key={j.id} value={j.id}>
-                    {j.namaJalur} — {j.desaAsal}, {j.kecamatanAsal}
+                    {formatJalurDisplayName(j.namaJalur, jalurUseAlphabetOnly, jalurTextTransform)} — {j.desaAsal}, {j.kecamatanAsal}
                   </option>
                 ))}
               </select>
@@ -411,7 +415,8 @@ export function HeadToHeadPanel({
                     Pertemuan Aktif Terdeteksi di Bagan Iven
                   </p>
                   <p className="font-display text-base font-bold text-slate-900 dark:text-white">
-                    {data.jalurA.namaJalur} vs {data.jalurB.namaJalur} bertemu di bagan undian
+                    <JalurName name={data.jalurA.namaJalur} /> vs{' '}
+                    <JalurName name={data.jalurB.namaJalur} /> bertemu di bagan undian
                   </p>
                 </div>
                 <span className="font-mono text-xs font-bold text-theme-accent tabular-nums whitespace-nowrap shrink-0">
@@ -481,7 +486,7 @@ export function HeadToHeadPanel({
                     onClick={() => onOpenJalurProfile?.(data.jalurA.id)}
                     className="font-display text-lg font-bold text-slate-900 dark:text-white hover:text-theme-primary hover:underline text-left truncate block cursor-pointer"
                   >
-                    {data.jalurA.namaJalur}
+                    <JalurName name={data.jalurA.namaJalur} />
                   </button>
                   <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
                     {data.jalurA.desaAsal}, Kec. {data.jalurA.kecamatanAsal}
@@ -525,7 +530,7 @@ export function HeadToHeadPanel({
                     onClick={() => onOpenJalurProfile?.(data.jalurB.id)}
                     className="font-display text-lg font-bold text-slate-900 dark:text-white hover:text-theme-primary hover:underline truncate block cursor-pointer"
                   >
-                    {data.jalurB.namaJalur}
+                    <JalurName name={data.jalurB.namaJalur} />
                   </button>
                   <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
                     {data.jalurB.desaAsal}, Kec. {data.jalurB.kecamatanAsal}
@@ -612,7 +617,7 @@ export function HeadToHeadPanel({
                                 : 'font-bold text-theme-primary'
                             }`}
                           >
-                            {m.jalurKiriName}
+                            <JalurName name={m.jalurKiriName} />
                           </button>
                           <span className="text-xs text-slate-500">(Jalan Kiri)</span>
                           <span className="text-xs font-mono text-slate-500">vs</span>
@@ -625,7 +630,7 @@ export function HeadToHeadPanel({
                                 : 'font-bold text-theme-primary'
                             }`}
                           >
-                            {m.jalurKananName}
+                            <JalurName name={m.jalurKananName} />
                           </button>
                           <span className="text-xs text-slate-500">(Jalan Kanan)</span>
                         </div>
@@ -648,7 +653,7 @@ export function HeadToHeadPanel({
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             <span>
-                              Pemenang: {m.winnerJalurName} (+{m.winPoints} poin)
+                              Pemenang: <JalurName name={m.winnerJalurName} /> (+{m.winPoints} poin)
                             </span>
                           </span>
                         )}

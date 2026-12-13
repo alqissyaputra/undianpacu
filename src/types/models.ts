@@ -94,9 +94,62 @@ export interface PacuEvent {
   participantIds: string[];
   championJalurId: string;
   championJalurName: string;
+  predictionsClosed?: boolean;
+  predictionsCloseAt?: number | null;
   createdBy: string;
   createdAt: number | null;
   updatedAt: number | null;
+}
+
+export interface EventPredictionStatus {
+  isOpen: boolean;
+  reason: 'open' | 'manual' | 'expired' | 'event_finished' | 'event_missing';
+  label: string;
+}
+
+export function getEventPredictionStatus(
+  event?: Pick<PacuEvent, 'status' | 'predictionsClosed' | 'predictionsCloseAt'> | null,
+  nowMs = Date.now()
+): EventPredictionStatus {
+  if (!event) {
+    return {
+      isOpen: false,
+      reason: 'event_missing',
+      label: 'Iven tidak ditemukan',
+    };
+  }
+  if (event.status === 'Selesai') {
+    return {
+      isOpen: false,
+      reason: 'event_finished',
+      label: 'Iven telah selesai',
+    };
+  }
+  if (event.predictionsClosed) {
+    return {
+      isOpen: false,
+      reason: 'manual',
+      label: 'Tebak pemenang ditutup oleh Admin',
+    };
+  }
+  const closeAt =
+    typeof event.predictionsCloseAt === 'number' &&
+    Number.isFinite(event.predictionsCloseAt) &&
+    event.predictionsCloseAt > 0
+      ? event.predictionsCloseAt
+      : null;
+  if (closeAt !== null && nowMs >= closeAt) {
+    return {
+      isOpen: false,
+      reason: 'expired',
+      label: 'Waktu tebak pemenang telah berakhir',
+    };
+  }
+  return {
+    isOpen: true,
+    reason: 'open',
+    label: closeAt ? 'Terbuka (batas waktu aktif)' : 'Tebak pemenang terbuka',
+  };
 }
 
 export interface PacuRound {
@@ -285,6 +338,27 @@ export const THEME_PRESET_IDS = [
 
 export type ThemePresetId = (typeof THEME_PRESET_IDS)[number];
 
+export const JALUR_FONT_FAMILIES = [
+  'bricolage',
+  'jakarta',
+  'outfit',
+  'oswald',
+  'barlow',
+  'playfair',
+  'cinzel',
+] as const;
+
+export type JalurFontFamilyId = (typeof JALUR_FONT_FAMILIES)[number];
+
+export const JALUR_TEXT_TRANSFORMS = [
+  'none',
+  'uppercase',
+  'capitalize',
+  'lowercase',
+] as const;
+
+export type JalurTextTransform = (typeof JALUR_TEXT_TRANSFORMS)[number];
+
 export interface CustomThemeColors {
   primary: string;
   accent: string;
@@ -384,6 +458,12 @@ export interface PortalSettingsConfig {
   jalurWinsSectionTitle: string;
   jalurHistorySectionTitle: string;
   jalurGallerySectionTitle: string;
+  // Jalur name display typography
+  jalurFontFamily: JalurFontFamilyId;
+  jalurFontScale: number;
+  jalurUseAlphabetOnly: boolean;
+  jalurTextTransform: JalurTextTransform;
+  defaultJalurPhotoUrl?: string;
   updatedAt: number | null;
 }
 
@@ -561,12 +641,27 @@ export const DEFAULT_PORTAL_SETTINGS: PortalSettingsConfig = {
   jalurWinsSectionTitle: 'Iven yang Pernah Dimenangkan',
   jalurHistorySectionTitle: 'Riwayat Pertandingan Jalur',
   jalurGallerySectionTitle: 'Galeri Foto Jalur',
+  jalurFontFamily: 'bricolage',
+  jalurFontScale: 100,
+  jalurUseAlphabetOnly: false,
+  jalurTextTransform: 'none',
+  defaultJalurPhotoUrl: '',
   updatedAt: null,
 };
 
 function cleanPortalString(value: unknown, maxLen: number): string {
   if (typeof value !== 'string') return '';
   return value.trim().slice(0, maxLen);
+}
+
+function cleanPortalImageUrl(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 180000) return '';
+  if (/^https?:\/\/\S+$/i.test(trimmed)) return trimmed.length <= 1500 ? trimmed : '';
+  if (/^\/src\/assets\/[a-zA-Z0-9_./-]+$/.test(trimmed)) return trimmed.length <= 500 ? trimmed : '';
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) return trimmed;
+  return '';
 }
 
 function cleanPortalCategories(
@@ -682,6 +777,25 @@ export function normalizePortalSettingsConfig(
     jalurWinsSectionTitle: pick(src.jalurWinsSectionTitle, 100, d.jalurWinsSectionTitle),
     jalurHistorySectionTitle: pick(src.jalurHistorySectionTitle, 100, d.jalurHistorySectionTitle),
     jalurGallerySectionTitle: pick(src.jalurGallerySectionTitle, 100, d.jalurGallerySectionTitle),
+    jalurFontFamily:
+      typeof src.jalurFontFamily === 'string' &&
+      (JALUR_FONT_FAMILIES as readonly string[]).includes(src.jalurFontFamily)
+        ? (src.jalurFontFamily as JalurFontFamilyId)
+        : d.jalurFontFamily,
+    jalurFontScale:
+      typeof src.jalurFontScale === 'number' && Number.isFinite(src.jalurFontScale)
+        ? Math.max(80, Math.min(150, Math.round(src.jalurFontScale)))
+        : d.jalurFontScale,
+    jalurUseAlphabetOnly:
+      typeof src.jalurUseAlphabetOnly === 'boolean'
+        ? src.jalurUseAlphabetOnly
+        : d.jalurUseAlphabetOnly,
+    jalurTextTransform:
+      typeof src.jalurTextTransform === 'string' &&
+      (JALUR_TEXT_TRANSFORMS as readonly string[]).includes(src.jalurTextTransform)
+        ? (src.jalurTextTransform as JalurTextTransform)
+        : d.jalurTextTransform,
+    defaultJalurPhotoUrl: cleanPortalImageUrl(src.defaultJalurPhotoUrl),
     updatedAt: typeof src.updatedAt === 'number' ? src.updatedAt : null,
   };
 }

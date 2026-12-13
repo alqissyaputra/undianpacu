@@ -15,6 +15,7 @@ import {
   Inbox,
   KeyRound,
   LayoutTemplate,
+  Lock,
   Newspaper,
   Pencil,
   Plus,
@@ -35,6 +36,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
+import { formatJalurDisplayName } from '../lib/themeUtils';
 import {
   adminCreateAnnouncement,
   adminCreateArticle,
@@ -99,6 +102,7 @@ import {
   DEFAULT_TUKANG_CATEGORIES,
   EventChampionEntry,
   EventStatus,
+  getEventPredictionStatus,
   Jalur,
   JalurPhoto,
   LandingConfig,
@@ -120,6 +124,7 @@ import { EventDrawWorkspace } from './EventDrawWorkspace';
 import { HeadToHeadPanel } from './HeadToHeadPanel';
 import { ImagePickerField } from './ImagePickerField';
 import { JalurGalleryManagerModal } from './JalurGalleryManagerModal';
+import { JalurName } from './JalurName';
 import { LandingAppearancePanel } from './LandingAppearancePanel';
 import { DEFAULT_EVENT_IMAGE, DEFAULT_JALUR_IMAGE, SafeMediaImage } from './SafeMediaImage';
 import {
@@ -144,8 +149,23 @@ const ANNOUNCEMENT_CATEGORIES: AnnouncementCategory[] = [
 const EVENT_STATUS_OPTIONS: EventStatus[] = ['Akan Datang', 'Berlangsung', 'Selesai'];
 const SUGGESTION_STATUS_OPTIONS: SuggestionStatus[] = ['Baru', 'Dibaca', 'Selesai'];
 
+function toDateTimeLocalValue(ms?: number | null): string {
+  if (!ms || !Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function fromDateTimeLocalValue(val: string): number | null {
+  const clean = val.trim();
+  if (!clean) return null;
+  const parsed = Date.parse(clean);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
   const { user, firebaseUser, authReady, isAdmin, syncVersion, refreshPublicPortal } = useAuth();
+  const { jalurUseAlphabetOnly, jalurTextTransform, setDefaultJalurPhotoUrl } = useTheme();
   const uid = user?.uid;
 
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -189,6 +209,8 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
   const [evFotoUrl, setEvFotoUrl] = useState('');
   const [evStreamUrl, setEvStreamUrl] = useState('');
   const [evDescription, setEvDescription] = useState('');
+  const [evPredictionsClosed, setEvPredictionsClosed] = useState(false);
+  const [evPredictionsCloseAt, setEvPredictionsCloseAt] = useState('');
   const [evError, setEvError] = useState<string | null>(null);
   const [evBusy, setEvBusy] = useState(false);
   const [deleteEventTarget, setDeleteEventTarget] = useState<PacuEvent | null>(null);
@@ -225,6 +247,10 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
   const [quickCatBusy, setQuickCatBusy] = useState(false);
   const [recalcBusy, setRecalcBusy] = useState(false);
   const [photoApprovalBusyId, setPhotoApprovalBusyId] = useState<string | null>(null);
+  const [defaultJalurPhotoModalOpen, setDefaultJalurPhotoModalOpen] = useState(false);
+  const [defaultJalurPhotoDraft, setDefaultJalurPhotoDraft] = useState('');
+  const [defaultJalurPhotoBusy, setDefaultJalurPhotoBusy] = useState(false);
+  const [defaultJalurPhotoError, setDefaultJalurPhotoError] = useState<string | null>(null);
 
   // User ACC, Role, Avatar & Delete Management (#1 & #10)
   const [userSearch, setUserSearch] = useState('');
@@ -450,6 +476,8 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     setEvFotoUrl('');
     setEvStreamUrl('');
     setEvDescription('');
+    setEvPredictionsClosed(false);
+    setEvPredictionsCloseAt('');
     setEvError(null);
     setEventModalOpen(true);
   };
@@ -466,6 +494,8 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     setEvFotoUrl(ev.fotoUrl || '');
     setEvStreamUrl(ev.streamUrl || '');
     setEvDescription(ev.description || '');
+    setEvPredictionsClosed(Boolean(ev.predictionsClosed));
+    setEvPredictionsCloseAt(toDateTimeLocalValue(ev.predictionsCloseAt));
     setEvError(null);
     setEventModalOpen(true);
   };
@@ -476,6 +506,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     const pts = Number(evWinPoints);
     const est = Math.max(0, Math.min(200, Math.round(Number(evEstimatedJalur) || 0)));
     const effectiveEndDate = evEndDate.trim() || evDate.trim();
+    const closeAtMs = fromDateTimeLocalValue(evPredictionsCloseAt);
     const err = validateEventInput({
       namaIven: evName,
       lokasi: evLokasi,
@@ -484,6 +515,8 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
       winPoints: pts,
       fotoUrl: evFotoUrl,
       streamUrl: evStreamUrl,
+      predictionsClosed: evPredictionsClosed,
+      predictionsCloseAt: closeAtMs,
     });
     if (err) {
       setEvError(err);
@@ -505,6 +538,8 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
           fotoUrl: evFotoUrl,
           streamUrl: evStreamUrl.trim(),
           description: evDescription.trim(),
+          predictionsClosed: evPredictionsClosed,
+          predictionsCloseAt: closeAtMs,
         });
       } else {
         const newId = await createPacuEvent({
@@ -518,6 +553,8 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
           fotoUrl: evFotoUrl,
           streamUrl: evStreamUrl.trim(),
           description: evDescription.trim(),
+          predictionsClosed: evPredictionsClosed,
+          predictionsCloseAt: closeAtMs,
         });
         setSelectedEventId(newId);
       }
@@ -817,6 +854,36 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
       void refreshPublicPortal();
     } finally {
       setPhotoApprovalBusyId(null);
+    }
+  };
+
+  const openDefaultJalurPhotoModal = () => {
+    setDefaultJalurPhotoDraft(portalSettings.defaultJalurPhotoUrl || '');
+    setDefaultJalurPhotoError(null);
+    setDefaultJalurPhotoModalOpen(true);
+  };
+
+  const handleSaveDefaultJalurPhoto = async (nextUrlOverride?: string) => {
+    const nextUrl = typeof nextUrlOverride === 'string' ? nextUrlOverride : defaultJalurPhotoDraft;
+    setDefaultJalurPhotoBusy(true);
+    setDefaultJalurPhotoError(null);
+    try {
+      const { updatedAt: _omit, ...rest } = portalSettings;
+      const res = await updateAdminPortalSettings({
+        ...rest,
+        defaultJalurPhotoUrl: nextUrl.trim(),
+      });
+      setPortalSettings(res.portalSettings);
+      setDefaultJalurPhotoUrl(res.portalSettings.defaultJalurPhotoUrl || '');
+      setDefaultJalurPhotoDraft(res.portalSettings.defaultJalurPhotoUrl || '');
+      setDefaultJalurPhotoModalOpen(false);
+      void refreshPublicPortal();
+    } catch (err) {
+      setDefaultJalurPhotoError(
+        err instanceof Error ? err.message : 'Gagal menyimpan foto profil default jalur.'
+      );
+    } finally {
+      setDefaultJalurPhotoBusy(false);
     }
   };
 
@@ -1585,14 +1652,24 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                   {events.slice(0, 5).map((ev) => (
                     <div key={ev.id} className="px-6 py-3.5 flex items-center justify-between gap-4">
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-12 h-10 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setJumpRoundNum(null);
+                            setJumpMatchId(null);
+                            setSelectedEventId(ev.id);
+                            setActiveTab('events');
+                          }}
+                          aria-label={`Buka iven ${ev.namaIven}`}
+                          className="w-12 h-10 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900 shrink-0 cursor-pointer hover:border-amber-500 transition-colors"
+                        >
                           <SafeMediaImage
                             src={ev.fotoUrl}
                             fallbackSrc={DEFAULT_EVENT_IMAGE}
                             alt={ev.namaIven}
                             variant="event"
                           />
-                        </div>
+                        </button>
                         <div className="min-w-0">
                           <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
                             {ev.namaIven}
@@ -1656,7 +1733,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                         </div>
                         <div className="min-w-0">
                           <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                            {jalurMap.get(p.jalurId)?.namaJalur || 'Jalur'}
+                            <JalurName name={jalurMap.get(p.jalurId)?.namaJalur || 'Jalur'} />
                           </p>
                           <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
                             {p.uploadedByName || 'Pengguna'} · {p.caption || 'Tanpa keterangan'}
@@ -1755,6 +1832,12 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
             h2hPair={h2hJalurAId && h2hJalurBId ? [h2hJalurAId, h2hJalurBId] : null}
             onEditEvent={() => openEditEventModal(selectedEvent)}
             onManageChampions={() => openChampionsModal(selectedEvent)}
+            onEventUpdated={() => {
+              void refreshPublicPortal();
+              fetchAdminOverview()
+                .then((res) => setEvents(res.events))
+                .catch(() => {});
+            }}
             onInspectHeadToHead={(aId, bId) => {
               setH2hJalurAId(aId);
               setH2hJalurBId(bId);
@@ -1823,19 +1906,28 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                     className="group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col justify-between hover:border-theme-accent transition-colors"
                   >
                     <div>
-                      <div className="relative h-44 bg-black overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setJumpRoundNum(null);
+                          setJumpMatchId(null);
+                          setSelectedEventId(ev.id);
+                        }}
+                        aria-label={`Buka undian ${ev.namaIven}`}
+                        className="relative h-52 w-full text-left bg-black overflow-hidden block cursor-pointer"
+                      >
                         <SafeMediaImage
                           src={ev.fotoUrl}
                           fallbackSrc={DEFAULT_EVENT_IMAGE}
                           alt={ev.namaIven}
                           variant="event"
-                          className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                          className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
                         />
                         <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent" />
                         <div className="absolute inset-x-0 bottom-0 p-4 flex items-end justify-between gap-3">
                           <div className="min-w-0">
                             <EventStatusLabel status={ev.status} light />
-                            <h2 className="mt-1 font-display text-lg font-bold text-white leading-snug line-clamp-2">
+                            <h2 className="mt-1 font-display text-lg font-bold text-white leading-snug">
                               {ev.namaIven}
                             </h2>
                           </div>
@@ -1843,7 +1935,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                             +{ev.winPoints} poin/menang
                           </span>
                         </div>
-                      </div>
+                      </button>
 
                       <div className="p-5 pb-0 space-y-1.5">
                         <p className="text-xs text-slate-700 dark:text-slate-300">
@@ -1853,6 +1945,26 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                           {ev.participantIds?.length || 0}
                           {ev.estimatedJalurCount ? ` / est. ${ev.estimatedJalurCount}` : ''} jalur peserta · Putaran #{ev.currentRound}
                         </p>
+                        {(() => {
+                          const predSt = getEventPredictionStatus(ev);
+                          return (
+                            <p
+                              className={`text-xs font-semibold flex items-center gap-1.5 ${
+                                predSt.isOpen
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-amber-700 dark:text-amber-300'
+                              }`}
+                            >
+                              <Lock className="w-3.5 h-3.5 shrink-0" />
+                              <span>{predSt.label}</span>
+                              {ev.predictionsCloseAt && (
+                                <span className="font-mono text-[11px] opacity-85">
+                                  ({formatDateTime(ev.predictionsCloseAt)})
+                                </span>
+                              )}
+                            </p>
+                          );
+                        })()}
                         {(ev.champions && ev.champions.length > 0) ? (
                           <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
                             Juara 1: {ev.champions.find((c) => c.rank === 1)?.jalurName || ev.championJalurName} ({ev.champions.length} podium)
@@ -1928,6 +2040,18 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
+                onClick={openDefaultJalurPhotoModal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 border border-slate-300 hover:bg-slate-200 dark:text-slate-200 dark:bg-slate-900 dark:border-slate-700 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Camera className="w-3.5 h-3.5 text-theme-accent shrink-0" />
+                <span>
+                  {portalSettings.defaultJalurPhotoUrl
+                    ? 'Foto Profil Default (Kustom)'
+                    : 'Foto Profil Default'}
+                </span>
+              </button>
+              <button
+                type="button"
                 disabled={recalcBusy}
                 onClick={() => void handleRecalculatePoints()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-300 hover:bg-slate-200 dark:text-slate-200 dark:bg-slate-900 dark:border-slate-700 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
@@ -1983,7 +2107,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-                        {jalurMap.get(p.jalurId)?.namaJalur || 'Jalur'}
+                        <JalurName name={jalurMap.get(p.jalurId)?.namaJalur || 'Jalur'} />
                       </p>
                       <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
                         Oleh: {p.uploadedByName || 'Pengguna'}
@@ -2085,7 +2209,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                               </div>
                               <div className="min-w-0">
                                 <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                                  {j.namaJalur}
+                                  <JalurName name={j.namaJalur} />
                                 </p>
                                 <p className="text-xs text-slate-500 tabular-nums">
                                   {photos.length} foto
@@ -2835,7 +2959,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                               {a.published ? 'Tayang' : 'Draf'}
                             </span>
                           </div>
-                          <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 line-clamp-2">
+                          <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 leading-snug">
                             {a.title}
                           </h3>
                           <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
@@ -3255,6 +3379,58 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                 />
               </div>
 
+              {/* Per-event Kontrol Tebak Pemenang */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-theme-accent shrink-0" />
+                  <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                    Kontrol Tebak Pemenang (Khusus Iven Ini)
+                  </p>
+                </div>
+
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={evPredictionsClosed}
+                    onChange={(e) => setEvPredictionsClosed(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded accent-amber-500"
+                  />
+                  <span className="text-xs text-slate-700 dark:text-slate-300">
+                    <strong className="block text-slate-900 dark:text-white">
+                      Tutup Tebak Pemenang Secara Manual
+                    </strong>
+                    Centang jika panitia ingin langsung mengunci tebakan di iven ini (bisa dibuka kembali kapan saja).
+                  </span>
+                </label>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="evPredCloseAt" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Jadwal Tutup Otomatis (Beda Tiap Iven · Opsional)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      id="evPredCloseAt"
+                      type="datetime-local"
+                      value={evPredictionsCloseAt}
+                      onChange={(e) => setEvPredictionsCloseAt(e.target.value)}
+                      className="flex-1 min-w-[200px] px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                    {evPredictionsCloseAt && (
+                      <button
+                        type="button"
+                        onClick={() => setEvPredictionsCloseAt('')}
+                        className="px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Kosongkan Jadwal
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Tebakan untuk seluruh hilir di iven ini otomatis terkunci begitu melewati tanggal &amp; jam ini.
+                  </p>
+                </div>
+              </div>
+
               {evError && (
                 <p className="text-sm text-red-800 bg-red-50 border border-red-200 dark:text-red-200 dark:bg-red-950/60 rounded-lg p-3">
                   {evError}
@@ -3365,7 +3541,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                         <option value="">-- Pilih Jalur --</option>
                         {jalurList.map((j) => (
                           <option key={j.id} value={j.id}>
-                            {j.namaJalur} ({j.desaAsal})
+                            {formatJalurDisplayName(j.namaJalur, jalurUseAlphabetOnly, jalurTextTransform)} ({j.desaAsal})
                           </option>
                         ))}
                       </select>
@@ -3504,7 +3680,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                 label="Foto Profil Jalur (Opsional)"
                 value={jFotoUrl}
                 onChange={setJFotoUrl}
-                fallbackPreview={DEFAULT_JALUR_IMAGE}
+                fallbackPreview={portalSettings.defaultJalurPhotoUrl || DEFAULT_JALUR_IMAGE}
                 aspectClass="aspect-[4/3]"
               />
               <div>
@@ -3615,7 +3791,9 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                 <h2 className="font-display text-base font-bold truncate">
                   {portalSettings.tukangSectionTitle || 'Daftar Nama Tukang'}
                 </h2>
-                <p className="text-xs text-slate-500 truncate">{tukangTargetJalur.namaJalur}</p>
+                <p className="text-xs text-slate-500 truncate">
+                  <JalurName name={tukangTargetJalur.namaJalur} />
+                </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
@@ -3773,7 +3951,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
           <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-2xl">
             <h2 className="font-display text-base font-bold">Hapus Jalur?</h2>
             <p className="text-sm text-slate-700 dark:text-slate-300">
-              Data jalur <span className="font-semibold text-theme-primary">&quot;{deleteJalurTarget.namaJalur}&quot;</span> akan dihapus dari daftar master.
+              Data jalur <span className="font-semibold text-theme-primary">&quot;<JalurName name={deleteJalurTarget.namaJalur} />&quot;</span> akan dihapus dari daftar master.
             </p>
             <div className="flex items-center justify-end gap-3">
               <button
@@ -3791,6 +3969,76 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
               >
                 {jBusy ? 'Menghapus...' : 'Ya, Hapus'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DEFAULT JALUR PROFILE PHOTO MODAL */}
+      {defaultJalurPhotoModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden max-h-[90vh] flex flex-col shadow-2xl">
+            <div className="h-1 bg-theme-stripe shrink-0" />
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Foto Profil Default Jalur
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Otomatis dipakai untuk seluruh jalur yang belum memiliki foto profil khusus.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDefaultJalurPhotoModalOpen(false)}
+                className="p-1 text-slate-500 rounded cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4 overflow-y-auto">
+              <ImagePickerField
+                label="Unggah / Pilih Foto Default Jalur"
+                value={defaultJalurPhotoDraft}
+                onChange={setDefaultJalurPhotoDraft}
+                fallbackPreview={DEFAULT_JALUR_IMAGE}
+                aspectClass="aspect-[4/3]"
+                helperText="Jalur yang sudah memiliki foto profil sendiri tetap menampilkan foto masing-masing."
+              />
+
+              {defaultJalurPhotoError && (
+                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-3">
+                  {defaultJalurPhotoError}
+                </p>
+              )}
+
+              <div className="pt-2 flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  disabled={defaultJalurPhotoBusy}
+                  onClick={() => void handleSaveDefaultJalurPhoto('')}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 dark:border-slate-700 rounded-lg cursor-pointer"
+                >
+                  Kembalikan Foto Bawaan
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDefaultJalurPhotoModalOpen(false)}
+                    className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 border border-slate-300 dark:text-slate-300 dark:bg-slate-800 rounded-lg cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    disabled={defaultJalurPhotoBusy}
+                    onClick={() => void handleSaveDefaultJalurPhoto()}
+                    className="px-5 py-2 text-sm font-semibold bg-theme-primary disabled:opacity-50 rounded-lg cursor-pointer"
+                  >
+                    {defaultJalurPhotoBusy ? 'Menyimpan...' : 'Simpan Foto Default'}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>

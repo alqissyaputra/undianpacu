@@ -77,7 +77,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const { applyThemeSelection } = useTheme();
+  const { applyThemeSelection, applyJalurTypography, setDefaultJalurPhotoUrl } = useTheme();
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [authMethod, setAuthMethod] = useState<AuthMethod>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -131,12 +131,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (data.themeConfig?.presetId) {
         applyThemeSelection(data.themeConfig.presetId, data.themeConfig.customColors);
       }
+      if (data.portalSettings) {
+        applyJalurTypography(
+          data.portalSettings.jalurFontFamily || 'bricolage',
+          data.portalSettings.jalurFontScale ?? 100,
+          Boolean(data.portalSettings.jalurUseAlphabetOnly),
+          data.portalSettings.jalurTextTransform || 'none'
+        );
+        setDefaultJalurPhotoUrl(data.portalSettings.defaultJalurPhotoUrl || '');
+      }
     } catch {
       // Keep prior public portal snapshot
     } finally {
       setPublicLoading(false);
     }
-  }, [applyThemeSelection]);
+  }, [applyThemeSelection, applyJalurTypography, setDefaultJalurPhotoUrl]);
 
   useEffect(() => {
     void refreshAdminStatus();

@@ -1,6 +1,8 @@
 import {
   CustomThemeColors,
   DEFAULT_CUSTOM_THEME_COLORS,
+  JALUR_TEXT_TRANSFORMS,
+  JalurTextTransform,
   THEME_PRESET_IDS,
   ThemePresetId,
 } from '../types/models';
@@ -254,6 +256,156 @@ export function sanitizeHexColor(val: unknown, fallback: string): string {
     return val.trim().toUpperCase();
   }
   return fallback.toUpperCase();
+}
+
+export interface JalurFontOption {
+  id: Exclude<import('../types/models').JalurFontFamilyId, never>;
+  name: string;
+  badge: string;
+  description: string;
+  cssStack: string;
+}
+
+export const JALUR_FONT_OPTIONS: JalurFontOption[] = [
+  {
+    id: 'bricolage',
+    name: 'Bricolage Grotesque',
+    badge: 'Bawaan Saat Ini',
+    description: 'Font bawaan saat ini — berkarakter ekspresif, tegas, dan sangat jelas dibaca.',
+    cssStack: '"Bricolage Grotesque", "Plus Jakarta Sans", system-ui, sans-serif',
+  },
+  {
+    id: 'jakarta',
+    name: 'Plus Jakarta Sans',
+    badge: 'Modern & Bersih',
+    description: 'Huruf modern rapi dengan keterbacaan tinggi untuk daftar panjang.',
+    cssStack: '"Plus Jakarta Sans", system-ui, sans-serif',
+  },
+  {
+    id: 'outfit',
+    name: 'Outfit',
+    badge: 'Geometris Tegas',
+    description: 'Gaya geometris bersih dan tebal ala papan skor olahraga modern.',
+    cssStack: '"Outfit", "Plus Jakarta Sans", system-ui, sans-serif',
+  },
+  {
+    id: 'oswald',
+    name: 'Oswald',
+    badge: 'Atletik & Padat',
+    description: 'Huruf tinggi dan rapat sehingga nama jalur panjang tampil gagah dan hemat tempat.',
+    cssStack: '"Oswald", "Plus Jakarta Sans", sans-serif',
+  },
+  {
+    id: 'barlow',
+    name: 'Barlow Condensed',
+    badge: 'Sporty Klasik',
+    description: 'Tipografi ringkas bertenaga khas poster kejuaraan dan siaran langsung.',
+    cssStack: '"Barlow Condensed", "Plus Jakarta Sans", sans-serif',
+  },
+  {
+    id: 'playfair',
+    name: 'Playfair Display',
+    badge: 'Klasik Berwibawa',
+    description: 'Serif editorial elegan bernuansa adat dan kehormatan tradisi sungai.',
+    cssStack: '"Playfair Display", Georgia, serif',
+  },
+  {
+    id: 'cinzel',
+    name: 'Cinzel',
+    badge: 'Megah & Tradisional',
+    description: 'Huruf ukiran klasik megah cocok untuk gelar juara dan nama jalur pusaka.',
+    cssStack: '"Cinzel", Georgia, serif',
+  },
+];
+
+export function isValidJalurFontFamily(
+  val: unknown
+): val is import('../types/models').JalurFontFamilyId {
+  return (
+    typeof val === 'string' &&
+    JALUR_FONT_OPTIONS.some((opt) => opt.id === val)
+  );
+}
+
+export function resolveJalurFontCss(
+  familyId?: import('../types/models').JalurFontFamilyId | string | null
+): string {
+  const found = JALUR_FONT_OPTIONS.find((opt) => opt.id === familyId);
+  return (found || JALUR_FONT_OPTIONS[0]).cssStack;
+}
+
+export function clampJalurFontScale(scale: unknown): number {
+  const num = typeof scale === 'number' && Number.isFinite(scale) ? Math.round(scale) : 100;
+  return Math.max(80, Math.min(150, num));
+}
+
+export interface JalurTextTransformOption {
+  id: JalurTextTransform;
+  label: string;
+  description: string;
+}
+
+export const JALUR_TEXT_TRANSFORM_OPTIONS: JalurTextTransformOption[] = [
+  {
+    id: 'none',
+    label: 'Sesuai Asli',
+    description: 'Menampilkan besar/kecil huruf persis seperti data yang diinput.',
+  },
+  {
+    id: 'uppercase',
+    label: 'KAPITAL SEMUA',
+    description: 'Seluruh huruf nama jalur tampil dalam huruf kapital.',
+  },
+  {
+    id: 'capitalize',
+    label: 'Kapital Awal Kata',
+    description: 'Huruf pertama di setiap kata tampil kapital (Title Case).',
+  },
+  {
+    id: 'lowercase',
+    label: 'huruf kecil',
+    description: 'Seluruh huruf nama jalur tampil dalam huruf kecil.',
+  },
+];
+
+export function isValidJalurTextTransform(val: unknown): val is JalurTextTransform {
+  return typeof val === 'string' && (JALUR_TEXT_TRANSFORMS as readonly string[]).includes(val);
+}
+
+export function formatJalurDisplayName(
+  name: string,
+  useAlphabetOnly = false,
+  textTransform: JalurTextTransform = 'none'
+): string {
+  const raw = typeof name === 'string' ? name.trim() : '';
+  if (!raw) return '';
+
+  let result = raw;
+  if (useAlphabetOnly) {
+    const onlyAlpha = raw.replace(/[^A-Za-z\s]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (onlyAlpha) {
+      result = onlyAlpha;
+    }
+  }
+
+  switch (textTransform) {
+    case 'uppercase':
+      return result.toLocaleUpperCase('id-ID');
+    case 'lowercase':
+      return result.toLocaleLowerCase('id-ID');
+    case 'capitalize':
+      return result
+        .split(/\s+/)
+        .map((word) =>
+          word
+            ? word.charAt(0).toLocaleUpperCase('id-ID') +
+              word.slice(1).toLocaleLowerCase('id-ID')
+            : ''
+        )
+        .join(' ');
+    default:
+      return result;
+  }
 }
 
 export function isValidThemePresetId(val: unknown): val is ThemePresetId {

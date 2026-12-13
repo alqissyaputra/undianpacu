@@ -151,6 +151,8 @@ export function validateEventInput(input: {
   winPoints: number;
   fotoUrl?: string;
   streamUrl?: string;
+  predictionsClosed?: boolean;
+  predictionsCloseAt?: number | null;
 }): string | null {
   if (input.namaIven.trim().length < SCHEMA_LIMITS.EVENT_NAME_MIN) {
     return `Nama iven minimal ${SCHEMA_LIMITS.EVENT_NAME_MIN} karakter.`;
@@ -183,6 +185,13 @@ export function validateEventInput(input: {
   }
   if (input.streamUrl && !isSafeStreamOrExternalUrl(input.streamUrl)) {
     return 'URL Live Streaming harus diawali http:// atau https://.';
+  }
+  if (
+    input.predictionsCloseAt !== undefined &&
+    input.predictionsCloseAt !== null &&
+    (!Number.isFinite(input.predictionsCloseAt) || input.predictionsCloseAt <= 0)
+  ) {
+    return 'Batas waktu penutupan tebak pemenang tidak valid.';
   }
   return null;
 }

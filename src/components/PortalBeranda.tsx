@@ -30,6 +30,7 @@ import {
   PortalSettingsConfig,
   Prediction,
 } from '../types/models';
+import { JalurName } from './JalurName';
 import { DEFAULT_EVENT_IMAGE, DEFAULT_HERO_IMAGE, SafeMediaImage } from './SafeMediaImage';
 
 interface PortalBerandaProps {
@@ -260,30 +261,37 @@ export function PortalBeranda({
           {/* Right: Event Berikutnya Card + Live Countdown */}
           <div className="lg:col-span-5">
             <div className="rounded-xl bg-slate-950/65 backdrop-blur-sm border border-white/15 overflow-hidden">
-              <div className="relative h-36 sm:h-40 bg-slate-900">
+              <button
+                type="button"
+                disabled={!nextEvent}
+                onClick={() => nextEvent && onOpenEvent(nextEvent.id)}
+                className={`group relative h-44 sm:h-48 w-full text-left bg-slate-900 block overflow-hidden ${
+                  nextEvent ? 'cursor-pointer' : 'cursor-default'
+                }`}
+              >
                 <SafeMediaImage
                   src={nextEvent?.fotoUrl || landingConfig.heroImageUrl}
                   fallbackSrc={DEFAULT_HERO_IMAGE}
                   alt={countdownTitle}
                   variant="event"
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                 />
-                <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/40 to-transparent flex flex-col justify-end p-4">
+                <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/50 to-transparent flex flex-col justify-end p-4">
                   <span className="text-[11px] font-semibold text-amber-300 uppercase tracking-wider">
                     {portalSettings.nextEventBadgeLabel || 'Event Berikutnya'}
                   </span>
-                  <h2 className="font-display text-base sm:text-lg font-bold text-white line-clamp-1">
+                  <h2 className="font-display text-base sm:text-lg font-bold text-white group-hover:text-amber-200 transition-colors leading-snug">
                     {countdownTitle}
                   </h2>
                 </div>
-              </div>
+              </button>
 
               <div className="p-4 space-y-3.5">
                 {nextEvent && (
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
                     <span className="inline-flex items-center gap-1.5">
                       <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span className="truncate">{nextEvent.lokasi}</span>
+                      <span className="leading-snug">{nextEvent.lokasi}</span>
                     </span>
                     <span className="inline-flex items-center gap-1.5 tabular-nums">
                       <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
@@ -434,7 +442,11 @@ export function PortalBeranda({
                     }
                     className="hover:underline text-left cursor-pointer"
                   >
-                    {insight.spotlightMatch.jalurKiriName || 'Menunggu'}
+                    {insight.spotlightMatch.jalurKiriName ? (
+                      <JalurName name={insight.spotlightMatch.jalurKiriName} />
+                    ) : (
+                      'Menunggu'
+                    )}
                   </button>{' '}
                   <span className="text-theme-accent">vs</span>{' '}
                   <button
@@ -445,7 +457,11 @@ export function PortalBeranda({
                     }
                     className="hover:underline text-left cursor-pointer"
                   >
-                    {insight.spotlightMatch.jalurKananName || 'Menunggu'}
+                    {insight.spotlightMatch.jalurKananName ? (
+                      <JalurName name={insight.spotlightMatch.jalurKananName} />
+                    ) : (
+                      'Menunggu'
+                    )}
                   </button>
                 </p>
                 <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
@@ -468,9 +484,9 @@ export function PortalBeranda({
                 <button
                   type="button"
                   onClick={() => onOpenJalurProfile(insight.topFavorite!.id)}
-                  className="font-display text-sm font-bold text-theme-primary hover:underline text-left truncate block w-full cursor-pointer"
+                  className="font-display text-sm font-bold text-theme-primary hover:underline text-left leading-snug block w-full cursor-pointer"
                 >
-                  {insight.topFavorite.namaJalur}
+                  <JalurName name={insight.topFavorite.namaJalur} />
                 </button>
                 <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
                   {insight.topFavorite.totalPoints} poin · {insight.topFavorite.totalWins} menang
@@ -491,9 +507,9 @@ export function PortalBeranda({
                 <button
                   type="button"
                   onClick={() => onOpenJalurProfile(insight.momentumLeader!.id)}
-                  className="font-display text-sm font-bold text-emerald-700 dark:text-emerald-300 hover:underline text-left truncate block w-full cursor-pointer"
+                  className="font-display text-sm font-bold text-emerald-700 dark:text-emerald-300 hover:underline text-left leading-snug block w-full cursor-pointer"
                 >
-                  {insight.momentumLeader.name}
+                  <JalurName name={insight.momentumLeader.name} />
                 </button>
                 <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
                   {insight.momentumLeader.recentWins} kemenangan terbaru · Tren Naik
@@ -561,7 +577,7 @@ export function PortalBeranda({
                     onClick={() => onOpenEvent(ev.id)}
                     className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 overflow-hidden hover:border-amber-500/60 transition-colors cursor-pointer flex flex-col"
                   >
-                    <div className="relative h-32 bg-slate-900">
+                    <div className="relative h-40 bg-slate-900">
                       <SafeMediaImage
                         src={ev.fotoUrl}
                         fallbackSrc={DEFAULT_EVENT_IMAGE}
@@ -569,9 +585,9 @@ export function PortalBeranda({
                         variant="event"
                         className="w-full h-full object-cover"
                       />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent p-3 flex flex-col justify-between">
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent p-3.5 flex flex-col justify-between gap-2">
                         <span
-                          className={`self-start text-[11px] font-bold px-2 py-0.5 rounded ${
+                          className={`self-start text-[11px] font-bold px-2 py-0.5 rounded shrink-0 ${
                             ev.status === 'Berlangsung'
                               ? 'bg-red-600 text-white'
                               : 'bg-amber-500 text-slate-950'
@@ -579,15 +595,15 @@ export function PortalBeranda({
                         >
                           {ev.status === 'Berlangsung' ? 'LIVE Berlangsung' : 'Akan Datang'}
                         </span>
-                        <h3 className="font-display text-sm font-bold text-white line-clamp-1 group-hover:text-amber-300">
+                        <h3 className="font-display text-sm sm:text-base font-bold text-white leading-snug group-hover:text-amber-300">
                           {ev.namaIven}
                         </h3>
                       </div>
                     </div>
                     <div className="p-3.5 text-xs text-slate-600 dark:text-slate-300 space-y-1.5">
-                      <div className="flex items-center gap-1.5 truncate">
-                        <MapPin className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                        <span className="truncate">{ev.lokasi}</span>
+                      <div className="flex items-start gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                        <span className="leading-snug">{ev.lokasi}</span>
                       </div>
                       <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400 tabular-nums">
                         <span>{ev.tanggalMulai}</span>
@@ -630,23 +646,28 @@ export function PortalBeranda({
                     className="py-3.5 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-14 h-12 rounded-lg overflow-hidden shrink-0 border border-slate-200 dark:border-slate-700 bg-slate-900">
+                      <button
+                        type="button"
+                        onClick={() => onOpenEvent(ev.id)}
+                        aria-label={`Buka iven ${ev.namaIven}`}
+                        className="w-14 h-12 rounded-lg overflow-hidden shrink-0 border border-slate-200 dark:border-slate-700 bg-slate-900 cursor-pointer hover:border-amber-500 transition-colors"
+                      >
                         <SafeMediaImage
                           src={ev.fotoUrl}
                           fallbackSrc={DEFAULT_EVENT_IMAGE}
                           alt={ev.namaIven}
                           variant="event"
                         />
-                      </div>
+                      </button>
                       <div className="min-w-0">
                         <button
                           type="button"
                           onClick={() => onOpenEvent(ev.id)}
-                          className="font-display text-sm font-bold text-slate-900 dark:text-white hover:text-theme-primary hover:underline text-left truncate block cursor-pointer"
+                          className="font-display text-sm font-bold text-slate-900 dark:text-white hover:text-theme-primary hover:underline text-left leading-snug block cursor-pointer"
                         >
                           {ev.namaIven}
                         </button>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                        <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
                           {ev.lokasi} · {ev.tanggalMulai}
                         </p>
                       </div>
@@ -660,7 +681,9 @@ export function PortalBeranda({
                           className="text-xs font-semibold text-amber-700 dark:text-amber-300 hover:underline inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Trophy className="w-3.5 h-3.5 shrink-0" />
-                          <span>Juara 1: {ev.championJalurName}</span>
+                          <span>
+                            Juara 1: <JalurName name={ev.championJalurName} />
+                          </span>
                         </button>
                       ) : (
                         <span className="text-xs text-slate-400">Selesai</span>
@@ -727,10 +750,10 @@ export function PortalBeranda({
                         </div>
                       )}
                       <div className="min-w-0">
-                        <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate">
+                        <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white leading-snug">
                           {entry.displayName}
                         </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                           {entry.department || 'Komunitas Pacu'}
                         </p>
                       </div>
@@ -809,7 +832,7 @@ export function PortalBeranda({
                     <p className="text-[11px] font-bold text-theme-accent uppercase tracking-wide">
                       {art.category}
                     </p>
-                    <h3 className="mt-1 font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white line-clamp-2 group-hover:text-theme-primary">
+                    <h3 className="mt-1 font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug group-hover:text-theme-primary">
                       {art.title}
                     </h3>
                     <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">

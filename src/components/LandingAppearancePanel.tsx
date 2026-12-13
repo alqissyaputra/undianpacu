@@ -14,9 +14,10 @@ import {
   RotateCcw,
   Save,
   Trash2,
+  Type,
   Users,
 } from 'lucide-react';
-import { THEME_PRESET_OPTIONS, useTheme } from '../context/ThemeContext';
+import { JALUR_FONT_OPTIONS, THEME_PRESET_OPTIONS, useTheme } from '../context/ThemeContext';
 import {
   resetAdminLandingConfig,
   updateAdminLandingConfig,
@@ -25,7 +26,15 @@ import {
   updateAdminThemeConfig,
 } from '../lib/apiService';
 import { formatDateTime } from '../lib/format';
-import { computeThemeCssVars, resolveThemeColors, sanitizeHexColor } from '../lib/themeUtils';
+import {
+  clampJalurFontScale,
+  computeThemeCssVars,
+  formatJalurDisplayName,
+  JALUR_TEXT_TRANSFORM_OPTIONS,
+  resolveJalurFontCss,
+  resolveThemeColors,
+  sanitizeHexColor,
+} from '../lib/themeUtils';
 import { SCHEMA_LIMITS, validateLandingInput } from '../lib/validation';
 import DEFAULT_HERO_IMAGE_PATH from '../assets/images/pacu_hero_crimson_gold_1796619009897.jpg';
 import {
@@ -43,7 +52,7 @@ import {
   ThemePresetId,
 } from '../types/models';
 import { ImagePickerField } from './ImagePickerField';
-import { SafeMediaImage } from './SafeMediaImage';
+import { DEFAULT_JALUR_IMAGE, SafeMediaImage } from './SafeMediaImage';
 
 interface LandingAppearancePanelProps {
   config: LandingConfig;
@@ -68,7 +77,7 @@ export function LandingAppearancePanel({
   onSavedTheme,
   onSavedPortalSettings,
 }: LandingAppearancePanelProps) {
-  const { applyThemeSelection } = useTheme();
+  const { applyThemeSelection, applyJalurTypography, setDefaultJalurPhotoUrl } = useTheme();
 
   // --- Unified Portal Settings Draft (#9, #20 + Tukang Title/Categories + All Titles/Copy) ---
   const toPortalDraft = (
@@ -98,6 +107,7 @@ export function LandingAppearancePanel({
   const [portalNotice, setPortalNotice] = useState<string | null>(null);
   const [tukangNotice, setTukangNotice] = useState<string | null>(null);
   const [copyNotice, setCopyNotice] = useState<string | null>(null);
+  const [typographyNotice, setTypographyNotice] = useState<string | null>(null);
 
   // --- Theme Color Preset & Manual Custom (#11) ---
   const [activePreset, setActivePreset] = useState<ThemePresetId>(themeConfig.presetId);
@@ -194,23 +204,44 @@ export function LandingAppearancePanel({
 
   const persistPortalDraft = async (
     draftOverride?: Omit<PortalSettingsConfig, 'updatedAt'>,
-    target: 'portal' | 'tukang' | 'copy' = 'portal'
+    target: 'portal' | 'tukang' | 'copy' | 'typography' = 'portal'
   ) => {
     const payload = draftOverride || portalDraft;
     setPortalBusy(true);
     setPortalNotice(null);
     setTukangNotice(null);
     setCopyNotice(null);
+    setTypographyNotice(null);
     setError(null);
     try {
       const res = await updateAdminPortalSettings(payload);
       onSavedPortalSettings(res.portalSettings);
+      applyJalurTypography(
+        res.portalSettings.jalurFontFamily,
+        res.portalSettings.jalurFontScale,
+        res.portalSettings.jalurUseAlphabetOnly,
+        res.portalSettings.jalurTextTransform
+      );
+      setDefaultJalurPhotoUrl(res.portalSettings.defaultJalurPhotoUrl || '');
       if (target === 'tukang') {
         setTukangNotice(
           `Judul "${res.portalSettings.tukangSectionTitle}" dan ${res.portalSettings.tukangCategories.length} kategori berhasil disimpan.`
         );
       } else if (target === 'copy') {
         setCopyNotice('Semua judul dan tulisan portal berhasil disimpan dan langsung aktif.');
+      } else if (target === 'typography') {
+        const fontLabel =
+          JALUR_FONT_OPTIONS.find((f) => f.id === res.portalSettings.jalurFontFamily)?.name ||
+          res.portalSettings.jalurFontFamily;
+        const alphaLabel = res.portalSettings.jalurUseAlphabetOnly
+          ? ' · Hanya Huruf Alphabet (A–Z)'
+          : ' · Semua Karakter';
+        const caseLabel =
+          JALUR_TEXT_TRANSFORM_OPTIONS.find((c) => c.id === res.portalSettings.jalurTextTransform)
+            ?.label || 'Sesuai Asli';
+        setTypographyNotice(
+          `Tampilan nama jalur disimpan: "${fontLabel}" (${res.portalSettings.jalurFontScale}%${alphaLabel} · ${caseLabel}).`
+        );
       } else {
         setPortalNotice(
           payload.publicEventsEnabled
@@ -264,6 +295,11 @@ export function LandingAppearancePanel({
       publicEventsEnabled: portalDraft.publicEventsEnabled,
       nextEventTitleOverride: portalDraft.nextEventTitleOverride,
       nextEventDateOverride: portalDraft.nextEventDateOverride,
+      jalurFontFamily: portalDraft.jalurFontFamily,
+      jalurFontScale: portalDraft.jalurFontScale,
+      jalurUseAlphabetOnly: portalDraft.jalurUseAlphabetOnly,
+      jalurTextTransform: portalDraft.jalurTextTransform,
+      defaultJalurPhotoUrl: portalDraft.defaultJalurPhotoUrl,
     };
     setPortalDraft(resetDraft);
     await persistPortalDraft(resetDraft, 'copy');
@@ -725,6 +761,390 @@ export function LandingAppearancePanel({
             </p>
           )}
         </div>
+      </section>
+
+      {/* TAMPILAN NAMA JALUR: JENIS & UKURAN FONT */}
+      <section className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Type className="w-5 h-5 text-theme-accent shrink-0" />
+            <div>
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                Tampilan Nama Jalur (Jenis &amp; Ukuran Font)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Atur besar kecil huruf dan jenis font nama jalur di bagan undian, profil jalur, klasemen, dan direktori. Font bawaan saat ini adalah Bricolage Grotesque (100%).
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const nextDraft: Omit<PortalSettingsConfig, 'updatedAt'> = {
+                ...portalDraft,
+                jalurFontFamily: DEFAULT_PORTAL_SETTINGS.jalurFontFamily,
+                jalurFontScale: DEFAULT_PORTAL_SETTINGS.jalurFontScale,
+                jalurUseAlphabetOnly: DEFAULT_PORTAL_SETTINGS.jalurUseAlphabetOnly,
+                jalurTextTransform: DEFAULT_PORTAL_SETTINGS.jalurTextTransform,
+              };
+              setPortalDraft(nextDraft);
+              applyJalurTypography(
+                DEFAULT_PORTAL_SETTINGS.jalurFontFamily,
+                DEFAULT_PORTAL_SETTINGS.jalurFontScale,
+                DEFAULT_PORTAL_SETTINGS.jalurUseAlphabetOnly,
+                DEFAULT_PORTAL_SETTINGS.jalurTextTransform
+              );
+              void persistPortalDraft(nextDraft, 'typography');
+            }}
+            disabled={portalBusy}
+            className="self-start sm:self-auto inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Kembalikan Font Bawaan</span>
+          </button>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void persistPortalDraft(undefined, 'typography');
+          }}
+          className="p-6 space-y-6"
+        >
+          {/* Pratinjau Langsung Nama Jalur */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-700 dark:text-slate-300">
+                Pratinjau Tampilan Nama Jalur di Bagan Undian &amp; Profil
+              </span>
+              <span className="font-mono text-theme-accent font-bold tabular-nums">
+                {JALUR_FONT_OPTIONS.find((f) => f.id === portalDraft.jalurFontFamily)?.name ||
+                  'Bricolage Grotesque'}{' '}
+                · {clampJalurFontScale(portalDraft.jalurFontScale)}% ·{' '}
+                {portalDraft.jalurUseAlphabetOnly ? 'Alphabet (A–Z)' : 'Semua Karakter'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-11 gap-3 items-center bg-white dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <div className="md:col-span-5">
+                <p className="text-[10px] font-bold uppercase text-red-600 dark:text-red-400">
+                  Jalan Kiri
+                </p>
+                <p
+                  className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-snug"
+                  style={{
+                    fontFamily: resolveJalurFontCss(portalDraft.jalurFontFamily),
+                    fontSize: `${((18 * clampJalurFontScale(portalDraft.jalurFontScale)) / 100).toFixed(1)}px`,
+                  }}
+                >
+                  {formatJalurDisplayName(
+                    'Putri Mandi Suka Maju 01',
+                    portalDraft.jalurUseAlphabetOnly,
+                    portalDraft.jalurTextTransform
+                  )}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Desa Suka Maju, Kec. Kuantan Tengah
+                </p>
+              </div>
+              <div className="md:col-span-1 text-center font-mono text-xs font-bold text-theme-accent">
+                VS
+              </div>
+              <div className="md:col-span-5 md:text-right">
+                <p className="text-[10px] font-bold uppercase text-amber-600 dark:text-amber-400">
+                  Jalan Kanan
+                </p>
+                <p
+                  className="text-base sm:text-lg font-extrabold text-emerald-700 dark:text-emerald-400 leading-snug"
+                  style={{
+                    fontFamily: resolveJalurFontCss(portalDraft.jalurFontFamily),
+                    fontSize: `${((18 * clampJalurFontScale(portalDraft.jalurFontScale)) / 100).toFixed(1)}px`,
+                  }}
+                >
+                  {formatJalurDisplayName(
+                    'Tulang Bawang Tuah Keramat #2',
+                    portalDraft.jalurUseAlphabetOnly,
+                    portalDraft.jalurTextTransform
+                  )}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Desa Seberang Taluk, Kec. Kuantan Tengah
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Pilihan Jenis Font */}
+          <div className="space-y-3">
+            <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+              Pilih Jenis Font Nama Jalur
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {JALUR_FONT_OPTIONS.map((font) => {
+                const selected = portalDraft.jalurFontFamily === font.id;
+                return (
+                  <button
+                    key={font.id}
+                    type="button"
+                    onClick={() => {
+                      setPortalDraft((prev) => ({ ...prev, jalurFontFamily: font.id }));
+                      applyJalurTypography(
+                        font.id,
+                        portalDraft.jalurFontScale,
+                        portalDraft.jalurUseAlphabetOnly,
+                        portalDraft.jalurTextTransform
+                      );
+                    }}
+                    className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer flex flex-col justify-between gap-2 ${
+                      selected
+                        ? 'border-amber-500 ring-2 ring-amber-400/50 bg-theme-soft'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 hover:border-amber-400/60'
+                    }`}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-theme-accent">
+                          {font.badge}
+                        </span>
+                        {selected && <Check className="w-4 h-4 text-theme-primary shrink-0" />}
+                      </div>
+                      <p
+                        className="text-base font-extrabold text-slate-900 dark:text-white leading-snug"
+                        style={{ fontFamily: font.cssStack }}
+                      >
+                        Keramat Jati
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                        {font.name}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                        {font.description}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Pengaturan Besar / Kecil Huruf */}
+          <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Ukuran Besar / Kecil Nama Jalur ({clampJalurFontScale(portalDraft.jalurFontScale)}%)
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Pilih ukuran cepat atau geser pengatur persentase (80% – 150%). Nilai bawaan 100%.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { label: 'Kecil (85%)', val: 85 },
+                  { label: 'Normal (100%)', val: 100 },
+                  { label: 'Agak Besar (115%)', val: 115 },
+                  { label: 'Besar (130%)', val: 130 },
+                  { label: 'Sangat Besar (145%)', val: 145 },
+                ].map((preset) => {
+                  const active = clampJalurFontScale(portalDraft.jalurFontScale) === preset.val;
+                  return (
+                    <button
+                      key={preset.val}
+                      type="button"
+                      onClick={() => {
+                        setPortalDraft((prev) => ({ ...prev, jalurFontScale: preset.val }));
+                        applyJalurTypography(
+                          portalDraft.jalurFontFamily,
+                          preset.val,
+                          portalDraft.jalurUseAlphabetOnly,
+                          portalDraft.jalurTextTransform
+                        );
+                      }}
+                      className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-theme-primary border-transparent'
+                          : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <span className="text-xs font-mono text-slate-500 shrink-0">80%</span>
+              <input
+                type="range"
+                min={80}
+                max={150}
+                step={5}
+                aria-label="Skala ukuran huruf nama jalur"
+                value={clampJalurFontScale(portalDraft.jalurFontScale)}
+                onChange={(e) => {
+                  const nextScale = clampJalurFontScale(Number(e.target.value));
+                  setPortalDraft((prev) => ({ ...prev, jalurFontScale: nextScale }));
+                  applyJalurTypography(
+                    portalDraft.jalurFontFamily,
+                    nextScale,
+                    portalDraft.jalurUseAlphabetOnly,
+                    portalDraft.jalurTextTransform
+                  );
+                }}
+                className="flex-1 accent-amber-500 cursor-pointer"
+              />
+              <span className="text-xs font-mono text-slate-500 shrink-0">150%</span>
+            </div>
+          </div>
+
+          {/* Aturan Huruf Alphabet & Kapitalisasi Nama Jalur */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-3 border-t border-slate-200 dark:border-slate-800">
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                Aturan Huruf Alphabet Nama Jalur
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Atur apakah tampilan nama jalur menyaring hanya huruf alphabet (A–Z) atau menampilkan seluruh karakter asli (angka, tanda baca, simbol).
+              </p>
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPortalDraft((prev) => ({ ...prev, jalurUseAlphabetOnly: false }));
+                    applyJalurTypography(
+                      portalDraft.jalurFontFamily,
+                      portalDraft.jalurFontScale,
+                      false,
+                      portalDraft.jalurTextTransform
+                    );
+                  }}
+                  className={`p-3 text-left rounded-xl border transition-colors cursor-pointer ${
+                    !portalDraft.jalurUseAlphabetOnly
+                      ? 'bg-theme-primary border-transparent'
+                      : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <p className="text-xs font-bold">Semua Karakter</p>
+                  <p className="text-[11px] opacity-85 mt-0.5">Tampilkan angka, tanda kutip &amp; simbol asli</p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPortalDraft((prev) => ({ ...prev, jalurUseAlphabetOnly: true }));
+                    applyJalurTypography(
+                      portalDraft.jalurFontFamily,
+                      portalDraft.jalurFontScale,
+                      true,
+                      portalDraft.jalurTextTransform
+                    );
+                  }}
+                  className={`p-3 text-left rounded-xl border transition-colors cursor-pointer ${
+                    portalDraft.jalurUseAlphabetOnly
+                      ? 'bg-theme-primary border-transparent'
+                      : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <p className="text-xs font-bold">Hanya Huruf Alphabet (A–Z)</p>
+                  <p className="text-[11px] opacity-85 mt-0.5">Hanya menampilkan huruf alphabet &amp; spasi</p>
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                Format Kapitalisasi Huruf Alphabet
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Pilih gaya penulisan huruf pada nama jalur di seluruh halaman portal.
+              </p>
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                {JALUR_TEXT_TRANSFORM_OPTIONS.map((opt) => {
+                  const active = (portalDraft.jalurTextTransform || 'none') === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setPortalDraft((prev) => ({ ...prev, jalurTextTransform: opt.id }));
+                        applyJalurTypography(
+                          portalDraft.jalurFontFamily,
+                          portalDraft.jalurFontScale,
+                          portalDraft.jalurUseAlphabetOnly,
+                          opt.id
+                        );
+                      }}
+                      className={`p-2.5 text-left rounded-xl border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-theme-primary border-transparent'
+                          : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <p className="text-xs font-bold">{opt.label}</p>
+                      <p className="text-[11px] opacity-85 mt-0.5 line-clamp-2">{opt.description}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Foto Profil Default Jalur (untuk Jalur tanpa foto khusus) */}
+          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Foto Profil Default Jalur (Belum Punya Foto)
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Foto ini otomatis muncul di profil, direktori, klasemen, dan bagan untuk semua jalur yang belum memiliki foto profil khusus.
+                </p>
+              </div>
+              {portalDraft.defaultJalurPhotoUrl && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPortalDraft((prev) => ({ ...prev, defaultJalurPhotoUrl: '' }))
+                  }
+                  className="text-xs font-semibold text-red-700 dark:text-red-400 hover:underline cursor-pointer"
+                >
+                  Pakai Foto Bawaan Aplikasi
+                </button>
+              )}
+            </div>
+            <div className="max-w-md">
+              <ImagePickerField
+                label="Gambar Default Jalur (Opsional)"
+                value={portalDraft.defaultJalurPhotoUrl || ''}
+                onChange={(nextUrl) =>
+                  setPortalDraft((prev) => ({ ...prev, defaultJalurPhotoUrl: nextUrl }))
+                }
+                fallbackPreview={DEFAULT_JALUR_IMAGE}
+                aspectClass="aspect-[16/9]"
+              />
+            </div>
+          </div>
+
+          {typographyNotice && (
+            <p className="text-xs text-emerald-700 dark:text-emerald-300 font-medium flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{typographyNotice}</span>
+            </p>
+          )}
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={portalBusy}
+              className="inline-flex items-center gap-2 px-5 py-2 text-xs font-bold rounded-lg bg-theme-primary disabled:opacity-50 cursor-pointer"
+            >
+              <Save className="w-4 h-4" />
+              <span>{portalBusy ? 'Menyimpan...' : 'Simpan Tampilan Nama Jalur'}</span>
+            </button>
+          </div>
+        </form>
       </section>
 
       {/* #9 & #20: AKSES PUBLIK TANPA LOGIN + CTA & COUNTDOWN BERANDA */}

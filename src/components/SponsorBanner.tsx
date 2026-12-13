@@ -27,7 +27,7 @@ export function SponsorBanner({ sponsorConfig }: SponsorBannerProps) {
             <span>{sponsorConfig.bannerTitle}</span>
           </div>
           {sponsorConfig.bannerSubtitle && (
-            <span className="text-slate-500 dark:text-slate-400 truncate">
+            <span className="text-slate-500 dark:text-slate-400 leading-snug">
               {sponsorConfig.bannerSubtitle}
             </span>
           )}
@@ -65,7 +65,7 @@ export function SponsorBanner({ sponsorConfig }: SponsorBannerProps) {
                     </a>
                   )}
                 </div>
-                <p className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate">
+                <p className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-snug">
                   {mainSponsor.name}
                 </p>
                 {mainSponsor.tagline && (
@@ -98,7 +98,7 @@ export function SponsorBanner({ sponsorConfig }: SponsorBannerProps) {
                     <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                       Sponsor Pendukung
                     </p>
-                    <p className="font-display text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    <p className="font-display text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 leading-snug">
                       {sp.name}
                     </p>
                     {sp.tagline && (

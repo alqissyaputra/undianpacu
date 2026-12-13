@@ -112,10 +112,12 @@ html[data-preset="slate-amber"] {
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
   }
+}
 
-  .font-jalur {
-    font-family: var(--font-jalur);
-  }
+.font-jalur {
+  font-family: var(--font-jalur);
+  font-size: calc(1em * var(--jalur-font-scale, 1));
+  line-height: 1.25;
 }
 
 .tabular-nums {

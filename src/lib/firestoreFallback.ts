@@ -49,6 +49,7 @@ import {
   UserProfile,
   UserRole,
   WinnerSide,
+  getEventPredictionStatus,
   normalizePortalSettingsConfig,
 } from '../types/models';
 import { auth, db, handleFirestoreError, OperationType, toMillis } from './firebase';
@@ -180,6 +181,11 @@ function mapEventDoc(id: string, d: Record<string, unknown>): PacuEvent {
       : [],
     championJalurId: typeof d.championJalurId === 'string' ? d.championJalurId : '',
     championJalurName: typeof d.championJalurName === 'string' ? d.championJalurName : '',
+    predictionsClosed: Boolean(d.predictionsClosed),
+    predictionsCloseAt:
+      typeof d.predictionsCloseAt === 'number' && Number.isFinite(d.predictionsCloseAt)
+        ? d.predictionsCloseAt
+        : null,
     createdBy: String(d.createdBy || ''),
     createdAt: toMillis(d.createdAt),
     updatedAt: toMillis(d.updatedAt),
@@ -1485,6 +1491,8 @@ export async function fsCreatePacuEvent(input: {
   estimatedJalurCount?: number;
   winPoints: number;
   status: EventStatus;
+  predictionsClosed?: boolean;
+  predictionsCloseAt?: number | null;
 }): Promise<string> {
   const actor = requireCurrentFirebaseUid();
   const id = newClientId('evt');
@@ -1509,6 +1517,11 @@ export async function fsCreatePacuEvent(input: {
       participantIds: [],
       championJalurId: '',
       championJalurName: '',
+      predictionsClosed: Boolean(input.predictionsClosed),
+      predictionsCloseAt:
+        typeof input.predictionsCloseAt === 'number' && Number.isFinite(input.predictionsCloseAt) && input.predictionsCloseAt > 0
+          ? Math.round(input.predictionsCloseAt)
+          : null,
       createdBy: actor.uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -1575,6 +1588,8 @@ export async function fsUpdatePacuEvent(
     estimatedJalurCount?: number;
     winPoints: number;
     status: EventStatus;
+    predictionsClosed?: boolean;
+    predictionsCloseAt?: number | null;
   }
 ): Promise<void> {
   const path = `events/${eventId}`;
@@ -1598,6 +1613,15 @@ export async function fsUpdatePacuEvent(
     if (input.estimatedJalurCount !== undefined) {
       patch.estimatedJalurCount = Math.max(0, Math.min(500, Math.round(Number(input.estimatedJalurCount) || 0)));
     }
+    if (input.predictionsClosed !== undefined) {
+      patch.predictionsClosed = Boolean(input.predictionsClosed);
+    }
+    if (input.predictionsCloseAt !== undefined) {
+      patch.predictionsCloseAt =
+        typeof input.predictionsCloseAt === 'number' && Number.isFinite(input.predictionsCloseAt) && input.predictionsCloseAt > 0
+          ? Math.round(input.predictionsCloseAt)
+          : null;
+    }
     await updateDoc(doc(db, 'events', eventId), patch);
     await appendFsAuditLog('Perbarui Iven Pacu', eventId, input.namaIven, `Iven "${input.namaIven}" diperbarui.`);
   } catch (err) {
@@ -1613,6 +1637,8 @@ export async function fsUpdateEventDetails(
     estimatedJalurCount?: number;
     bookingSlots?: EventBookingSlot[];
     eventGallery?: EventGalleryItem[];
+    predictionsClosed?: boolean;
+    predictionsCloseAt?: number | null;
   }
 ): Promise<void> {
   const path = `events/${eventId}`;
@@ -1632,6 +1658,15 @@ export async function fsUpdateEventDetails(
     }
     if (input.eventGallery !== undefined) {
       patch.eventGallery = input.eventGallery.filter((g) => isSafeImageUrl(g.imageUrl)).slice(0, 30);
+    }
+    if (input.predictionsClosed !== undefined) {
+      patch.predictionsClosed = Boolean(input.predictionsClosed);
+    }
+    if (input.predictionsCloseAt !== undefined) {
+      patch.predictionsCloseAt =
+        typeof input.predictionsCloseAt === 'number' && Number.isFinite(input.predictionsCloseAt) && input.predictionsCloseAt > 0
+          ? Math.round(input.predictionsCloseAt)
+          : null;
     }
     await updateDoc(doc(db, 'events', eventId), patch);
   } catch (err) {
@@ -2703,7 +2738,7 @@ export async function fsFetchMyPredictions(): Promise<Prediction[]> {
 }
 
 export async function fsSubmitPrediction(
-  eventId: string,
+  _eventId: string,
   matchId: string,
   predictedJalurId: string
 ): Promise<string> {
@@ -2712,8 +2747,15 @@ export async function fsSubmitPrediction(
     const mSnap = await getDoc(doc(db, 'matches', matchId));
     if (!mSnap.exists()) throw new Error('Hilir tidak ditemukan.');
     const m = mapMatchDoc(mSnap.id, mSnap.data() as Record<string, unknown>);
-    if (m.isBay || m.winnerSide !== 'none') {
-      throw new Error('Hilir sudah selesai atau tidak valid untuk ditebak.');
+    if (m.isBay || m.winnerSide !== 'none' || !m.jalurKiriId || !m.jalurKananId) {
+      throw new Error('Hilir sudah selesai, belum memiliki lawan, atau tidak valid untuk ditebak.');
+    }
+    const evSnap = await getDoc(doc(db, 'events', m.eventId));
+    if (!evSnap.exists()) throw new Error('Iven pacu tidak ditemukan.');
+    const ev = mapEventDoc(evSnap.id, evSnap.data() as Record<string, unknown>);
+    const predStatus = getEventPredictionStatus(ev);
+    if (!predStatus.isOpen) {
+      throw new Error(predStatus.label || 'Tebak pemenang untuk iven ini sudah ditutup.');
     }
     const predictedJalurName =
       predictedJalurId === m.jalurKiriId
@@ -2725,7 +2767,7 @@ export async function fsSubmitPrediction(
       throw new Error('Jalur pilihan tidak bertanding pada hilir ini.');
     }
     const existing = await getDocs(
-      query(collection(db, 'predictions'), where('userId', '==', actor.uid), limit(100))
+      query(collection(db, 'predictions'), where('userId', '==', actor.uid), limit(250))
     );
     const matchPred = existing.docs.find(
       (d) => (d.data() as Record<string, unknown>).matchId === matchId
@@ -2742,7 +2784,7 @@ export async function fsSubmitPrediction(
     await setDoc(doc(db, 'predictions', id), {
       userId: actor.uid,
       userName: actor.displayName,
-      eventId,
+      eventId: m.eventId,
       matchId,
       predictedJalurId,
       predictedJalurName,

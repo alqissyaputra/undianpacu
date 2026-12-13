@@ -83,6 +83,8 @@ export const events = pgTable('events', {
   participantIds: jsonb('participant_ids').$type<string[]>().notNull().default([]),
   championJalurId: text('champion_jalur_id').notNull().default(''),
   championJalurName: text('champion_jalur_name').notNull().default(''),
+  predictionsClosed: boolean('predictions_closed').notNull().default(false),
+  predictionsCloseAt: bigint('predictions_close_at', { mode: 'number' }),
   createdBy: text('created_by').notNull().default(''),
   createdAt: bigint('created_at', { mode: 'number' }).notNull(),
   updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),

@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { DEFAULT_PORTAL_SETTINGS } from '../types/models';
+import { JalurName } from './JalurName';
 import { SponsorBanner } from './SponsorBanner';
 import { ThemeToggleButton } from './ThemeToggleButton';
 
@@ -215,43 +216,185 @@ export function AppShell({
           ref={dropdownRef}
           className="sticky top-0 z-30 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-xs"
         >
-          <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-3">
-            {/* Left: Mobile Drawer Trigger + Brand Logo */}
-            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen((p) => !p)}
-                aria-label={mobileMenuOpen ? 'Tutup menu navigasi' : 'Buka menu navigasi'}
-                aria-expanded={mobileMenuOpen}
-                aria-controls="mobile-portal-drawer"
-                className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 active:bg-slate-200 dark:active:bg-slate-700 shrink-0 cursor-pointer"
-              >
-                {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-              </button>
+          <div className="max-w-7xl mx-auto px-3 sm:px-6">
+            {/* Top Row: Mobile Drawer Trigger + Full Brand Title + Search & Actions */}
+            <div className="min-h-16 py-2 flex items-center justify-between gap-3 sm:gap-4">
+              {/* Left: Mobile Drawer Trigger + Brand Logo */}
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 lg:shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen((p) => !p)}
+                  aria-label={mobileMenuOpen ? 'Tutup menu navigasi' : 'Buka menu navigasi'}
+                  aria-expanded={mobileMenuOpen}
+                  aria-controls="mobile-portal-drawer"
+                  className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 active:bg-slate-200 dark:active:bg-slate-700 shrink-0 cursor-pointer"
+                >
+                  {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+                </button>
 
-              <button
-                type="button"
-                onClick={() => navigateUserTab('beranda')}
-                className="flex items-center gap-2 text-left min-w-0 cursor-pointer"
-              >
-                <div className="w-8 h-8 rounded-lg bg-theme-primary flex items-center justify-center shadow-xs shrink-0">
-                  <Trophy className="w-4 h-4 text-amber-300" />
+                <button
+                  type="button"
+                  onClick={() => navigateUserTab('beranda')}
+                  className="flex items-center gap-2.5 text-left min-w-0 cursor-pointer"
+                >
+                  <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-theme-primary flex items-center justify-center shadow-xs shrink-0">
+                    <Trophy className="w-4 h-4 text-amber-300" />
+                  </div>
+                  <span className="font-display text-base sm:text-lg lg:text-xl font-extrabold tracking-tight text-theme-primary leading-snug max-sm:truncate lg:whitespace-nowrap">
+                    {brandTitle}
+                  </span>
+                </button>
+              </div>
+
+              {/* Right: Global Search, Quick CTA 'Tebak Pemenang', Theme Toggle, Login/Profile */}
+              <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+                {/* Global Search */}
+                <div className="relative hidden md:block w-52 lg:w-64 xl:w-72">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={globalQuery}
+                    onFocus={() => setSearchFocused(true)}
+                    onChange={(e) => {
+                      setGlobalQuery(e.target.value);
+                      setSearchFocused(true);
+                    }}
+                    placeholder="Cari jalur atau iven..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                  />
+                  {searchFocused && globalQuery.trim().length > 0 && (
+                    <div className="absolute right-0 mt-1.5 w-80 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-2 z-50 space-y-2">
+                      {searchResults.jalur.length === 0 && searchResults.events.length === 0 ? (
+                        <p className="text-xs text-slate-500 px-2 py-1.5">Tidak ditemukan hasil.</p>
+                      ) : (
+                        <>
+                          {searchResults.jalur.length > 0 && (
+                            <div>
+                              <p className="px-2 text-[10px] font-bold uppercase text-slate-400 mb-1">
+                                Jalur
+                              </p>
+                              {searchResults.jalur.map((j) => (
+                                <button
+                                  key={j.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setGlobalQuery('');
+                                    setSearchFocused(false);
+                                    onOpenJalurProfile?.(j.id);
+                                  }}
+                                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between gap-2 cursor-pointer"
+                                >
+                                  <span className="font-semibold leading-snug">
+                                    <JalurName name={j.namaJalur} />
+                                  </span>
+                                  <span className="text-[11px] text-slate-500 shrink-0">{j.desaAsal}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {searchResults.events.length > 0 && (
+                            <div>
+                              <p className="px-2 text-[10px] font-bold uppercase text-slate-400 mb-1">
+                                Iven Pacu
+                              </p>
+                              {searchResults.events.map((ev) => (
+                                <button
+                                  key={ev.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setGlobalQuery('');
+                                    setSearchFocused(false);
+                                    onOpenEvent?.(ev.id);
+                                  }}
+                                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between gap-2 cursor-pointer"
+                                >
+                                  <span className="font-semibold leading-snug">{ev.namaIven}</span>
+                                  <span className="text-[11px] text-theme-accent shrink-0">{ev.status}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
-                <span className="font-display text-base sm:text-lg font-extrabold tracking-tight text-theme-primary truncate">
-                  {brandTitle}
-                </span>
-              </button>
+
+                {/* Quick CTA 'Tebak Pemenang' */}
+                <button
+                  type="button"
+                  onClick={() => setUserTab('community')}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Flame className="w-3.5 h-3.5 shrink-0" />
+                  <span>{navCopy.navTebakCtaLabel || 'Tebak Pemenang'}</span>
+                </button>
+
+                <ThemeToggleButton compact />
+
+                {isAdmin && onSwitchToAdmin && (
+                  <button
+                    type="button"
+                    onClick={onSwitchToAdmin}
+                    title="Buka Panel Admin"
+                    className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 whitespace-nowrap cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Admin</span>
+                  </button>
+                )}
+
+                {profile ? (
+                  <button
+                    type="button"
+                    onClick={() => setUserTab('profile')}
+                    className="inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+                  >
+                    {profile.photoURL ? (
+                      <img
+                        src={profile.photoURL}
+                        alt={displayName}
+                        className="w-6 h-6 rounded-full object-cover border border-amber-500/50 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-6 h-6 rounded-full bg-theme-primary flex items-center justify-center text-[11px] font-bold shrink-0">
+                        {displayName.charAt(0).toUpperCase()}
+                      </div>
+                    )}
+                    <span className="hidden lg:inline text-xs font-semibold max-w-[160px] truncate">
+                      {displayName}
+                    </span>
+                    {!isApproved && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-amber-500/20 text-amber-700 dark:text-amber-300">
+                        ACC
+                      </span>
+                    )}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onOpenLogin}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-theme-primary transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <LogIn className="w-3.5 h-3.5 shrink-0" />
+                    <span>Masuk</span>
+                  </button>
+                )}
+              </div>
             </div>
 
-            {/* Center: Desktop Dropdown Navigation */}
-            <nav className="hidden lg:flex items-center gap-1 text-sm font-medium text-slate-700 dark:text-slate-200">
+            {/* Bottom Row (Desktop Only): Dedicated Navigation Bar with ample breathing room */}
+            <nav
+              aria-label="Navigasi Utama Portal"
+              className="hidden lg:flex items-center gap-1.5 py-1.5 border-t border-slate-100 dark:border-slate-800/80 text-sm font-medium text-slate-700 dark:text-slate-200"
+            >
               <button
                 type="button"
                 onClick={() => {
                   setUserTab('beranda');
                   setOpenDropdown(null);
                 }}
-                className={`px-3 py-2 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                   userTab === 'beranda'
                     ? 'bg-theme-soft text-theme-primary font-bold'
                     : 'hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -265,7 +408,7 @@ export function AppShell({
                 <button
                   type="button"
                   onClick={() => setOpenDropdown((p) => (p === 'kompetisi' ? null : 'kompetisi'))}
-                  className={`inline-flex items-center gap-1 px-3 py-2 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                     userTab === 'events' || userTab === 'live'
                       ? 'bg-theme-soft text-theme-primary font-bold'
                       : 'hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -275,7 +418,7 @@ export function AppShell({
                   <ChevronDown className="w-3.5 h-3.5" />
                 </button>
                 {openDropdown === 'kompetisi' && (
-                  <div className="absolute left-0 mt-1.5 w-56 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
+                  <div className="absolute left-0 mt-1.5 w-64 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
                     <button
                       type="button"
                       onClick={() => {
@@ -284,8 +427,8 @@ export function AppShell({
                       }}
                       className="w-full px-3.5 py-2 text-left text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
                     >
-                      <Calendar className="w-4 h-4 text-theme-accent" />
-                      <span>{navCopy.navEventsLabel || 'Jadwal, Iven & Bagan Undian'}</span>
+                      <Calendar className="w-4 h-4 text-theme-accent shrink-0" />
+                      <span className="leading-snug">{navCopy.navEventsLabel || 'Jadwal, Iven & Bagan Undian'}</span>
                     </button>
                     <button
                       type="button"
@@ -295,19 +438,19 @@ export function AppShell({
                       }}
                       className="w-full px-3.5 py-2 text-left text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
                     >
-                      <Radio className="w-4 h-4 text-red-500" />
-                      <span>{navCopy.navLiveLabel || 'Live Center & Timeline'}</span>
+                      <Radio className="w-4 h-4 text-red-500 shrink-0" />
+                      <span className="leading-snug">{navCopy.navLiveLabel || 'Live Center & Timeline'}</span>
                     </button>
                   </div>
                 )}
               </div>
 
-              {/* Data Center Dropdown (Profil Jalur & Poin Jalur Separated #12) */}
+              {/* Data Center Dropdown */}
               <div className="relative">
                 <button
                   type="button"
                   onClick={() => setOpenDropdown((p) => (p === 'datacenter' ? null : 'datacenter'))}
-                  className={`inline-flex items-center gap-1 px-3 py-2 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                     userTab === 'jalur' ||
                     userTab === 'poin' ||
                     userTab === 'head2head' ||
@@ -320,7 +463,7 @@ export function AppShell({
                   <ChevronDown className="w-3.5 h-3.5" />
                 </button>
                 {openDropdown === 'datacenter' && (
-                  <div className="absolute left-0 mt-1.5 w-64 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
+                  <div className="absolute left-0 mt-1.5 w-72 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
                     <button
                       type="button"
                       onClick={() => {
@@ -330,7 +473,7 @@ export function AppShell({
                       className="w-full px-3.5 py-2 text-left text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
                     >
                       <Award className="w-4 h-4 text-theme-accent shrink-0" />
-                      <span className="truncate">{navCopy.navJalurLabel || 'Profil Jalur & Daftar Tukang'}</span>
+                      <span className="leading-snug">{navCopy.navJalurLabel || 'Profil Jalur & Daftar Tukang'}</span>
                     </button>
                     <button
                       type="button"
@@ -341,7 +484,7 @@ export function AppShell({
                       className="w-full px-3.5 py-2 text-left text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
                     >
                       <BarChart3 className="w-4 h-4 text-emerald-500 shrink-0" />
-                      <span className="truncate">{navCopy.navPoinLabel || 'Poin Jalur & Klasemen Statistik'}</span>
+                      <span className="leading-snug">{navCopy.navPoinLabel || 'Poin Jalur & Klasemen Statistik'}</span>
                     </button>
                     <button
                       type="button"
@@ -352,7 +495,7 @@ export function AppShell({
                       className="w-full px-3.5 py-2 text-left text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
                     >
                       <Swords className="w-4 h-4 text-sky-500 shrink-0" />
-                      <span className="truncate">{navCopy.navH2hLabel || 'Head to Head (H2H)'}</span>
+                      <span className="leading-snug">{navCopy.navH2hLabel || 'Head to Head (H2H)'}</span>
                     </button>
                     <button
                       type="button"
@@ -363,7 +506,7 @@ export function AppShell({
                       className="w-full px-3.5 py-2 text-left text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
                     >
                       <Trophy className="w-4 h-4 text-amber-500 shrink-0" />
-                      <span className="truncate">{navCopy.navHallOfFameLabel || 'Hall of Fame & Arsip Juara'}</span>
+                      <span className="leading-snug">{navCopy.navHallOfFameLabel || 'Hall of Fame & Arsip Juara'}</span>
                     </button>
                   </div>
                 )}
@@ -374,7 +517,7 @@ export function AppShell({
                 <button
                   type="button"
                   onClick={() => setOpenDropdown((p) => (p === 'media' ? null : 'media'))}
-                  className={`inline-flex items-center gap-1 px-3 py-2 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                     userTab === 'media'
                       ? 'bg-theme-soft text-theme-primary font-bold'
                       : 'hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -384,7 +527,7 @@ export function AppShell({
                   <ChevronDown className="w-3.5 h-3.5" />
                 </button>
                 {openDropdown === 'media' && (
-                  <div className="absolute left-0 mt-1.5 w-60 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
+                  <div className="absolute left-0 mt-1.5 w-64 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
                     <button
                       type="button"
                       onClick={() => {
@@ -394,7 +537,7 @@ export function AppShell({
                       className="w-full px-3.5 py-2 text-left text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
                     >
                       <Newspaper className="w-4 h-4 text-theme-accent shrink-0" />
-                      <span className="truncate">{navCopy.navMediaSubLabel || 'Artikel, Galeri & Pengumuman'}</span>
+                      <span className="leading-snug">{navCopy.navMediaSubLabel || 'Artikel, Galeri & Pengumuman'}</span>
                     </button>
                   </div>
                 )}
@@ -406,7 +549,7 @@ export function AppShell({
                   setUserTab('community');
                   setOpenDropdown(null);
                 }}
-                className={`px-3 py-2 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                   userTab === 'community'
                     ? 'bg-theme-soft text-theme-primary font-bold'
                     : 'hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -421,7 +564,7 @@ export function AppShell({
                   setUserTab('saran');
                   setOpenDropdown(null);
                 }}
-                className={`px-3 py-2 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                   userTab === 'saran'
                     ? 'bg-theme-soft text-theme-primary font-bold'
                     : 'hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -430,140 +573,6 @@ export function AppShell({
                 {navCopy.navSaranLabel || 'Saran'}
               </button>
             </nav>
-
-            {/* Right: Quick CTA 'Tebak Pemenang', Global Search, Theme Toggle, Login/Profile */}
-            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-              {/* Global Search */}
-              <div className="relative hidden md:block w-44 xl:w-56">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={globalQuery}
-                  onFocus={() => setSearchFocused(true)}
-                  onChange={(e) => {
-                    setGlobalQuery(e.target.value);
-                    setSearchFocused(true);
-                  }}
-                  placeholder="Cari jalur atau iven..."
-                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
-                />
-                {searchFocused && globalQuery.trim().length > 0 && (
-                  <div className="absolute right-0 mt-1.5 w-72 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-2 z-50 space-y-2">
-                    {searchResults.jalur.length === 0 && searchResults.events.length === 0 ? (
-                      <p className="text-xs text-slate-500 px-2 py-1.5">Tidak ditemukan hasil.</p>
-                    ) : (
-                      <>
-                        {searchResults.jalur.length > 0 && (
-                          <div>
-                            <p className="px-2 text-[10px] font-bold uppercase text-slate-400 mb-1">
-                              Jalur
-                            </p>
-                            {searchResults.jalur.map((j) => (
-                              <button
-                                key={j.id}
-                                type="button"
-                                onClick={() => {
-                                  setGlobalQuery('');
-                                  setSearchFocused(false);
-                                  onOpenJalurProfile?.(j.id);
-                                }}
-                                className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between gap-2 cursor-pointer"
-                              >
-                                <span className="font-semibold truncate">{j.namaJalur}</span>
-                                <span className="text-[11px] text-slate-500 truncate">{j.desaAsal}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        {searchResults.events.length > 0 && (
-                          <div>
-                            <p className="px-2 text-[10px] font-bold uppercase text-slate-400 mb-1">
-                              Iven Pacu
-                            </p>
-                            {searchResults.events.map((ev) => (
-                              <button
-                                key={ev.id}
-                                type="button"
-                                onClick={() => {
-                                  setGlobalQuery('');
-                                  setSearchFocused(false);
-                                  onOpenEvent?.(ev.id);
-                                }}
-                                className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between gap-2 cursor-pointer"
-                              >
-                                <span className="font-semibold truncate">{ev.namaIven}</span>
-                                <span className="text-[11px] text-theme-accent shrink-0">{ev.status}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Quick CTA 'Tebak Pemenang' */}
-              <button
-                type="button"
-                onClick={() => setUserTab('community')}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Flame className="w-3.5 h-3.5 shrink-0" />
-                <span>{navCopy.navTebakCtaLabel || 'Tebak Pemenang'}</span>
-              </button>
-
-              <ThemeToggleButton compact />
-
-              {isAdmin && onSwitchToAdmin && (
-                <button
-                  type="button"
-                  onClick={onSwitchToAdmin}
-                  title="Buka Panel Admin"
-                  className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 whitespace-nowrap cursor-pointer"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Admin</span>
-                </button>
-              )}
-
-              {profile ? (
-                <button
-                  type="button"
-                  onClick={() => setUserTab('profile')}
-                  className="inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
-                >
-                  {profile.photoURL ? (
-                    <img
-                      src={profile.photoURL}
-                      alt={displayName}
-                      className="w-6 h-6 rounded-full object-cover border border-amber-500/50 shrink-0"
-                    />
-                  ) : (
-                    <div className="w-6 h-6 rounded-full bg-theme-primary flex items-center justify-center text-[11px] font-bold shrink-0">
-                      {displayName.charAt(0).toUpperCase()}
-                    </div>
-                  )}
-                  <span className="hidden xl:inline text-xs font-semibold max-w-[96px] truncate">
-                    {displayName}
-                  </span>
-                  {!isApproved && (
-                    <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-amber-500/20 text-amber-700 dark:text-amber-300">
-                      ACC
-                    </span>
-                  )}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onOpenLogin}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-theme-primary transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <LogIn className="w-3.5 h-3.5 shrink-0" />
-                  <span>Masuk</span>
-                </button>
-              )}
-            </div>
           </div>
         </header>
 
@@ -628,7 +637,9 @@ export function AppShell({
                             }}
                             className="w-full text-left px-2.5 py-2 rounded-lg text-xs bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 flex items-center justify-between gap-2 cursor-pointer"
                           >
-                            <span className="font-semibold truncate">{j.namaJalur}</span>
+                            <span className="font-semibold truncate">
+                              <JalurName name={j.namaJalur} />
+                            </span>
                             <span className="text-theme-accent shrink-0">Jalur</span>
                           </button>
                         ))}
@@ -801,14 +812,14 @@ export function AppShell({
                 setMobileMenuOpen(false);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              className={`w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+              className={`w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium text-left rounded-lg transition-colors cursor-pointer ${
                 active
                   ? 'bg-theme-soft text-theme-primary border font-semibold'
                   : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-slate-100 border border-transparent'
               }`}
             >
               <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-theme-accent' : 'text-slate-500'}`} />
-              <span className="truncate">{item.label}</span>
+              <span className="leading-snug">{item.label}</span>
             </button>
           );
         })}
@@ -864,7 +875,7 @@ export function AppShell({
   return (
     <div className="min-h-screen bg-[var(--theme-page-bg)] text-slate-900 dark:bg-[var(--theme-dark-page-bg)] dark:text-slate-100 flex">
       {desktopMenuOpen && (
-        <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
+        <aside className="hidden lg:block w-72 shrink-0 sticky top-0 h-screen">
           {adminSidebarContent}
         </aside>
       )}
@@ -912,10 +923,10 @@ export function AppShell({
                 <span>{desktopMenuOpen ? 'Tutup Menu' : 'Buka Menu'}</span>
               </button>
 
-              <div className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400 min-w-0 truncate">
-                <span className="hidden sm:inline">Panel Admin</span>
-                <span className="hidden sm:inline text-slate-300 dark:text-slate-700">/</span>
-                <span className="font-semibold text-theme-primary truncate">{currentAdminNavLabel}</span>
+              <div className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400 min-w-0">
+                <span className="hidden sm:inline shrink-0">Panel Admin</span>
+                <span className="hidden sm:inline text-slate-300 dark:text-slate-700 shrink-0">/</span>
+                <span className="font-semibold text-theme-primary max-sm:truncate sm:leading-snug">{currentAdminNavLabel}</span>
               </div>
             </div>
 
