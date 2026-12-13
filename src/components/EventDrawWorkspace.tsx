@@ -322,23 +322,6 @@ export function EventDrawWorkspace({
     return Array.from(days).sort((a, b) => a - b);
   }, [rounds]);
 
-  const activeRacingMatches = useMemo(
-    () =>
-      matches
-        .filter(
-          (m) =>
-            Boolean(m.isRacing) &&
-            !m.isBay &&
-            Boolean(m.jalurKiriId) &&
-            Boolean(m.jalurKananId) &&
-            m.winnerSide === 'none'
-        )
-        .sort((a, b) =>
-          a.roundNumber !== b.roundNumber ? a.roundNumber - b.roundNumber : a.matchOrder - b.matchOrder
-        ),
-    [matches]
-  );
-
   // H2H meeting detection
   const h2hMeetingsInEvent = useMemo(() => {
     if (!h2hPair || !h2hPair[0] || !h2hPair[1]) return [];
@@ -2420,62 +2403,6 @@ export function EventDrawWorkspace({
                   ))}
                 </div>
               )}
-            </div>
-          )}
-
-          {/* Active Racing Spotlight */}
-          {activeRacingMatches.length > 0 && (
-            <div className="space-y-2.5">
-              {activeRacingMatches.map((liveMatch) => (
-                <div
-                  key={`live-${liveMatch.id}`}
-                  className="animate-racing-glow rounded-xl border-2 border-red-600 dark:border-amber-400 bg-white dark:bg-[#0F172A] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
-                >
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-2 text-xs font-bold uppercase text-red-600 dark:text-amber-300">
-                      <span className="animate-racing-lamp w-2.5 h-2.5 rounded-full bg-red-600 dark:bg-amber-400" />
-                      <span>Sedang Berpacu · Putaran {liveMatch.roundNumber} · Hilir #{liveMatch.matchOrder}</span>
-                    </div>
-                    <p className="font-display text-sm sm:text-lg font-extrabold text-slate-900 dark:text-white">
-                      <button
-                        type="button"
-                        onClick={() => onOpenJalurProfile?.(liveMatch.jalurKiriId)}
-                        className="hover:underline cursor-pointer"
-                      >
-                        {liveMatch.jalurKiriName}
-                      </button>
-                      <span className="mx-2 text-xs text-theme-accent">vs</span>
-                      <button
-                        type="button"
-                        onClick={() => onOpenJalurProfile?.(liveMatch.jalurKananId)}
-                        className="hover:underline cursor-pointer"
-                      >
-                        {liveMatch.jalurKananName}
-                      </button>
-                    </p>
-                  </div>
-                  {isAdminMode && (
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() => void handleSetWinner(liveMatch.id, 'kiri')}
-                        className="px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 rounded-lg cursor-pointer"
-                      >
-                        Menang Kiri
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() => void handleSetWinner(liveMatch.id, 'kanan')}
-                        className="px-3 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-600 rounded-lg cursor-pointer"
-                      >
-                        Menang Kanan
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ))}
             </div>
           )}
 
