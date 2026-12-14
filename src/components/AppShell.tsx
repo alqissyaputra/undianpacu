@@ -119,18 +119,18 @@ export function AppShell({
       return true;
     }
   });
-  const [manualHeaderCollapsed, setManualHeaderCollapsed] = useState(false);
-  const [scrollHeaderHidden, setScrollHeaderHidden] = useState(false);
-  const [headerOverflowClip, setHeaderOverflowClip] = useState(false);
+  const [manualMenuCollapsed, setManualMenuCollapsed] = useState(false);
+  const [scrollMenuHidden, setScrollMenuHidden] = useState(false);
+  const [menuOverflowClip, setMenuOverflowClip] = useState(false);
   const lastScrollYRef = useRef(0);
 
-  const isHeaderCollapsed =
-    manualHeaderCollapsed ||
-    (!openDropdown && !searchFocused && !mobileMenuOpen && scrollHeaderHidden);
+  const isNavCollapsed =
+    manualMenuCollapsed ||
+    (!openDropdown && !searchFocused && !mobileMenuOpen && scrollMenuHidden);
 
   useEffect(() => {
     if (isAdminView) {
-      setScrollHeaderHidden(false);
+      setScrollMenuHidden(false);
       return;
     }
     lastScrollYRef.current = window.scrollY;
@@ -138,11 +138,11 @@ export function AppShell({
       const y = window.scrollY;
       const delta = y - lastScrollYRef.current;
       if (y < 70) {
-        setScrollHeaderHidden(false);
+        setScrollMenuHidden(false);
       } else if (delta > 18 && y > 160 && !openDropdown && !searchFocused && !mobileMenuOpen) {
-        setScrollHeaderHidden(true);
+        setScrollMenuHidden(true);
       } else if (delta < -14) {
-        setScrollHeaderHidden(false);
+        setScrollMenuHidden(false);
       }
       lastScrollYRef.current = y;
     };
@@ -151,14 +151,14 @@ export function AppShell({
   }, [isAdminView, openDropdown, searchFocused, mobileMenuOpen]);
 
   useEffect(() => {
-    if (isHeaderCollapsed) {
-      setHeaderOverflowClip(true);
+    if (isNavCollapsed) {
+      setMenuOverflowClip(true);
       return;
     }
-    setHeaderOverflowClip(true);
-    const timer = window.setTimeout(() => setHeaderOverflowClip(false), 300);
+    setMenuOverflowClip(true);
+    const timer = window.setTimeout(() => setMenuOverflowClip(false), 300);
     return () => window.clearTimeout(timer);
-  }, [isHeaderCollapsed]);
+  }, [isNavCollapsed]);
 
   useEffect(() => {
     try {
@@ -252,20 +252,12 @@ export function AppShell({
         {/* Toggleable Sponsor Slot at Top of Web (#7) */}
         <SponsorBanner sponsorConfig={publicPortal?.sponsorConfig} />
 
-        {/* Main Sports Portal Navbar (Foldable Upward) */}
-        <div
-          className={`sticky top-0 z-30 grid transition-[grid-template-rows,opacity] duration-300 ease-out ${
-            isHeaderCollapsed
-              ? 'grid-rows-[0fr] opacity-0 pointer-events-none'
-              : 'grid-rows-[1fr] opacity-100'
-          }`}
+        {/* Main Sports Portal Navbar (Judul tetap, Menu bisa terlipat ke atas) */}
+        <header
+          ref={dropdownRef}
+          className="sticky top-0 z-30 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-xs"
         >
-          <div className={headerOverflowClip ? 'overflow-hidden min-h-0' : 'overflow-visible min-h-0'}>
-            <header
-              ref={dropdownRef}
-              className="bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-xs"
-            >
-              <div className="max-w-7xl mx-auto px-3 sm:px-6">
+          <div className="max-w-7xl mx-auto px-3 sm:px-6">
             {/* Top Row: Mobile Drawer Trigger + Full Brand Title + Search & Actions */}
             <div className="min-h-16 py-2 flex items-center justify-between gap-3 sm:gap-4">
               {/* Left: Mobile Drawer Trigger + Brand Logo */}
@@ -433,26 +425,51 @@ export function AppShell({
                 <button
                   type="button"
                   onClick={() => {
-                    setOpenDropdown(null);
-                    setSearchFocused(false);
-                    setScrollHeaderHidden(false);
-                    setManualHeaderCollapsed(true);
+                    if (isNavCollapsed) {
+                      setManualMenuCollapsed(false);
+                      setScrollMenuHidden(false);
+                    } else {
+                      setOpenDropdown(null);
+                      setManualMenuCollapsed(true);
+                    }
                   }}
-                  title="Lipat menu dan judul web ke atas"
-                  aria-label="Lipat menu dan judul web ke atas"
-                  className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-theme-primary transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  title={isNavCollapsed ? 'Tampilkan menu navigasi' : 'Lipat menu ke atas'}
+                  aria-label={isNavCollapsed ? 'Tampilkan menu navigasi' : 'Lipat menu ke atas'}
+                  aria-expanded={!isNavCollapsed}
+                  className={`hidden lg:inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isNavCollapsed
+                      ? 'border-amber-500/50 bg-theme-soft text-theme-primary'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-theme-primary'
+                  }`}
                 >
-                  <ChevronUp className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden xl:inline">Lipat</span>
+                  {isNavCollapsed ? (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                      <span>Menu</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden xl:inline">Lipat Menu</span>
+                    </>
+                  )}
                 </button>
               </div>
             </div>
 
-            {/* Bottom Row (Desktop Only): Dedicated Navigation Bar with ample breathing room */}
-            <nav
-              aria-label="Navigasi Utama Portal"
-              className="hidden lg:flex items-center gap-1.5 py-1.5 border-t border-slate-100 dark:border-slate-800/80 text-sm font-medium text-slate-700 dark:text-slate-200"
+            {/* Bottom Row (Desktop Only): Collapsible Navigation Menu Bar */}
+            <div
+              className={`hidden lg:grid transition-[grid-template-rows,opacity] duration-300 ease-out ${
+                isNavCollapsed
+                  ? 'grid-rows-[0fr] opacity-0 pointer-events-none'
+                  : 'grid-rows-[1fr] opacity-100'
+              }`}
             >
+              <div className={menuOverflowClip ? 'overflow-hidden min-h-0' : 'overflow-visible min-h-0'}>
+                <nav
+                  aria-label="Navigasi Utama Portal"
+                  className="flex items-center gap-1.5 py-1.5 border-t border-slate-100 dark:border-slate-800/80 text-sm font-medium text-slate-700 dark:text-slate-200"
+                >
               <button
                 type="button"
                 onClick={() => {
@@ -637,30 +654,11 @@ export function AppShell({
               >
                 {navCopy.navSaranLabel || 'Saran'}
               </button>
-            </nav>
+                </nav>
+              </div>
+            </div>
           </div>
         </header>
-          </div>
-        </div>
-
-        {/* Floating Toggle when Menu & Judul Folded Upward */}
-        {isHeaderCollapsed && (
-          <div className="fixed top-1.5 right-3 sm:right-6 z-40">
-            <button
-              type="button"
-              onClick={() => {
-                setManualHeaderCollapsed(false);
-                setScrollHeaderHidden(false);
-              }}
-              title="Tampilkan kembali menu dan judul web"
-              aria-label="Tampilkan kembali menu dan judul web"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur-md text-theme-primary shadow-md hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <ChevronDown className="w-3.5 h-3.5 shrink-0" />
-              <span>Menu &amp; Judul</span>
-            </button>
-          </div>
-        )}
 
         {/* Mobile Drawer Menu (rendered outside <header> so backdrop-blur never traps fixed positioning) */}
         {mobileMenuOpen && (
