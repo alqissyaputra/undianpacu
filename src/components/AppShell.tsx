@@ -6,6 +6,7 @@ import {
   Bell,
   Calendar,
   ChevronDown,
+  ChevronUp,
   Database,
   Flame,
   Gift,
@@ -118,6 +119,46 @@ export function AppShell({
       return true;
     }
   });
+  const [manualHeaderCollapsed, setManualHeaderCollapsed] = useState(false);
+  const [scrollHeaderHidden, setScrollHeaderHidden] = useState(false);
+  const [headerOverflowClip, setHeaderOverflowClip] = useState(false);
+  const lastScrollYRef = useRef(0);
+
+  const isHeaderCollapsed =
+    manualHeaderCollapsed ||
+    (!openDropdown && !searchFocused && !mobileMenuOpen && scrollHeaderHidden);
+
+  useEffect(() => {
+    if (isAdminView) {
+      setScrollHeaderHidden(false);
+      return;
+    }
+    lastScrollYRef.current = window.scrollY;
+    const handleScroll = () => {
+      const y = window.scrollY;
+      const delta = y - lastScrollYRef.current;
+      if (y < 70) {
+        setScrollHeaderHidden(false);
+      } else if (delta > 18 && y > 160 && !openDropdown && !searchFocused && !mobileMenuOpen) {
+        setScrollHeaderHidden(true);
+      } else if (delta < -14) {
+        setScrollHeaderHidden(false);
+      }
+      lastScrollYRef.current = y;
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, [isAdminView, openDropdown, searchFocused, mobileMenuOpen]);
+
+  useEffect(() => {
+    if (isHeaderCollapsed) {
+      setHeaderOverflowClip(true);
+      return;
+    }
+    setHeaderOverflowClip(true);
+    const timer = window.setTimeout(() => setHeaderOverflowClip(false), 300);
+    return () => window.clearTimeout(timer);
+  }, [isHeaderCollapsed]);
 
   useEffect(() => {
     try {
@@ -211,12 +252,20 @@ export function AppShell({
         {/* Toggleable Sponsor Slot at Top of Web (#7) */}
         <SponsorBanner sponsorConfig={publicPortal?.sponsorConfig} />
 
-        {/* Main Sports Portal Navbar */}
-        <header
-          ref={dropdownRef}
-          className="sticky top-0 z-30 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-xs"
+        {/* Main Sports Portal Navbar (Foldable Upward) */}
+        <div
+          className={`sticky top-0 z-30 grid transition-[grid-template-rows,opacity] duration-300 ease-out ${
+            isHeaderCollapsed
+              ? 'grid-rows-[0fr] opacity-0 pointer-events-none'
+              : 'grid-rows-[1fr] opacity-100'
+          }`}
         >
-          <div className="max-w-7xl mx-auto px-3 sm:px-6">
+          <div className={headerOverflowClip ? 'overflow-hidden min-h-0' : 'overflow-visible min-h-0'}>
+            <header
+              ref={dropdownRef}
+              className="bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-xs"
+            >
+              <div className="max-w-7xl mx-auto px-3 sm:px-6">
             {/* Top Row: Mobile Drawer Trigger + Full Brand Title + Search & Actions */}
             <div className="min-h-16 py-2 flex items-center justify-between gap-3 sm:gap-4">
               {/* Left: Mobile Drawer Trigger + Brand Logo */}
@@ -380,6 +429,22 @@ export function AppShell({
                     <span>Masuk</span>
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenDropdown(null);
+                    setSearchFocused(false);
+                    setScrollHeaderHidden(false);
+                    setManualHeaderCollapsed(true);
+                  }}
+                  title="Lipat menu dan judul web ke atas"
+                  aria-label="Lipat menu dan judul web ke atas"
+                  className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-theme-primary transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden xl:inline">Lipat</span>
+                </button>
               </div>
             </div>
 
@@ -575,6 +640,27 @@ export function AppShell({
             </nav>
           </div>
         </header>
+          </div>
+        </div>
+
+        {/* Floating Toggle when Menu & Judul Folded Upward */}
+        {isHeaderCollapsed && (
+          <div className="fixed top-1.5 right-3 sm:right-6 z-40">
+            <button
+              type="button"
+              onClick={() => {
+                setManualHeaderCollapsed(false);
+                setScrollHeaderHidden(false);
+              }}
+              title="Tampilkan kembali menu dan judul web"
+              aria-label="Tampilkan kembali menu dan judul web"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur-md text-theme-primary shadow-md hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+              <span>Menu &amp; Judul</span>
+            </button>
+          </div>
+        )}
 
         {/* Mobile Drawer Menu (rendered outside <header> so backdrop-blur never traps fixed positioning) */}
         {mobileMenuOpen && (
