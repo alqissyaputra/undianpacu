@@ -105,6 +105,7 @@ export type EventWorkspaceTab =
 
 type DrawTableSize = 'kecil' | 'sedang' | 'besar';
 const DRAW_TABLE_SIZE_STORAGE_KEY = 'undian_pacu_draw_table_size';
+const DRAW_SHOW_PREDICT_STORAGE_KEY = 'undian_pacu_show_table_predict';
 
 interface EventDrawWorkspaceProps {
   event: PacuEvent;
@@ -239,6 +240,13 @@ export function EventDrawWorkspace({
     return 'sedang';
   });
   const [drawSearchQuery, setDrawSearchQuery] = useState('');
+  const [showTablePredict, setShowTablePredict] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(DRAW_SHOW_PREDICT_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const drawSearchInputRef = useRef<HTMLInputElement | null>(null);
   const drawResultsRef = useRef<HTMLDivElement | null>(null);
 
@@ -249,6 +257,14 @@ export function EventDrawWorkspace({
       // Ignore storage write failure
     }
   }, [drawTableSize]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(DRAW_SHOW_PREDICT_STORAGE_KEY, String(showTablePredict));
+    } catch {
+      // Ignore storage write failure
+    }
+  }, [showTablePredict]);
 
   const [pdfScopeValue, setPdfScopeValue] = useState<string>('round');
   const [showPrevRoundWinners, setShowPrevRoundWinners] = useState(false);
@@ -2281,6 +2297,31 @@ export function EventDrawWorkspace({
                   })}
                 </div>
 
+                {!isAdminMode && onPredictMatch && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={showTablePredict}
+                    onClick={() => {
+                      setShowTablePredict((prev) => !prev);
+                      setViewMode('table');
+                    }}
+                    title={
+                      showTablePredict
+                        ? 'Sembunyikan tombol tebak jalur di tabel'
+                        : 'Aktifkan tombol tebak jalur di tabel'
+                    }
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      showTablePredict
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:border-emerald-500'
+                    }`}
+                  >
+                    <Swords className="w-3 h-3 shrink-0" />
+                    <span>{showTablePredict ? 'Tebak: Aktif' : 'Tebak Jalur'}</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => setSubTab('cetak')}
@@ -2538,8 +2579,8 @@ export function EventDrawWorkspace({
             </form>
           </div>
 
-          {/* Per-event Tebak Pemenang Controls / Status Bar */}
-          {isAdminMode ? (
+          {/* Per-event Tebak Pemenang Admin Controls */}
+          {isAdminMode && (
             <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -2610,34 +2651,7 @@ export function EventDrawWorkspace({
                 </div>
               </div>
             </div>
-          ) : currentRoundMatches.some(
-              (m) => !m.isBay && m.winnerSide === 'none' && Boolean(m.jalurKiriId) && Boolean(m.jalurKananId)
-            ) ? (
-            <div
-              className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs ${
-                predStatus.isOpen
-                  ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-300/70 text-emerald-900 dark:text-emerald-200'
-                  : 'bg-amber-50/80 dark:bg-amber-950/25 border-amber-300/70 text-amber-900 dark:text-amber-200'
-              }`}
-            >
-              <div className="flex items-center gap-2 font-semibold">
-                {predStatus.isOpen ? (
-                  <Swords className="w-4 h-4 shrink-0" />
-                ) : (
-                  <Lock className="w-4 h-4 shrink-0" />
-                )}
-                <span>
-                  Tebak Pemenang Hilir Berpasangan: {predStatus.label}
-                  {effectiveCloseAtMs ? ` (Tutup: ${formatDateTime(effectiveCloseAtMs)})` : ''}
-                </span>
-              </div>
-              {predStatus.isOpen && !canPredict && (
-                <span className="text-[11px] font-medium">
-                  Klik tombol Tebak untuk masuk dan pilih pemenang (+10 poin jika tepat).
-                </span>
-              )}
-            </div>
-          ) : null}
+          )}
 
           {/* #16: Admin Drag-and-Drop + Multi-Checkbox Pool Drawer (Filtered by Registered / Previous Winners) */}
           {isAdminMode && (
@@ -3026,10 +3040,10 @@ export function EventDrawWorkspace({
                           : 'text-[10px]';
                       const predBtnCls =
                         drawTableSize === 'kecil'
-                          ? 'mt-1 px-1.5 py-0.5 text-[9px] sm:text-[10px]'
+                          ? 'mt-0.5 px-1.5 py-[2px] text-[9px] leading-tight'
                           : drawTableSize === 'besar'
-                          ? 'mt-2 px-3 py-1.5 text-xs'
-                          : 'mt-1.5 px-2.5 py-1 text-[11px]';
+                          ? 'mt-1.5 px-2 py-0.5 text-[11px] leading-tight'
+                          : 'mt-1 px-2 py-[2px] text-[10px] leading-tight';
 
                       const renderAdminButtons = (compactMobile: boolean) => (
                         <div
@@ -3217,6 +3231,7 @@ export function EventDrawWorkspace({
                                       {match.jalurKiriAsal || '-'}
                                     </p>
                                     {!isAdminMode &&
+                                      showTablePredict &&
                                       !match.isBay &&
                                       hasKiri &&
                                       hasKanan &&
@@ -3232,7 +3247,7 @@ export function EventDrawWorkspace({
                                             onClick={() =>
                                               onPredictMatch(event.id, match.id, match.jalurKiriId)
                                             }
-                                            className={`inline-flex items-center gap-1 font-bold rounded-md border transition-colors ${predBtnCls} ${
+                                            className={`inline-flex items-center gap-1 font-semibold rounded border transition-colors ${predBtnCls} ${
                                               pickedKiri
                                                 ? 'bg-emerald-600 text-white border-emerald-600'
                                                 : predStatus.isOpen
@@ -3242,16 +3257,16 @@ export function EventDrawWorkspace({
                                           >
                                             {pickedKiri ? (
                                               <>
-                                                <CheckCircle2 className="w-3 h-3 shrink-0" />
-                                                <span>{drawTableSize === 'kecil' ? 'Dipilih' : 'Tebakan Anda'}</span>
+                                                <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                                                <span>{drawTableSize === 'besar' ? 'Tebakan Anda' : 'Dipilih'}</span>
                                               </>
                                             ) : predStatus.isOpen ? (
                                               <span>
                                                 {busy
                                                   ? 'Menyimpan...'
-                                                  : drawTableSize === 'kecil'
-                                                  ? 'Tebak'
-                                                  : 'Tebak Menang'}
+                                                  : drawTableSize === 'besar'
+                                                  ? 'Tebak Menang'
+                                                  : 'Tebak'}
                                               </span>
                                             ) : (
                                               <span>Ditutup</span>
@@ -3429,6 +3444,7 @@ export function EventDrawWorkspace({
                                       {match.jalurKananAsal || '-'}
                                     </p>
                                     {!isAdminMode &&
+                                      showTablePredict &&
                                       !match.isBay &&
                                       hasKiri &&
                                       hasKanan &&
@@ -3444,7 +3460,7 @@ export function EventDrawWorkspace({
                                             onClick={() =>
                                               onPredictMatch(event.id, match.id, match.jalurKananId)
                                             }
-                                            className={`inline-flex items-center gap-1 font-bold rounded-md border transition-colors ${predBtnCls} ${
+                                            className={`inline-flex items-center gap-1 font-semibold rounded border transition-colors ${predBtnCls} ${
                                               pickedKanan
                                                 ? 'bg-emerald-600 text-white border-emerald-600'
                                                 : predStatus.isOpen
@@ -3454,16 +3470,16 @@ export function EventDrawWorkspace({
                                           >
                                             {pickedKanan ? (
                                               <>
-                                                <CheckCircle2 className="w-3 h-3 shrink-0" />
-                                                <span>{drawTableSize === 'kecil' ? 'Dipilih' : 'Tebakan Anda'}</span>
+                                                <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                                                <span>{drawTableSize === 'besar' ? 'Tebakan Anda' : 'Dipilih'}</span>
                                               </>
                                             ) : predStatus.isOpen ? (
                                               <span>
                                                 {busy
                                                   ? 'Menyimpan...'
-                                                  : drawTableSize === 'kecil'
-                                                  ? 'Tebak'
-                                                  : 'Tebak Menang'}
+                                                  : drawTableSize === 'besar'
+                                                  ? 'Tebak Menang'
+                                                  : 'Tebak'}
                                               </span>
                                             ) : (
                                               <span>Ditutup</span>
@@ -3752,14 +3768,14 @@ export function EventDrawWorkspace({
                                   : predStatus.label}
                               </span>
                             </span>
-                            <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <button
                                 type="button"
                                 disabled={!predStatus.isOpen || busy}
                                 onClick={() =>
                                   onPredictMatch(event.id, match.id, match.jalurKiriId)
                                 }
-                                className={`px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors ${
+                                className={`px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors ${
                                   myPred?.predictedJalurId === match.jalurKiriId
                                     ? 'bg-emerald-600 text-white border-emerald-600'
                                     : predStatus.isOpen
@@ -3767,7 +3783,7 @@ export function EventDrawWorkspace({
                                     : 'bg-slate-100 dark:bg-slate-900/50 text-slate-400 border-slate-200 dark:border-slate-800 cursor-not-allowed'
                                 }`}
                               >
-                                Tebak Jalan Kiri
+                                Tebak Kiri
                               </button>
                               <button
                                 type="button"
@@ -3775,7 +3791,7 @@ export function EventDrawWorkspace({
                                 onClick={() =>
                                   onPredictMatch(event.id, match.id, match.jalurKananId)
                                 }
-                                className={`px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors ${
+                                className={`px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors ${
                                   myPred?.predictedJalurId === match.jalurKananId
                                     ? 'bg-emerald-600 text-white border-emerald-600'
                                     : predStatus.isOpen
@@ -3783,7 +3799,7 @@ export function EventDrawWorkspace({
                                     : 'bg-slate-100 dark:bg-slate-900/50 text-slate-400 border-slate-200 dark:border-slate-800 cursor-not-allowed'
                                 }`}
                               >
-                                Tebak Jalan Kanan
+                                Tebak Kanan
                               </button>
                             </div>
                           </div>
