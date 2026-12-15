@@ -99,6 +99,10 @@ export function notifyDataMutated(nextVersion?: number): void {
   }
 }
 
+export function hasLiveServerToken(): boolean {
+  return Boolean(sessionToken && sessionToken.startsWith('pwd.'));
+}
+
 export async function resolveBearerToken(): Promise<string | null> {
   if (sessionToken && sessionToken.startsWith('pwd.')) {
     return sessionToken;
@@ -119,7 +123,11 @@ export async function sqlApiRequestRaw<T>(
   if (withAuth) {
     const token = await resolveBearerToken();
     if (!token) {
-      throw new Error('Sesi login diperlukan. Silakan masuk terlebih dahulu.');
+      if (sessionToken && sessionToken.startsWith('local_pwd.')) {
+        throw new BackendUnavailableError('Mode lokal aktif: data dimuat dari penyimpanan lokal.');
+      }
+      onUnauthorizedHook?.();
+      throw new Error('Sesi akun belum aktif atau telah berakhir. Silakan masuk kembali.');
     }
     headers.Authorization = `Bearer ${token}`;
   }

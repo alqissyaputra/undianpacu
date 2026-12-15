@@ -91,9 +91,11 @@ import {
 import {
   isBootstrappedAdminEmail,
   isUserAdmin,
+  isUserApproved,
   requireAdmin,
   requireApproved,
   requireAuth,
+  resolveOptionalAuthUser,
   type AuthRequest,
 } from './src/middleware/auth.ts';
 import {
@@ -921,24 +923,43 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // --- Approved User Portal Read & Community Routes ---
+  // --- Portal Read Routes (Authenticated OR Public when publicEventsEnabled) ---
 
-  app.get('/api/portal-data', requireApproved, async (req: AuthRequest, res) => {
+  app.get('/api/portal-data', async (req: AuthRequest, res) => {
     try {
-      const data = await getPortalDataDb(isUserAdmin(req.dbUser!));
+      const dbUser = await resolveOptionalAuthUser(req);
+      if (dbUser && isUserApproved(dbUser)) {
+        const data = await getPortalDataDb(isUserAdmin(dbUser));
+        res.json(data);
+        return;
+      }
+      const portalSettings = await getPortalSettingsDb();
+      if (!portalSettings.publicEventsEnabled) {
+        res.status(403).json({ error: 'Akses publik sedang dinonaktifkan admin.' });
+        return;
+      }
+      const data = await getPublicPortalDataDb(false);
       res.json(data);
     } catch (err) {
       sendRouteError(res, err, 'Gagal memuat data portal utama.');
     }
   });
 
-  app.get('/api/events/:eventId/draw', requireApproved, async (req, res) => {
+  app.get('/api/events/:eventId/draw', async (req: AuthRequest, res) => {
     const { eventId } = req.params;
     if (!isValidIdParam(eventId)) {
       res.status(400).json({ error: 'ID iven tidak valid.' });
       return;
     }
     try {
+      const dbUser = await resolveOptionalAuthUser(req);
+      if (!dbUser || !isUserApproved(dbUser)) {
+        const portalSettings = await getPortalSettingsDb();
+        if (!portalSettings.publicEventsEnabled) {
+          res.status(403).json({ error: 'Akses publik sedang dinonaktifkan admin.' });
+          return;
+        }
+      }
       const data = await getEventDrawDb(eventId);
       res.json(data);
     } catch (err) {
@@ -946,8 +967,16 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.get('/api/watermark', requireApproved, async (_req, res) => {
+  app.get('/api/watermark', async (req: AuthRequest, res) => {
     try {
+      const dbUser = await resolveOptionalAuthUser(req);
+      if (!dbUser || !isUserApproved(dbUser)) {
+        const portalSettings = await getPortalSettingsDb();
+        if (!portalSettings.publicEventsEnabled) {
+          res.status(403).json({ error: 'Akses publik sedang dinonaktifkan admin.' });
+          return;
+        }
+      }
       const data = await getWatermarkConfigDb();
       res.json(data);
     } catch (err) {
@@ -955,13 +984,21 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.get('/api/jalur/:jalurId/matches', requireApproved, async (req, res) => {
+  app.get('/api/jalur/:jalurId/matches', async (req: AuthRequest, res) => {
     const { jalurId } = req.params;
     if (!isValidIdParam(jalurId)) {
       res.status(400).json({ error: 'ID jalur tidak valid.' });
       return;
     }
     try {
+      const dbUser = await resolveOptionalAuthUser(req);
+      if (!dbUser || !isUserApproved(dbUser)) {
+        const portalSettings = await getPortalSettingsDb();
+        if (!portalSettings.publicEventsEnabled) {
+          res.status(403).json({ error: 'Akses publik sedang dinonaktifkan admin.' });
+          return;
+        }
+      }
       const data = await getJalurMatchesDb(jalurId);
       res.json(data);
     } catch (err) {
@@ -969,7 +1006,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.get('/api/head-to-head', requireApproved, async (req, res) => {
+  app.get('/api/head-to-head', async (req: AuthRequest, res) => {
     const jalurAId = typeof req.query.jalurA === 'string' ? req.query.jalurA.trim() : '';
     const jalurBId = typeof req.query.jalurB === 'string' ? req.query.jalurB.trim() : '';
 
@@ -982,6 +1019,14 @@ async function startServer(): Promise<void> {
       return;
     }
     try {
+      const dbUser = await resolveOptionalAuthUser(req);
+      if (!dbUser || !isUserApproved(dbUser)) {
+        const portalSettings = await getPortalSettingsDb();
+        if (!portalSettings.publicEventsEnabled) {
+          res.status(403).json({ error: 'Akses publik sedang dinonaktifkan admin.' });
+          return;
+        }
+      }
       const data = await getHeadToHeadDb(jalurAId, jalurBId);
       res.json(data);
     } catch (err) {

@@ -22,6 +22,32 @@ export function isUserApproved(
   return u.status === 'active' && (isUserAdmin(u) || u.approvalStatus === 'approved');
 }
 
+export async function resolveOptionalAuthUser(
+  req: AuthRequest
+): Promise<DbUserRecord | null> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return null;
+  }
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!token || !isPasswordSessionToken(token)) {
+    return null;
+  }
+  const payload = verifyPasswordSessionToken(token);
+  if (!payload) {
+    return null;
+  }
+  try {
+    const dbUser = await getUserByUidDb(payload.sub);
+    if (dbUser) {
+      req.dbUser = dbUser;
+    }
+    return dbUser;
+  } catch {
+    return null;
+  }
+}
+
 export const requireAuth = async (
   req: AuthRequest,
   res: Response,
@@ -29,13 +55,13 @@ export const requireAuth = async (
 ): Promise<void> => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Sesi login diperlukan. Silakan masuk terlebih dahulu.' });
+    res.status(401).json({ error: 'Akses ditolak. Silakan masuk ke akun Anda terlebih dahulu.' });
     return;
   }
 
   const token = authHeader.slice('Bearer '.length).trim();
   if (!token) {
-    res.status(401).json({ error: 'Sesi login diperlukan. Token kosong.' });
+    res.status(401).json({ error: 'Token sesi kosong. Silakan masuk kembali.' });
     return;
   }
 
@@ -48,7 +74,7 @@ export const requireAuth = async (
 
   const payload = verifyPasswordSessionToken(token);
   if (!payload) {
-    res.status(401).json({ error: 'Sesi login tidak valid atau telah berakhir. Silakan masuk kembali.' });
+    res.status(401).json({ error: 'Sesi telah berakhir. Silakan masuk kembali.' });
     return;
   }
 

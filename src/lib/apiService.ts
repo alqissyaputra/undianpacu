@@ -51,6 +51,7 @@ import {
 import {
   getAuthToken,
   getLocalVersion,
+  hasLiveServerToken,
   isBackendUnavailableError,
   isKnownStaticHostname,
   isStaticDeployment,
@@ -109,6 +110,10 @@ export {
 };
 
 const sqlApiRequest = sqlApiRequestRaw;
+
+function shouldUseLocalFallback(): boolean {
+  return isStaticDeployment() || isLocalFallbackToken(getAuthToken());
+}
 
 function toMillis(val: unknown): number | null {
   if (typeof val === 'number' && Number.isFinite(val)) return val;
@@ -686,8 +691,15 @@ export interface PortalDataResponse {
 }
 
 export async function fetchPortalData(_isAdmin = false): Promise<PortalDataResponse> {
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback()) {
     return buildSeededPortalFallback(getLocalVersion());
+  }
+  if (!hasLiveServerToken()) {
+    const pub = await fetchPublicPortalData();
+    return {
+      ...pub,
+      predictions: pub.predictions || [],
+    };
   }
   try {
     const data = await sqlApiRequest<PortalDataResponse>('GET', '/api/portal-data');
@@ -710,14 +722,14 @@ export async function fetchPdfWatermarkConfig(): Promise<{
   version: number;
   pdfWatermarkConfig: PdfWatermarkConfig;
 }> {
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback()) {
     return { version: getLocalVersion(), pdfWatermarkConfig: DEFAULT_PDF_WATERMARK_CONFIG };
   }
   try {
     const data = await sqlApiRequest<{
       version: number;
       pdfWatermarkConfig: Partial<PdfWatermarkConfig>;
-    }>('GET', '/api/watermark');
+    }>('GET', '/api/watermark', undefined, hasLiveServerToken());
     return {
       version: typeof data.version === 'number' ? data.version : getLocalVersion(),
       pdfWatermarkConfig: normalizePdfWatermarkConfig(data.pdfWatermarkConfig),
@@ -736,8 +748,11 @@ export async function fetchEventDraw(eventId: string): Promise<{
   matches: PacuMatch[];
   pdfWatermarkConfig: PdfWatermarkConfig;
 }> {
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback()) {
     return buildSeededEventDrawFallback(eventId, getLocalVersion());
+  }
+  if (!hasLiveServerToken()) {
+    return fetchPublicEventDraw(eventId);
   }
   try {
     const data = await sqlApiRequest<{
@@ -761,8 +776,11 @@ export async function fetchEventDraw(eventId: string): Promise<{
 export async function fetchJalurMatches(
   jalurId: string
 ): Promise<{ version: number; matches: PacuMatch[] }> {
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback()) {
     return { version: getLocalVersion(), matches: buildSeededJalurMatchesFallback(jalurId) };
+  }
+  if (!hasLiveServerToken()) {
+    return fetchPublicJalurMatches(jalurId);
   }
   try {
     return await sqlApiRequest<{ version: number; matches: PacuMatch[] }>(
@@ -807,8 +825,11 @@ export async function fetchHeadToHead(
   if (!jalurAId || !jalurBId || jalurAId === jalurBId) {
     throw new Error('Pilih dua jalur yang berbeda untuk melihat Head to Head.');
   }
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback()) {
     return { version: getLocalVersion(), ...buildSeededHeadToHeadFallback(jalurAId, jalurBId) };
+  }
+  if (!hasLiveServerToken()) {
+    return fetchPublicHeadToHead(jalurAId, jalurBId);
   }
   try {
     return await sqlApiRequest<HeadToHeadResponse>(
@@ -826,7 +847,7 @@ export async function fetchHeadToHead(
 // --- Suggestions & Gamification & User Gallery Upload ---
 
 export async function fetchMySuggestions(): Promise<{ items: Suggestion[] }> {
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback() || !hasLiveServerToken()) {
     return { items: [] };
   }
   try {
@@ -845,7 +866,7 @@ export async function submitSuggestion(input: {
 }): Promise<{ id: string; version: number }> {
   const err = validateSuggestionInput(input);
   if (err) throw new Error(err);
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback()) {
     throw new Error(SERVER_REQUIRED_MSG);
   }
   return sqlApiRequest<{ id: string; version: number }>('POST', '/api/suggestions', {
@@ -862,7 +883,7 @@ export async function submitUserJalurPhoto(input: {
   if (!isSafeImageUrl(input.imageUrl) || input.imageUrl.trim().length < 5) {
     throw new Error('URL atau unggahan gambar tidak valid.');
   }
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback()) {
     throw new Error(SERVER_REQUIRED_MSG);
   }
   return sqlApiRequest<{ id: string; approvalStatus: ApprovalStatus; version: number }>(
@@ -873,7 +894,7 @@ export async function submitUserJalurPhoto(input: {
 }
 
 export async function fetchMyPredictions(): Promise<{ items: Prediction[] }> {
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback() || !hasLiveServerToken()) {
     return { items: [] };
   }
   try {
@@ -891,14 +912,14 @@ export async function submitMatchPrediction(input: {
   matchId: string;
   predictedJalurId: string;
 }): Promise<{ id: string; version: number }> {
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback()) {
     throw new Error(SERVER_REQUIRED_MSG);
   }
   return sqlApiRequest<{ id: string; version: number }>('POST', '/api/predictions', input);
 }
 
 export async function fetchMyRewardRedemptions(): Promise<{ items: RewardRedemption[] }> {
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback() || !hasLiveServerToken()) {
     return { items: [] };
   }
   try {
@@ -914,7 +935,7 @@ export async function fetchMyRewardRedemptions(): Promise<{ items: RewardRedempt
 export async function redeemRewardItem(
   rewardId: string
 ): Promise<{ id: string; remainingPoints: number; version: number }> {
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback()) {
     throw new Error(SERVER_REQUIRED_MSG);
   }
   return sqlApiRequest<{ id: string; remainingPoints: number; version: number }>(
@@ -944,7 +965,7 @@ export interface AdminOverviewResponse {
 }
 
 export async function fetchAdminOverview(): Promise<AdminOverviewResponse> {
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback() || !hasLiveServerToken()) {
     return buildLocalAdminOverviewFallback(getLocalVersion());
   }
   try {
@@ -1558,7 +1579,7 @@ export async function adminDeleteAnnouncement(id: string): Promise<void> {
 }
 
 export async function adminFetchSuggestions(): Promise<{ items: Suggestion[] }> {
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback() || !hasLiveServerToken()) {
     return { items: [] };
   }
   try {
@@ -1674,7 +1695,7 @@ export async function adminGenerateMatchSummaryDraft(event: PacuEvent, eventMatc
 }
 
 export async function fetchAdminDatabaseStats(): Promise<DatabaseQuotaReport> {
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback() || !hasLiveServerToken()) {
     return buildLocalDatabaseStatsFallback(getLocalVersion());
   }
   try {
@@ -1688,7 +1709,7 @@ export async function fetchAdminDatabaseStats(): Promise<DatabaseQuotaReport> {
 }
 
 export async function fetchAdminDatabaseBackupPayload(): Promise<DatabaseBackupPayload> {
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback() || !hasLiveServerToken()) {
     return buildLocalBackupPayloadFallback(getLocalVersion());
   }
   try {
@@ -1704,7 +1725,7 @@ export async function fetchAdminDatabaseBackupPayload(): Promise<DatabaseBackupP
 export async function restoreAdminDatabaseBackup(
   payload: DatabaseBackupPayload
 ): Promise<DatabaseRestoreResult> {
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback()) {
     throw new Error(SERVER_REQUIRED_MSG);
   }
   const res = await sqlApiRequest<DatabaseRestoreResult>('POST', '/api/admin/database-restore', payload);
@@ -1730,8 +1751,36 @@ export interface AppsScriptPublicStatus {
   syncInFlight: boolean;
 }
 
+const DEFAULT_LOCAL_APPS_SCRIPT_STATUS: AppsScriptPublicStatus = {
+  enabled: false,
+  scriptUrl: '',
+  envWebhookActive: false,
+  envSecretActive: false,
+  hasSecret: false,
+  spreadsheetId: '',
+  spreadsheetUrl: '',
+  autoHydrateOnEmpty: true,
+  lastSyncedAt: null,
+  lastSyncStatus: 'idle',
+  lastSyncMessage: null,
+  lastSyncedCounts: null,
+  syncInFlight: false,
+};
+
+let localAppsScriptStatusCache: AppsScriptPublicStatus = { ...DEFAULT_LOCAL_APPS_SCRIPT_STATUS };
+
 export async function fetchAppsScriptStatus(): Promise<AppsScriptPublicStatus> {
-  return sqlApiRequest<AppsScriptPublicStatus>('GET', '/api/admin/apps-script/status');
+  if (shouldUseLocalFallback() || !hasLiveServerToken()) {
+    return localAppsScriptStatusCache;
+  }
+  try {
+    return await sqlApiRequest<AppsScriptPublicStatus>('GET', '/api/admin/apps-script/status');
+  } catch (err) {
+    if (isBackendUnavailableError(err)) {
+      return localAppsScriptStatusCache;
+    }
+    throw err;
+  }
 }
 
 export async function saveAppsScriptConfig(input: {
@@ -1743,6 +1792,18 @@ export async function saveAppsScriptConfig(input: {
   spreadsheetUrl?: string;
   autoHydrateOnEmpty?: boolean;
 }): Promise<AppsScriptPublicStatus> {
+  if (shouldUseLocalFallback() || !hasLiveServerToken()) {
+    localAppsScriptStatusCache = {
+      ...localAppsScriptStatusCache,
+      enabled: input.enabled ?? localAppsScriptStatusCache.enabled,
+      scriptUrl: input.scriptUrl ?? localAppsScriptStatusCache.scriptUrl,
+      hasSecret: input.clearSecret ? false : Boolean(input.secretToken) || localAppsScriptStatusCache.hasSecret,
+      spreadsheetId: input.spreadsheetId ?? localAppsScriptStatusCache.spreadsheetId,
+      spreadsheetUrl: input.spreadsheetUrl ?? localAppsScriptStatusCache.spreadsheetUrl,
+      autoHydrateOnEmpty: input.autoHydrateOnEmpty ?? localAppsScriptStatusCache.autoHydrateOnEmpty,
+    };
+    return localAppsScriptStatusCache;
+  }
   return sqlApiRequest<AppsScriptPublicStatus>('PUT', '/api/admin/apps-script/config', input);
 }
 
@@ -1786,7 +1847,7 @@ export async function fetchAdminSheetsOAuthToken(): Promise<{
   accessToken: string | null;
   expiresAt: number | null;
 }> {
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback() || !hasLiveServerToken()) {
     return { accessToken: null, expiresAt: null };
   }
   return sqlApiRequest<{ accessToken: string | null; expiresAt: number | null }>(
@@ -1798,7 +1859,7 @@ export async function fetchAdminSheetsOAuthToken(): Promise<{
 export async function saveAdminSheetsOAuthToken(
   accessToken: string
 ): Promise<{ ok: boolean; expiresAt: number }> {
-  if (isStaticDeployment()) {
+  if (shouldUseLocalFallback() || !hasLiveServerToken()) {
     return { ok: false, expiresAt: 0 };
   }
   return sqlApiRequest<{ ok: boolean; expiresAt: number }>(
@@ -1809,6 +1870,6 @@ export async function saveAdminSheetsOAuthToken(
 }
 
 export async function clearAdminSheetsOAuthToken(): Promise<void> {
-  if (isStaticDeployment()) return;
+  if (shouldUseLocalFallback() || !hasLiveServerToken()) return;
   await sqlApiRequest('DELETE', '/api/admin/google-sheets/token').catch(() => {});
 }
