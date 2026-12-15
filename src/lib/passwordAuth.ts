@@ -119,3 +119,34 @@ export function checkAuthRateLimit(key: string, maxAttempts = 20, windowMs = 5 *
   entry.count += 1;
   return true;
 }
+
+const TOKEN_ENC_KEY = crypto
+  .createHmac('sha256', RUNTIME_SESSION_SECRET)
+  .update('admin-google-sheets-oauth-token')
+  .digest();
+
+export function encryptServerSecretPayload(plaintext: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', TOKEN_ENC_KEY, iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+}
+
+export function decryptServerSecretPayload(encoded: string): string | null {
+  const parts = encoded.split('.');
+  if (parts.length !== 3) return null;
+  const [ivStr, tagStr, dataStr] = parts;
+  if (!ivStr || !tagStr || !dataStr) return null;
+  try {
+    const iv = Buffer.from(ivStr, 'base64url');
+    const tag = Buffer.from(tagStr, 'base64url');
+    const data = Buffer.from(dataStr, 'base64url');
+    if (iv.length !== 12 || tag.length !== 16) return null;
+    const decipher = crypto.createDecipheriv('aes-256-gcm', TOKEN_ENC_KEY, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+  } catch {
+    return null;
+  }
+}

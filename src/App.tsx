@@ -8,7 +8,59 @@ import { LoginPortal } from './components/LoginPortal';
 import { PendingApprovalScreen } from './components/PendingApprovalScreen';
 import { UserPortal } from './components/UserPortal';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { FavoritesProvider } from './context/FavoritesContext';
 import { ThemeProvider } from './context/ThemeContext';
+
+interface DeepLinkTarget {
+  userTab: UserTab;
+  selectedJalurId: string | null;
+  selectedEventId: string | null;
+  jumpRoundNum: number | null;
+  jumpMatchId: string | null;
+}
+
+function parseDeepLinkFromLocation(): DeepLinkTarget {
+  if (typeof window === 'undefined' || checkIsAdminRoute()) {
+    return {
+      userTab: 'beranda',
+      selectedJalurId: null,
+      selectedEventId: null,
+      jumpRoundNum: null,
+      jumpMatchId: null,
+    };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const jalurId = params.get('jalur')?.trim() || '';
+  if (jalurId) {
+    return {
+      userTab: 'jalur',
+      selectedJalurId: jalurId,
+      selectedEventId: null,
+      jumpRoundNum: null,
+      jumpMatchId: null,
+    };
+  }
+  const eventId = params.get('event')?.trim() || '';
+  if (eventId) {
+    const rawRound = Number(params.get('round'));
+    const jumpRoundNum = Number.isFinite(rawRound) && rawRound >= 1 ? Math.floor(rawRound) : null;
+    const jumpMatchId = params.get('match')?.trim() || null;
+    return {
+      userTab: 'events',
+      selectedJalurId: null,
+      selectedEventId: eventId,
+      jumpRoundNum,
+      jumpMatchId,
+    };
+  }
+  return {
+    userTab: 'beranda',
+    selectedJalurId: null,
+    selectedEventId: null,
+    jumpRoundNum: null,
+    jumpMatchId: null,
+  };
+}
 
 function checkIsAdminRoute(): boolean {
   if (typeof window === 'undefined') return false;
@@ -114,10 +166,17 @@ function PortalRouter() {
 
   const hasSession = Boolean(firebaseUser || profile || authMethod === 'password');
 
-  const [userTab, setUserTab] = useState<UserTab>('beranda');
+  const initialDeepLink = parseDeepLinkFromLocation();
+  const [userTab, setUserTab] = useState<UserTab>(initialDeepLink.userTab);
   const [adminTab, setAdminTab] = useState<AdminTab>('overview');
-  const [selectedJalurId, setSelectedJalurId] = useState<string | null>(null);
-  const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
+  const [selectedJalurId, setSelectedJalurId] = useState<string | null>(
+    initialDeepLink.selectedJalurId
+  );
+  const [selectedEventId, setSelectedEventId] = useState<string | null>(
+    initialDeepLink.selectedEventId
+  );
+  const [jumpRoundNum, setJumpRoundNum] = useState<number | null>(initialDeepLink.jumpRoundNum);
+  const [jumpMatchId, setJumpMatchId] = useState<string | null>(initialDeepLink.jumpMatchId);
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(checkIsAdminRoute);
   const [adminModeInPortal, setAdminModeInPortal] = useState<boolean>(false);
   const [showLoginPage, setShowLoginPage] = useState<boolean>(false);
@@ -128,6 +187,14 @@ function PortalRouter() {
       setIsAdminRoute(nextIsAdmin);
       if (!nextIsAdmin) {
         setAdminModeInPortal(false);
+        const parsed = parseDeepLinkFromLocation();
+        if (parsed.selectedJalurId || parsed.selectedEventId) {
+          setUserTab(parsed.userTab);
+          setSelectedJalurId(parsed.selectedJalurId);
+          setSelectedEventId(parsed.selectedEventId);
+          setJumpRoundNum(parsed.jumpRoundNum);
+          setJumpMatchId(parsed.jumpMatchId);
+        }
       }
     };
     window.addEventListener('popstate', handleRouteChange);
@@ -137,6 +204,34 @@ function PortalRouter() {
       window.removeEventListener('hashchange', handleRouteChange);
     };
   }, []);
+
+  // Keep browser URL synced cleanly with opened Jalur or Event for direct link sharing
+  useEffect(() => {
+    if (isAdminRoute || adminModeInPortal) return;
+    try {
+      const url = new URL(window.location.href);
+      const nextParams = new URLSearchParams();
+      if (selectedJalurId) {
+        nextParams.set('jalur', selectedJalurId);
+      } else if (userTab === 'events' && selectedEventId) {
+        nextParams.set('event', selectedEventId);
+        if (jumpRoundNum && jumpRoundNum >= 1) {
+          nextParams.set('round', String(jumpRoundNum));
+        }
+        if (jumpMatchId) {
+          nextParams.set('match', jumpMatchId);
+        }
+      }
+      const nextSearch = nextParams.toString();
+      const targetUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}${url.hash}`;
+      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (targetUrl !== currentUrl) {
+        window.history.replaceState({}, '', targetUrl);
+      }
+    } catch {
+      // Ignore history errors
+    }
+  }, [isAdminRoute, adminModeInPortal, userTab, selectedJalurId, selectedEventId, jumpRoundNum, jumpMatchId]);
 
   // Automatically close the guest login screen once signed in & approved
   useEffect(() => {
@@ -150,6 +245,8 @@ function PortalRouter() {
     setSelectedJalurId(null);
     if (tab !== 'events') {
       setSelectedEventId(null);
+      setJumpRoundNum(null);
+      setJumpMatchId(null);
     }
   };
 
@@ -158,9 +255,11 @@ function PortalRouter() {
     setUserTab('jalur');
   };
 
-  const handleOpenEvent = (eventId: string) => {
+  const handleOpenEvent = (eventId: string, roundNumber?: number, matchId?: string) => {
     setSelectedJalurId(null);
     setSelectedEventId(eventId);
+    setJumpRoundNum(roundNumber ?? null);
+    setJumpMatchId(matchId ?? null);
     setUserTab('events');
   };
 
@@ -370,6 +469,10 @@ function PortalRouter() {
         setSelectedJalurId={setSelectedJalurId}
         selectedEventId={selectedEventId}
         setSelectedEventId={setSelectedEventId}
+        jumpRoundNum={jumpRoundNum}
+        setJumpRoundNum={setJumpRoundNum}
+        jumpMatchId={jumpMatchId}
+        setJumpMatchId={setJumpMatchId}
         onRequestLogin={() => setShowLoginPage(true)}
       />
     </AppShell>
@@ -381,7 +484,9 @@ export default function App() {
     <ErrorBoundary>
       <ThemeProvider>
         <AuthProvider>
-          <PortalRouter />
+          <FavoritesProvider>
+            <PortalRouter />
+          </FavoritesProvider>
         </AuthProvider>
       </ThemeProvider>
     </ErrorBoundary>

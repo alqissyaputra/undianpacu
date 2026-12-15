@@ -4,7 +4,9 @@ import {
   Award,
   BarChart3,
   Bell,
+  BellRing,
   Calendar,
+  CheckCheck,
   ChevronDown,
   ChevronUp,
   Database,
@@ -24,6 +26,7 @@ import {
   Radio,
   Search,
   ShieldCheck,
+  Star,
   Swords,
   Trophy,
   UserCheck,
@@ -32,6 +35,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useFavorites } from '../context/FavoritesContext';
 import { DEFAULT_PORTAL_SETTINGS } from '../types/models';
 import { JalurName } from './JalurName';
 import { SponsorBanner } from './SponsorBanner';
@@ -69,7 +73,7 @@ interface AppShellProps {
   adminTab: AdminTab;
   setAdminTab: (tab: AdminTab) => void;
   onOpenJalurProfile?: (jalurId: string) => void;
-  onOpenEvent?: (eventId: string) => void;
+  onOpenEvent?: (eventId: string, roundNumber?: number, matchId?: string) => void;
   onOpenLogin?: () => void;
   onSwitchToAdmin?: () => void;
   onSwitchToPublic?: () => void;
@@ -87,7 +91,7 @@ const ADMIN_NAV_ITEMS: { id: AdminTab; label: string; icon: React.ComponentType<
   { id: 'community_inbox', label: 'Artikel & Kotak Saran', icon: MessageSquarePlus },
   { id: 'announcements', label: 'Pengumuman', icon: Bell },
   { id: 'appearance', label: 'Tema, Sponsor & Beranda', icon: LayoutTemplate },
-  { id: 'database', label: 'Kuota & Backup DB', icon: Database },
+  { id: 'database', label: 'Database Sheet & Backup', icon: Database },
   { id: 'audit', label: 'Log Aktivitas', icon: History },
 ];
 
@@ -105,8 +109,21 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const { user, profile, isAdmin, isApproved, publicPortal, logout } = useAuth();
+  const {
+    favoriteIds,
+    toggleFavorite,
+    notifications: favNotifications,
+    unreadCount: favUnreadCount,
+    readIds: favReadIds,
+    markRead: markFavRead,
+    markAllRead: markAllFavRead,
+    browserAlertsSupported,
+    browserAlertsEnabled,
+    browserPermission,
+    toggleBrowserAlerts,
+  } = useFavorites();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [openDropdown, setOpenDropdown] = useState<'kompetisi' | 'datacenter' | 'media' | null>(null);
+  const [openDropdown, setOpenDropdown] = useState<'kompetisi' | 'datacenter' | 'media' | 'favorites' | null>(null);
   const [globalQuery, setGlobalQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -232,6 +249,12 @@ export function AppShell({
       .slice(0, 3);
     return { jalur: jList, events: eList };
   }, [globalQuery, publicPortal]);
+
+  const favoriteJalurList = useMemo(() => {
+    if (favoriteIds.length === 0) return [];
+    const map = new Map((publicPortal?.jalur || []).map((j) => [j.id, j]));
+    return favoriteIds.map((id) => map.get(id)).filter((j): j is NonNullable<typeof j> => Boolean(j));
+  }, [favoriteIds, publicPortal?.jalur]);
 
   const currentAdminNavLabel =
     ADMIN_NAV_ITEMS.find((i) => i.id === adminTab)?.label || 'Ikhtisar';
@@ -372,6 +395,203 @@ export function AppShell({
                 </button>
 
                 <ThemeToggleButton compact />
+
+                {/* Notifikasi Jalur Favorit */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setOpenDropdown((p) => (p === 'favorites' ? null : 'favorites'))}
+                    aria-label={`Notifikasi Jalur Favorit (${favUnreadCount} belum dibaca)`}
+                    title="Notifikasi & Daftar Jalur Favorit"
+                    className={`relative inline-flex items-center justify-center min-w-[36px] min-h-[36px] px-2 rounded-lg border transition-colors cursor-pointer ${
+                      openDropdown === 'favorites'
+                        ? 'border-amber-500 bg-theme-soft text-theme-primary'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Bell className={`w-4 h-4 ${favUnreadCount > 0 ? 'text-amber-500' : ''}`} />
+                    {favUnreadCount > 0 && (
+                      <span className="ml-1 font-mono text-[10px] font-extrabold text-red-600 dark:text-amber-300 tabular-nums">
+                        {favUnreadCount > 9 ? '9+' : favUnreadCount}
+                      </span>
+                    )}
+                  </button>
+
+                  {openDropdown === 'favorites' && (
+                    <div className="fixed sm:absolute inset-x-3 sm:inset-x-auto sm:right-0 top-[72px] sm:top-auto sm:mt-2 sm:w-96 rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-700 shadow-2xl z-50 overflow-hidden">
+                      <div className="h-1 bg-theme-stripe" />
+                      <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                        <div>
+                          <p className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <Star className="w-4 h-4 text-amber-500 fill-amber-400" />
+                            <span>Notifikasi Jalur Favorit</span>
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {favoriteJalurList.length > 0
+                              ? `${favoriteJalurList.length} jalur dipantau · ${favUnreadCount} notifikasi baru`
+                              : 'Tandai bintang pada jalur untuk menerima info hilir'}
+                          </p>
+                        </div>
+                        {favUnreadCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={markAllFavRead}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+                          >
+                            <CheckCheck className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Tandai Dibaca</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {browserAlertsSupported && (
+                        <div className="px-4 py-2 bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px]">
+                          <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                            <BellRing className="w-3.5 h-3.5 text-theme-accent shrink-0" />
+                            <span>
+                              {browserPermission === 'denied'
+                                ? 'Notifikasi browser diblokir di pengaturan situs'
+                                : 'Pengingat Otomatis Browser'}
+                            </span>
+                          </span>
+                          {browserPermission !== 'denied' && (
+                            <button
+                              type="button"
+                              onClick={() => void toggleBrowserAlerts()}
+                              className={`px-2.5 py-1 font-semibold rounded border cursor-pointer ${
+                                browserAlertsEnabled
+                                  ? 'bg-emerald-600 text-white border-emerald-600'
+                                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
+                              }`}
+                            >
+                              {browserAlertsEnabled ? 'Aktif' : 'Aktifkan'}
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                        {favNotifications.length === 0 ? (
+                          <div className="p-5 text-center space-y-2">
+                            <Star className="w-6 h-6 text-slate-300 dark:text-slate-600 mx-auto" />
+                            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                              {favoriteJalurList.length === 0
+                                ? 'Belum ada jalur favorit. Tekan ikon bintang pada profil jalur, undian, atau direktori jalur.'
+                                : 'Belum ada jadwal hilir atau hasil baru untuk jalur favorit Anda.'}
+                            </p>
+                            {favoriteJalurList.length === 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenDropdown(null);
+                                  setUserTab('jalur');
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-theme-primary cursor-pointer"
+                              >
+                                <Award className="w-3.5 h-3.5" />
+                                <span>Jelajahi Jalur</span>
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          favNotifications.map((item) => {
+                            const isUnread = !favReadIds.has(item.id);
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => {
+                                  markFavRead(item.id);
+                                  setOpenDropdown(null);
+                                  onOpenEvent?.(item.eventId, item.roundNumber, item.matchId);
+                                }}
+                                className={`w-full text-left px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors flex items-start gap-2.5 cursor-pointer ${
+                                  isUnread ? 'bg-amber-50/45 dark:bg-amber-950/15' : ''
+                                }`}
+                              >
+                                <span
+                                  className={`mt-1 w-2 h-2 rounded-full shrink-0 ${
+                                    item.kind === 'racing'
+                                      ? 'bg-red-600 animate-racing-lamp'
+                                      : item.kind === 'win'
+                                      ? 'bg-emerald-500'
+                                      : isUnread
+                                      ? 'bg-amber-500'
+                                      : 'bg-slate-300 dark:bg-slate-700'
+                                  }`}
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span
+                                      className={`text-[10px] font-bold uppercase tracking-wider ${
+                                        item.kind === 'racing'
+                                          ? 'text-red-600 dark:text-amber-300'
+                                          : item.kind === 'win'
+                                          ? 'text-emerald-700 dark:text-emerald-400'
+                                          : 'text-theme-primary'
+                                      }`}
+                                    >
+                                      {item.kind === 'racing'
+                                        ? 'Sedang Berpacu'
+                                        : item.kind === 'win'
+                                        ? 'Menang & Lolos'
+                                        : 'Jadwal Hilir'}
+                                    </span>
+                                    <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                                      Hilir #{item.matchOrder}
+                                    </span>
+                                  </div>
+                                  <p className="text-xs font-bold text-slate-900 dark:text-white leading-snug mt-0.5">
+                                    {item.title}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5 truncate">
+                                    {item.subtitle}
+                                  </p>
+                                </div>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      {favoriteJalurList.length > 0 && (
+                        <div className="px-4 py-3 bg-slate-50 dark:bg-slate-900/70 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            Jalur Favorit Saya ({favoriteJalurList.length})
+                          </p>
+                          <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                            {favoriteJalurList.map((fj) => (
+                              <div
+                                key={fj.id}
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px]"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenDropdown(null);
+                                    onOpenJalurProfile?.(fj.id);
+                                  }}
+                                  className="font-semibold text-slate-800 dark:text-slate-100 hover:underline cursor-pointer truncate max-w-[140px]"
+                                >
+                                  <JalurName name={fj.namaJalur} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleFavorite(fj.id)}
+                                  title="Hapus dari favorit"
+                                  aria-label={`Hapus ${fj.namaJalur} dari favorit`}
+                                  className="text-slate-400 hover:text-red-500 cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
 
                 {isAdmin && onSwitchToAdmin && (
                   <button

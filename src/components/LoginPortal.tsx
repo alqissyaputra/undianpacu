@@ -30,6 +30,7 @@ export function LoginPortal({ onBackToPortal }: LoginPortalProps) {
     signInWithGoogle,
     signInWithPassword,
     registerWithPassword,
+    googleSignInEnabled,
     signingIn,
     authError,
     authNotice,
@@ -451,29 +452,33 @@ export function LoginPortal({ onBackToPortal }: LoginPortalProps) {
                     </p>
                   </form>
 
-                  {/* Optional Google Sign-In Alternative */}
-                  <div className="relative py-1 flex items-center">
-                    <div className="flex-1 border-t border-slate-200 dark:border-slate-800" />
-                    <span className="px-3 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      atau opsi lain
-                    </span>
-                    <div className="flex-1 border-t border-slate-200 dark:border-slate-800" />
-                  </div>
+                  {/* Optional Google Sign-In Alternative (shown only when Firebase Auth is active) */}
+                  {googleSignInEnabled && (
+                    <>
+                      <div className="relative py-1 flex items-center">
+                        <div className="flex-1 border-t border-slate-200 dark:border-slate-800" />
+                        <span className="px-3 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          atau opsi lain
+                        </span>
+                        <div className="flex-1 border-t border-slate-200 dark:border-slate-800" />
+                      </div>
 
-                  <button
-                    type="button"
-                    onClick={handleGoogleSignIn}
-                    disabled={signingIn}
-                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 disabled:opacity-60 transition-colors cursor-pointer"
-                  >
-                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                      <path
-                        fill="currentColor"
-                        d="M21.35 11.1h-9.17v2.98h5.33c-.23 1.47-1.69 4.31-5.33 4.31-3.21 0-5.83-2.66-5.83-5.94s2.62-5.94 5.83-5.94c1.83 0 3.05.78 3.75 1.45l2.55-2.46C16.84 3.97 14.71 3 12.18 3 7.2 3 3.18 7.03 3.18 12s4.02 9 9 9c5.19 0 8.64-3.65 8.64-8.79 0-.59-.06-1.05-.15-1.11z"
-                      />
-                    </svg>
-                    <span>Masuk dengan Akun Google</span>
-                  </button>
+                      <button
+                        type="button"
+                        onClick={handleGoogleSignIn}
+                        disabled={signingIn}
+                        className="w-full min-h-[44px] inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 disabled:opacity-60 transition-colors cursor-pointer"
+                      >
+                        <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                          <path
+                            fill="currentColor"
+                            d="M21.35 11.1h-9.17v2.98h5.33c-.23 1.47-1.69 4.31-5.33 4.31-3.21 0-5.83-2.66-5.83-5.94s2.62-5.94 5.83-5.94c1.83 0 3.05.78 3.75 1.45l2.55-2.46C16.84 3.97 14.71 3 12.18 3 7.2 3 3.18 7.03 3.18 12s4.02 9 9 9c5.19 0 8.64-3.65 8.64-8.79 0-.59-.06-1.05-.15-1.11z"
+                          />
+                        </svg>
+                        <span>Masuk dengan Akun Google</span>
+                      </button>
+                    </>
+                  )}
                 </div>
 
                 {displayedError && (
@@ -573,7 +578,7 @@ export function LoginPortal({ onBackToPortal }: LoginPortalProps) {
                 </p>
                 <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
                   <CheckCircle2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                  <span>Login Nama &amp; Sandi atau Google</span>
+                  <span>{googleSignInEnabled ? 'Login Nama & Sandi atau Google' : 'Login Nama, No. HP & Sandi'}</span>
                 </div>
               </div>
             </div>

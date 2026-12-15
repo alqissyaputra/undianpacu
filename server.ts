@@ -50,6 +50,8 @@ import {
   normalizeThemeConfig,
   predictions,
   recalculateAllJalurPointsDb,
+  registerEmptyDbHydrateHook,
+  registerPostMutationSyncHook,
   removeJalurFromSubsequentRoundsDb,
   resolveMatchPredictionsDb,
   restoreDatabaseBackupDb,
@@ -94,6 +96,19 @@ import {
   requireAuth,
   type AuthRequest,
 } from './src/middleware/auth.ts';
+import { isFirebaseAdminEnabled } from './src/lib/firebase-admin.ts';
+import {
+  clearAdminSheetsOAuthTokenDb,
+  getAdminSheetsOAuthTokenDb,
+  getAppsScriptPublicStatusDb,
+  pingAppsScriptDb,
+  pullAndRestoreFromAppsScriptDb,
+  saveAdminSheetsOAuthTokenDb,
+  saveAppsScriptConfigDb,
+  scheduleAppsScriptBackgroundSync,
+  syncAllDataToAppsScriptNow,
+  tryAutoHydrateFromAppsScriptIfEmptyDb,
+} from './src/lib/appsScriptSync.ts';
 import {
   DEFAULT_LANDING_CONFIG,
   DEFAULT_PDF_WATERMARK_CONFIG,
@@ -435,6 +450,11 @@ function parseTukangArray(raw: unknown): TukangMember[] {
 }
 
 async function startServer(): Promise<void> {
+  registerEmptyDbHydrateHook(() => tryAutoHydrateFromAppsScriptIfEmptyDb());
+  registerPostMutationSyncHook(() => {
+    scheduleAppsScriptBackgroundSync(900);
+  });
+
   const seedReady = seedInitialDataIfEmptyDb().catch((err) => {
     console.error('Initial database seed error:', err);
   });
@@ -548,6 +568,7 @@ async function startServer(): Promise<void> {
         adminName: storedAdminAuth.adminName,
         needsBootstrap: !envOverrideActive && !storedAdminAuth.claimed,
         envOverrideActive,
+        firebaseAuthEnabled: isFirebaseAdminEnabled(),
       });
     } catch (err) {
       sendRouteError(res, err, 'Gagal memeriksa status administrator.');
@@ -3854,6 +3875,100 @@ async function startServer(): Promise<void> {
       });
     } catch (err) {
       sendRouteError(res, err, 'Gagal membuat ringkasan berita otomatis.');
+    }
+  });
+
+  // --- Google Sheets & Apps Script Database Auto-Sync Routes ---
+
+  app.get('/api/admin/apps-script/status', requireAdmin, async (_req, res) => {
+    try {
+      const status = await getAppsScriptPublicStatusDb();
+      res.json(status);
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memuat status integrasi Google Apps Script.');
+    }
+  });
+
+  app.put('/api/admin/apps-script/config', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const status = await saveAppsScriptConfigDb({
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+        scriptUrl: typeof body.scriptUrl === 'string' ? body.scriptUrl : undefined,
+        secretToken: typeof body.secretToken === 'string' ? body.secretToken : undefined,
+        clearSecret: body.clearSecret === true,
+        spreadsheetId: typeof body.spreadsheetId === 'string' ? body.spreadsheetId : undefined,
+        spreadsheetUrl: typeof body.spreadsheetUrl === 'string' ? body.spreadsheetUrl : undefined,
+        autoHydrateOnEmpty:
+          typeof body.autoHydrateOnEmpty === 'boolean' ? body.autoHydrateOnEmpty : undefined,
+      });
+      res.json(status);
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menyimpan konfigurasi Google Apps Script.');
+    }
+  });
+
+  app.post('/api/admin/apps-script/test', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const ping = await pingAppsScriptDb({
+        scriptUrl: typeof body.scriptUrl === 'string' ? body.scriptUrl : undefined,
+        secretToken: typeof body.secretToken === 'string' ? body.secretToken : undefined,
+      });
+      const status = await getAppsScriptPublicStatusDb();
+      res.json({ ...ping, status });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menguji koneksi ke Google Apps Script.');
+    }
+  });
+
+  app.post('/api/admin/apps-script/sync-now', requireAdmin, async (_req, res) => {
+    try {
+      const out = await syncAllDataToAppsScriptNow();
+      res.json({ ok: true, ...out });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menyinkronkan seluruh database ke Google Sheet.');
+    }
+  });
+
+  app.post('/api/admin/apps-script/pull-restore', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const result = await pullAndRestoreFromAppsScriptDb({
+        uid: req.dbUser!.uid,
+        displayName: req.dbUser!.displayName,
+      });
+      const status = await getAppsScriptPublicStatusDb();
+      res.json({ ok: true, result, status });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menarik & memulihkan database dari Google Sheet.');
+    }
+  });
+
+  app.get('/api/admin/google-sheets/token', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const entry = await getAdminSheetsOAuthTokenDb(req.dbUser!.uid);
+      res.json(entry ? { accessToken: entry.accessToken, expiresAt: entry.expiresAt } : { accessToken: null, expiresAt: null });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memeriksa sesi koneksi Google Sheets Administrator.');
+    }
+  });
+
+  app.put('/api/admin/google-sheets/token', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const accessToken = typeof req.body?.accessToken === 'string' ? req.body.accessToken : '';
+      const saved = await saveAdminSheetsOAuthTokenDb(req.dbUser!.uid, accessToken);
+      res.json({ ok: true, expiresAt: saved.expiresAt });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menyimpan sesi koneksi Google Sheets Administrator.');
+    }
+  });
+
+  app.delete('/api/admin/google-sheets/token', requireAdmin, async (_req, res) => {
+    try {
+      await clearAdminSheetsOAuthTokenDb();
+      res.json({ ok: true });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal menghapus sesi koneksi Google Sheets Administrator.');
     }
   });
 

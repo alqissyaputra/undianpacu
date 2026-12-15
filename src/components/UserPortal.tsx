@@ -23,6 +23,7 @@ import {
   Radio,
   Search,
   Send,
+  Share2,
   ShieldCheck,
   Sparkles,
   Star,
@@ -33,6 +34,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useFavorites } from '../context/FavoritesContext';
 import { useTheme } from '../context/ThemeContext';
 import {
   changeOwnPassword,
@@ -48,6 +50,7 @@ import {
   updateOwnProfile,
 } from '../lib/apiService';
 import { formatDateShort, formatDateTime, formatEventDateRange } from '../lib/format';
+import { buildEventSharePayload, buildMatchSharePayload, SharePayload } from '../lib/shareUtils';
 import { formatJalurDisplayName } from '../lib/themeUtils';
 import { SCHEMA_LIMITS, validateProfileInput } from '../lib/validation';
 import {
@@ -77,6 +80,7 @@ import { JalurName } from './JalurName';
 import { JalurProfileView } from './JalurProfileView';
 import { PortalBeranda } from './PortalBeranda';
 import { DEFAULT_EVENT_IMAGE, DEFAULT_JALUR_IMAGE, SafeMediaImage } from './SafeMediaImage';
+import { ShareModal } from './ShareModal';
 import {
   AccountStatusLabel,
   ApprovalStatusLabel,
@@ -91,6 +95,10 @@ interface UserPortalProps {
   setSelectedJalurId: (id: string | null) => void;
   selectedEventId: string | null;
   setSelectedEventId: (id: string | null) => void;
+  jumpRoundNum: number | null;
+  setJumpRoundNum: (round: number | null) => void;
+  jumpMatchId: string | null;
+  setJumpMatchId: (matchId: string | null) => void;
   onRequestLogin: () => void;
 }
 
@@ -142,6 +150,10 @@ export function UserPortal({
   setSelectedJalurId,
   selectedEventId,
   setSelectedEventId,
+  jumpRoundNum,
+  setJumpRoundNum,
+  jumpMatchId,
+  setJumpMatchId,
   onRequestLogin,
 }: UserPortalProps) {
   const {
@@ -157,8 +169,10 @@ export function UserPortal({
     logout,
   } = useAuth();
   const { jalurUseAlphabetOnly, jalurTextTransform } = useTheme();
+  const { favoriteIds, isFavorite, toggleFavorite } = useFavorites();
   const uid = user?.uid;
   const isSuspended = profile?.status === 'suspended';
+  const [sharePayload, setSharePayload] = useState<SharePayload | null>(null);
 
   const [newPwd, setNewPwd] = useState('');
   const [confirmPwd, setConfirmPwd] = useState('');
@@ -185,8 +199,6 @@ export function UserPortal({
   const [mySuggestions, setMySuggestions] = useState<Suggestion[]>([]);
 
   // Event & Bracket navigation
-  const [jumpRoundNum, setJumpRoundNum] = useState<number | null>(null);
-  const [jumpMatchId, setJumpMatchId] = useState<string | null>(null);
   const [h2hJalurAId, setH2hJalurAId] = useState('');
   const [h2hJalurBId, setH2hJalurBId] = useState('');
   const [eventStatusFilter, setEventStatusFilter] = useState<'Semua' | EventStatus>('Semua');
@@ -196,6 +208,7 @@ export function UserPortal({
   const [jalurSearch, setJalurSearch] = useState('');
   const [kabupatenFilter, setKabupatenFilter] = useState<string>('Semua');
   const [kecamatanFilter, setKecamatanFilter] = useState<string>('Semua');
+  const [onlyFavJalur, setOnlyFavJalur] = useState(false);
 
   // Media Center state
   const [mediaSubTab, setMediaSubTab] = useState<'articles' | 'gallery' | 'announcements'>('articles');
@@ -354,6 +367,7 @@ export function UserPortal({
   const filteredJalur = useMemo(() => {
     const q = jalurSearch.trim().toLowerCase();
     return jalurList.filter((j) => {
+      if (onlyFavJalur && !isFavorite(j.id)) return false;
       if (kabupatenFilter !== 'Semua' && (j.kabupatenAsal || '') !== kabupatenFilter) return false;
       if (kecamatanFilter !== 'Semua' && j.kecamatanAsal !== kecamatanFilter) return false;
       if (q) {
@@ -366,7 +380,7 @@ export function UserPortal({
       }
       return true;
     });
-  }, [jalurList, kabupatenFilter, kecamatanFilter, jalurSearch]);
+  }, [jalurList, onlyFavJalur, isFavorite, kabupatenFilter, kecamatanFilter, jalurSearch]);
 
   const filteredEvents = useMemo(() => {
     const q = eventSearch.trim().toLowerCase();
@@ -417,6 +431,17 @@ export function UserPortal({
     const timer = setInterval(() => setNowMs(Date.now()), 15_000);
     return () => clearInterval(timer);
   }, []);
+
+  // Periodic public refresh when live events are running or user monitors favorited Jalur as a guest
+  const hasLiveOrFav =
+    favoriteIds.length > 0 || events.some((e) => e.status === 'Berlangsung');
+  useEffect(() => {
+    if (uid || !hasLiveOrFav) return;
+    const timer = setInterval(() => {
+      void refreshPublicPortal();
+    }, 25_000);
+    return () => clearInterval(timer);
+  }, [uid, hasLiveOrFav, refreshPublicPortal]);
 
   // Open matches available for "Tebak Pemenang" (every paired undecided match)
   const openPredictableMatches = useMemo(() => {
@@ -959,13 +984,33 @@ export function UserPortal({
                         {ev.lokasi} · Putaran #{ev.currentRound}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => openEventWorkspace(ev.id)}
-                      className="px-3.5 py-2 text-xs font-bold rounded-lg bg-theme-primary shrink-0 cursor-pointer"
-                    >
-                      Buka Undian
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSharePayload(
+                            buildEventSharePayload(ev, {
+                              roundNumber: ev.currentRound,
+                              typo: {
+                                useAlphabetOnly: jalurUseAlphabetOnly,
+                                textTransform: jalurTextTransform,
+                              },
+                            })
+                          )
+                        }
+                        title="Bagikan iven ke WhatsApp & Media Sosial"
+                        className="p-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEventWorkspace(ev.id)}
+                        className="px-3.5 py-2 text-xs font-bold rounded-lg bg-theme-primary cursor-pointer"
+                      >
+                        Buka Undian
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))}
@@ -986,15 +1031,25 @@ export function UserPortal({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {racingMatches.map((m) => {
                   const ev = eventMap.get(m.eventId);
+                  const kiriFav = isFavorite(m.jalurKiriId);
+                  const kananFav = isFavorite(m.jalurKananId);
                   return (
                     <div
                       key={m.id}
                       className="rounded-xl border border-amber-400 bg-amber-50/50 dark:bg-amber-950/20 p-4 space-y-2.5 animate-racing-glow"
                     >
                       <div className="flex items-start justify-between gap-2 text-xs">
-                        <span className="font-semibold text-theme-primary leading-snug">
-                          {ev?.namaIven || 'Iven Pacu'}
-                        </span>
+                        <div className="min-w-0">
+                          <span className="font-semibold text-theme-primary leading-snug block truncate">
+                            {ev?.namaIven || 'Iven Pacu'}
+                          </span>
+                          {(kiriFav || kananFav) && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300 mt-0.5">
+                              <Star className="w-3 h-3 text-amber-500 fill-amber-400" />
+                              <span>Jalur Favorit Anda</span>
+                            </span>
+                          )}
+                        </div>
                         <span className="inline-flex items-center gap-1.5 font-mono font-bold text-red-600 dark:text-amber-300 shrink-0">
                           <span className="w-2 h-2 rounded-full bg-red-600 animate-racing-lamp" />
                           <span>SEDANG BERPACU · Hilir ke-{m.matchOrder}</span>
@@ -1004,27 +1059,51 @@ export function UserPortal({
                         <button
                           type="button"
                           onClick={() => m.jalurKiriId && openJalurDetailPage(m.jalurKiriId)}
-                          className="col-span-5 text-left hover:underline text-slate-900 dark:text-white leading-snug cursor-pointer"
+                          className="col-span-5 text-left hover:underline text-slate-900 dark:text-white leading-snug cursor-pointer inline-flex items-center gap-1"
                         >
+                          {kiriFav && (
+                            <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0" />
+                          )}
                           <JalurName name={m.jalurKiriName} />
                         </button>
                         <span className="col-span-1 text-center text-xs text-theme-accent">vs</span>
                         <button
                           type="button"
                           onClick={() => m.jalurKananId && openJalurDetailPage(m.jalurKananId)}
-                          className="col-span-5 text-right hover:underline text-slate-900 dark:text-white leading-snug cursor-pointer"
+                          className="col-span-5 text-right hover:underline text-slate-900 dark:text-white leading-snug cursor-pointer inline-flex items-center justify-end gap-1"
                         >
                           <JalurName name={m.jalurKananName} />
+                          {kananFav && (
+                            <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0" />
+                          )}
                         </button>
                       </div>
                       {ev && (
-                        <button
-                          type="button"
-                          onClick={() => openEventWorkspace(ev.id, m.roundNumber, m.id)}
-                          className="w-full py-1.5 text-xs font-semibold rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 cursor-pointer"
-                        >
-                          Lihat di Bagan Putaran {m.roundNumber}
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEventWorkspace(ev.id, m.roundNumber, m.id)}
+                            className="flex-1 py-1.5 text-xs font-semibold rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 cursor-pointer"
+                          >
+                            Lihat di Bagan Putaran {m.roundNumber}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSharePayload(
+                                buildMatchSharePayload(ev, m, {
+                                  useAlphabetOnly: jalurUseAlphabetOnly,
+                                  textTransform: jalurTextTransform,
+                                })
+                              )
+                            }
+                            title="Bagikan hilir ini ke WhatsApp & Media Sosial"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+                          >
+                            <Share2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                            <span>Bagikan</span>
+                          </button>
+                        </div>
                       )}
                     </div>
                   );
@@ -1155,6 +1234,26 @@ export function UserPortal({
                   ))}
                 </select>
               </div>
+
+              <button
+                type="button"
+                onClick={() => setOnlyFavJalur((p) => !p)}
+                aria-pressed={onlyFavJalur}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
+                  onlyFavJalur
+                    ? 'bg-amber-500/20 border-amber-500 text-amber-800 dark:text-amber-300'
+                    : 'bg-white dark:bg-[#0F172A] border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-amber-500'
+                }`}
+              >
+                <Star
+                  className={`w-3.5 h-3.5 ${
+                    onlyFavJalur || favoriteIds.length > 0
+                      ? 'text-amber-500 fill-amber-400'
+                      : 'text-slate-400'
+                  }`}
+                />
+                <span>Favorit ({favoriteIds.length})</span>
+              </button>
             </div>
 
             <div className="relative w-full lg:w-80">
@@ -1170,51 +1269,82 @@ export function UserPortal({
           </div>
 
           {filteredJalur.length === 0 ? (
-            <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center">
-              <Award className="w-8 h-8 text-theme-accent mx-auto mb-2" />
+            <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-2">
+              <Award className="w-8 h-8 text-theme-accent mx-auto" />
               <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                Belum ada jalur yang sesuai pencarian.
+                {onlyFavJalur
+                  ? 'Belum ada jalur favorit yang sesuai filter.'
+                  : 'Belum ada jalur yang sesuai pencarian.'}
               </p>
+              {onlyFavJalur && (
+                <button
+                  type="button"
+                  onClick={() => setOnlyFavJalur(false)}
+                  className="px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Tampilkan Semua Jalur
+                </button>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
               {filteredJalur.map((j) => {
                 const photoCnt = photosByJalur.get(j.id)?.length || 0;
                 const tukangCnt = j.daftarTukang?.length || 0;
+                const fav = isFavorite(j.id);
                 return (
-                  <button
+                  <div
                     key={j.id}
-                    type="button"
-                    onClick={() => openJalurDetailPage(j.id)}
-                    className="group text-left bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden hover:border-amber-500/70 transition-colors cursor-pointer flex flex-col"
+                    className="group relative bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden hover:border-amber-500/70 transition-colors flex flex-col"
                   >
-                    <div className="relative h-48 bg-slate-950 overflow-hidden">
-                      <SafeMediaImage
-                        src={j.fotoUrl}
-                        fallbackSrc={DEFAULT_JALUR_IMAGE}
-                        alt={j.namaJalur}
-                        variant="jalur"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent p-4 flex flex-col justify-end">
-                        <h2 className="font-display text-base sm:text-lg font-bold text-white group-hover:text-amber-300 leading-snug">
-                          <JalurName name={j.namaJalur} />
-                        </h2>
-                        <p className="text-xs text-slate-300 leading-snug mt-0.5">
-                          Desa {j.desaAsal}, Kec. {j.kecamatanAsal}
-                        </p>
-                      </div>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => toggleFavorite(j.id)}
+                      aria-label={fav ? `Hapus ${j.namaJalur} dari favorit` : `Favoritkan ${j.namaJalur}`}
+                      aria-pressed={fav}
+                      title={fav ? 'Hapus dari Jalur Favorit' : 'Tambahkan ke Jalur Favorit'}
+                      className={`absolute top-2.5 right-2.5 z-10 p-2 rounded-lg border backdrop-blur-xs transition-colors cursor-pointer ${
+                        fav
+                          ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-sm'
+                          : 'bg-black/55 text-white border-white/25 hover:bg-black/75'
+                      }`}
+                    >
+                      <Star className={`w-4 h-4 ${fav ? 'fill-slate-950' : ''}`} />
+                    </button>
 
-                    <div className="p-4 flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
-                      <span className="truncate">
-                        {tukangCnt} {(portalSettings.tukangUnitLabel || 'tukang').toLowerCase()} · {photoCnt} foto
-                      </span>
-                      <span className="font-mono font-bold text-theme-accent shrink-0 tabular-nums">
-                        {j.totalPoints} poin
-                      </span>
-                    </div>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => openJalurDetailPage(j.id)}
+                      className="text-left flex-1 flex flex-col cursor-pointer"
+                    >
+                      <div className="relative h-48 w-full bg-slate-950 overflow-hidden">
+                        <SafeMediaImage
+                          src={j.fotoUrl}
+                          fallbackSrc={DEFAULT_JALUR_IMAGE}
+                          alt={j.namaJalur}
+                          variant="jalur"
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent p-4 flex flex-col justify-end">
+                          <h2 className="font-display text-base sm:text-lg font-bold text-white group-hover:text-amber-300 leading-snug">
+                            <JalurName name={j.namaJalur} />
+                          </h2>
+                          <p className="text-xs text-slate-300 leading-snug mt-0.5">
+                            Desa {j.desaAsal}, Kec. {j.kecamatanAsal}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="w-full p-4 flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                        <span className="truncate">
+                          {tukangCnt} {(portalSettings.tukangUnitLabel || 'tukang').toLowerCase()} · {photoCnt} foto
+                        </span>
+                        <span className="font-mono font-bold text-theme-accent shrink-0 tabular-nums">
+                          {j.totalPoints} poin
+                        </span>
+                      </div>
+                    </button>
+                  </div>
                 );
               })}
             </div>
@@ -2590,14 +2720,23 @@ export function UserPortal({
             <div className="space-y-2 max-h-48 overflow-y-auto pr-0.5">
               {racingMatches.slice(0, 2).map((m) => {
                 const ev = eventMap.get(m.eventId);
+                const kiriFav = isFavorite(m.jalurKiriId);
+                const kananFav = isFavorite(m.jalurKananId);
                 return (
                   <div
                     key={m.id}
-                    className="rounded-xl border border-amber-200 dark:border-slate-700 bg-amber-50/60 dark:bg-slate-900/70 p-2.5 space-y-1.5"
+                    className={`rounded-xl border p-2.5 space-y-1.5 ${
+                      kiriFav || kananFav
+                        ? 'border-amber-500 bg-amber-100/70 dark:bg-amber-950/35'
+                        : 'border-amber-200 dark:border-slate-700 bg-amber-50/60 dark:bg-slate-900/70'
+                    }`}
                   >
                     <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="font-semibold text-theme-primary truncate">
-                        {ev?.namaIven || 'Iven Pacu'}
+                      <span className="font-semibold text-theme-primary truncate inline-flex items-center gap-1">
+                        {(kiriFav || kananFav) && (
+                          <Star className="w-3 h-3 text-amber-500 fill-amber-400 shrink-0" />
+                        )}
+                        <span className="truncate">{ev?.namaIven || 'Iven Pacu'}</span>
                       </span>
                       <span className="font-mono font-bold text-slate-700 dark:text-amber-300 shrink-0">
                         Hilir ke-{m.matchOrder}
@@ -2644,6 +2783,8 @@ export function UserPortal({
             </div>
           </aside>
         )}
+
+      <ShareModal payload={sharePayload} onClose={() => setSharePayload(null)} />
     </div>
   );
 }

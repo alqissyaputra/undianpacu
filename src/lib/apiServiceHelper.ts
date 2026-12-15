@@ -89,7 +89,7 @@ export async function resolveBearerToken(): Promise<string | null> {
   if (sessionToken && sessionToken.startsWith('pwd.')) {
     return sessionToken;
   }
-  if (auth.currentUser) {
+  if (auth?.currentUser) {
     try {
       const fresh = await auth.currentUser.getIdToken();
       if (fresh) {
@@ -116,7 +116,7 @@ export async function sqlApiRequestRaw<T>(
   if (withAuth) {
     const token = await resolveBearerToken();
     if (!token) {
-      throw new Error('Sesi login Firebase diperlukan.');
+      throw new Error('Sesi login diperlukan. Silakan masuk terlebih dahulu.');
     }
     headers.Authorization = `Bearer ${token}`;
   }
@@ -199,7 +199,11 @@ export async function sqlApiRequestRaw<T>(
     );
   }
 
-  if (method !== 'GET') {
+  if (
+    method !== 'GET' &&
+    !path.startsWith('/api/admin/google-sheets/token') &&
+    !path.startsWith('/api/admin/apps-script/')
+  ) {
     notifyDataMutated(typeof payload?.version === 'number' ? payload.version : undefined);
     if (path.startsWith('/api/admin/') && onAdminMutateHook) {
       onAdminMutateHook();

@@ -52,6 +52,7 @@ import {
   normalizePortalSettingsConfig,
 } from '../types/models.ts';
 import { buildSeedArticles, buildSeedEventsAndDraws, buildSeedJalur } from '../lib/seedData.ts';
+import { ensureDatabaseSchemaDb } from './bootstrap.ts';
 import { db } from './index.ts';
 import {
   announcements,
@@ -76,6 +77,17 @@ export class ApiError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+let postMutationSyncHook: (() => void) | null = null;
+let emptyDbHydrateHook: (() => Promise<boolean>) | null = null;
+
+export function registerPostMutationSyncHook(fn: (() => void) | null): void {
+  postMutationSyncHook = fn;
+}
+
+export function registerEmptyDbHydrateHook(fn: (() => Promise<boolean>) | null): void {
+  emptyDbHydrateHook = fn;
 }
 
 export const LIMITS = {
@@ -611,11 +623,23 @@ function formatJalurAsal(j: Pick<Jalur, 'desaAsal' | 'kecamatanAsal' | 'kabupate
 
 export async function seedInitialDataIfEmptyDb(): Promise<void> {
   try {
-    const [existingJalur, existingEvents, existingArticles] = await Promise.all([
+    await ensureDatabaseSchemaDb();
+    let [existingJalur, existingEvents, existingArticles] = await Promise.all([
       db.select({ id: jalur.id }).from(jalur).limit(1),
       db.select({ id: events.id }).from(events).limit(1),
       db.select({ id: articles.id }).from(articles).limit(1),
     ]);
+
+    if (existingJalur.length === 0 && existingEvents.length === 0 && emptyDbHydrateHook) {
+      const hydrated = await emptyDbHydrateHook().catch(() => false);
+      if (hydrated) {
+        [existingJalur, existingEvents, existingArticles] = await Promise.all([
+          db.select({ id: jalur.id }).from(jalur).limit(1),
+          db.select({ id: events.id }).from(events).limit(1),
+          db.select({ id: articles.id }).from(articles).limit(1),
+        ]);
+      }
+    }
 
     const now = Date.now();
     if (existingJalur.length === 0) {
@@ -748,7 +772,13 @@ export async function bumpDataVersion(): Promise<number> {
         },
       })
       .returning();
-    return result[0]?.version || 1;
+    const nextVer = result[0]?.version || 1;
+    try {
+      postMutationSyncHook?.();
+    } catch {
+      // Never block DB mutation return on async sync scheduling
+    }
+    return nextVer;
   } catch (error) {
     console.error('Failed to bump app version:', error);
     return 1;
@@ -1644,8 +1674,12 @@ export async function getDatabaseStatsDb(): Promise<DatabaseQuotaReport> {
       cSettings,
       exportPayload,
     ] = await Promise.all([
-      db.execute(sql`SELECT current_database() AS db_name, pg_database_size(current_database())::bigint AS total_bytes`),
-      db.execute(sql`SELECT relname AS table_name, COALESCE(pg_total_relation_size(relid), 0)::bigint AS size_bytes FROM pg_stat_user_tables`),
+      db
+        .execute(sql`SELECT current_database() AS db_name, pg_database_size(current_database())::bigint AS total_bytes`)
+        .catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
+      db
+        .execute(sql`SELECT relname AS table_name, COALESCE(pg_total_relation_size(relid), 0)::bigint AS size_bytes FROM pg_stat_user_tables`)
+        .catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
       db.select({ c: sql<number>`count(*)::int` }).from(users),
       db.select({ c: sql<number>`count(*)::int` }).from(jalur),
       db.select({ c: sql<number>`count(*)::int` }).from(jalurPhotos),

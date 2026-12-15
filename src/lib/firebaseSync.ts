@@ -14,25 +14,49 @@ import {
 } from 'firebase/firestore';
 import {
   Announcement,
+  AnnouncementCategory,
   Article,
   AuditLog,
   BOOTSTRAPPED_ADMIN_EMAIL,
+  DEFAULT_LANDING_CONFIG,
+  DEFAULT_PDF_WATERMARK_CONFIG,
+  DEFAULT_PORTAL_SETTINGS,
+  DEFAULT_SPONSOR_CONFIG,
+  DEFAULT_THEME_CONFIG,
+  EventBookingSlot,
+  EventChampionEntry,
+  EventGalleryItem,
+  EventStatus,
   Jalur,
   JalurPhoto,
   LandingConfig,
+  MatchType,
   PacuEvent,
   PacuMatch,
   PacuRound,
   PdfWatermarkConfig,
   PortalSettingsConfig,
   Prediction,
+  PredictionStatus,
   RewardRedemption,
   SponsorConfig,
   Suggestion,
+  SuggestionStatus,
   ThemeConfig,
+  TukangMember,
   UserProfile,
+  WinnerSide,
+  normalizePortalSettingsConfig,
 } from '../types/models';
-import { auth, db, formatReadableFirebaseError } from './firebase';
+import {
+  auth,
+  db,
+  firebaseEnabled,
+  formatReadableFirebaseError,
+  requireFirebaseAuth,
+  requireFirestoreDb,
+  toMillis,
+} from './firebase';
 import { isStaticDeployment, sqlApiRequestRaw } from './apiServiceHelper';
 import {
   estimateWriteUnits,
@@ -139,9 +163,10 @@ interface BatchWriteOp {
 
 async function commitBatchOps(ops: BatchWriteOp[], chunkSize = 350): Promise<void> {
   if (ops.length === 0) return;
+  const firestoreDb = requireFirestoreDb();
   for (let i = 0; i < ops.length; i += chunkSize) {
     const chunk = ops.slice(i, i + chunkSize);
-    const batch: WriteBatch = writeBatch(db);
+    const batch: WriteBatch = writeBatch(firestoreDb);
     let chunkWriteUnits = 0;
     for (const op of chunk) {
       chunkWriteUnits += estimateWriteUnits(op.data);
@@ -161,6 +186,7 @@ async function loadExistingDocsMeta(
   scanLimit = 600
 ): Promise<Map<string, Record<string, unknown>>> {
   const map = new Map<string, Record<string, unknown>>();
+  if (!db) return map;
   try {
     const snap = await getDocs(query(collection(db, collectionName), limit(scanLimit)));
     trackFirestoreReadUnits(Math.max(1, snap.size));
@@ -183,7 +209,34 @@ export async function checkFirebaseSyncHealth(expectedCounts?: {
   matches?: number;
   users?: number;
 }): Promise<FirebaseHealthReport> {
-  const curUser = auth.currentUser;
+  if (!firebaseEnabled || !db) {
+    return {
+      portalSettingsExists: false,
+      adminDocExists: false,
+      firestoreCounts: {
+        users: 0,
+        admins: 0,
+        jalur: 0,
+        jalurPhotos: 0,
+        events: 0,
+        rounds: 0,
+        matches: 0,
+        announcements: 0,
+        articles: 0,
+        suggestions: 0,
+        predictions: 0,
+        rewardRedemptions: 0,
+        auditLogs: 0,
+        appSettings: 0,
+      },
+      totalFirestoreDocs: 0,
+      needsSync: false,
+      reason: 'Mode Hostinger Standalone aktif (Firebase dinonaktifkan).',
+    };
+  }
+
+  const firestoreDb = db;
+  const curUser = auth?.currentUser ?? null;
   const uid = curUser?.uid;
 
   const [
@@ -204,22 +257,22 @@ export async function checkFirebaseSyncHealth(expectedCounts?: {
     logsCountSnap,
     settingsCountSnap,
   ] = await Promise.all([
-    getDoc(doc(db, 'app_settings', 'portal')).catch(() => null),
-    uid ? getDoc(doc(db, 'admins', uid)).catch(() => null) : Promise.resolve(null),
-    getCountFromServer(collection(db, 'users')).catch(() => null),
-    getCountFromServer(collection(db, 'admins')).catch(() => null),
-    getCountFromServer(collection(db, 'jalur')).catch(() => null),
-    getCountFromServer(collection(db, 'jalur_photos')).catch(() => null),
-    getCountFromServer(collection(db, 'events')).catch(() => null),
-    getCountFromServer(collection(db, 'rounds')).catch(() => null),
-    getCountFromServer(collection(db, 'matches')).catch(() => null),
-    getCountFromServer(collection(db, 'announcements')).catch(() => null),
-    getCountFromServer(collection(db, 'articles')).catch(() => null),
-    getCountFromServer(collection(db, 'suggestions')).catch(() => null),
-    getCountFromServer(collection(db, 'predictions')).catch(() => null),
-    getCountFromServer(collection(db, 'reward_redemptions')).catch(() => null),
-    getCountFromServer(collection(db, 'audit_logs')).catch(() => null),
-    getCountFromServer(collection(db, 'app_settings')).catch(() => null),
+    getDoc(doc(firestoreDb, 'app_settings', 'portal')).catch(() => null),
+    uid ? getDoc(doc(firestoreDb, 'admins', uid)).catch(() => null) : Promise.resolve(null),
+    getCountFromServer(collection(firestoreDb, 'users')).catch(() => null),
+    getCountFromServer(collection(firestoreDb, 'admins')).catch(() => null),
+    getCountFromServer(collection(firestoreDb, 'jalur')).catch(() => null),
+    getCountFromServer(collection(firestoreDb, 'jalur_photos')).catch(() => null),
+    getCountFromServer(collection(firestoreDb, 'events')).catch(() => null),
+    getCountFromServer(collection(firestoreDb, 'rounds')).catch(() => null),
+    getCountFromServer(collection(firestoreDb, 'matches')).catch(() => null),
+    getCountFromServer(collection(firestoreDb, 'announcements')).catch(() => null),
+    getCountFromServer(collection(firestoreDb, 'articles')).catch(() => null),
+    getCountFromServer(collection(firestoreDb, 'suggestions')).catch(() => null),
+    getCountFromServer(collection(firestoreDb, 'predictions')).catch(() => null),
+    getCountFromServer(collection(firestoreDb, 'reward_redemptions')).catch(() => null),
+    getCountFromServer(collection(firestoreDb, 'audit_logs')).catch(() => null),
+    getCountFromServer(collection(firestoreDb, 'app_settings')).catch(() => null),
   ]);
 
   const portalSettingsExists = Boolean(portalSnap?.exists());
@@ -305,17 +358,19 @@ export async function syncExportPayloadToFirestore(
   exported: FirebaseExportPayload,
   onProgress?: (stage: string) => void
 ): Promise<FirebaseSyncSummary> {
-  const fbUser = auth.currentUser;
+  const firestoreDb = requireFirestoreDb();
+  const fbAuth = requireFirebaseAuth();
+  const fbUser = fbAuth.currentUser;
   if (!fbUser || !fbUser.emailVerified) {
-    throw new Error('Login Administrator Firebase terverifikasi diperlukan untuk sinkronisasi.');
+    throw new Error('Login Administrator Google terverifikasi diperlukan untuk sinkronisasi.');
   }
 
   onProgress?.('Memeriksa otorisasi Administrator di Firebase...');
-  const adminRef = doc(db, 'admins', fbUser.uid);
+  const adminRef = doc(firestoreDb, 'admins', fbUser.uid);
   const adminSnap = await getDoc(adminRef).catch(() => null);
   trackFirestoreReadUnits(1);
   if (!adminSnap?.exists()) {
-    const batch = writeBatch(db);
+    const batch = writeBatch(firestoreDb);
     batch.set(adminRef, {
       uid: fbUser.uid,
       email: (fbUser.email || BOOTSTRAPPED_ADMIN_EMAIL).trim().toLowerCase(),
@@ -339,7 +394,7 @@ export async function syncExportPayloadToFirestore(
     ];
     await commitBatchOps(
       settingsEntries.map((item) => ({
-        ref: doc(db, 'app_settings', item.key),
+        ref: doc(firestoreDb, 'app_settings', item.key),
         mode: 'set',
         data: {
           settingKey: item.key,
@@ -373,7 +428,7 @@ export async function syncExportPayloadToFirestore(
       const prev = existingUsers.get(uid);
       if (prev) {
         userOps.push({
-          ref: doc(db, 'users', uid),
+          ref: doc(firestoreDb, 'users', uid),
           mode: 'update',
           data: {
             displayName: ensureMinLen(u.displayName, 1, SCHEMA_LIMITS.DISPLAY_NAME_MAX, 'Pengguna'),
@@ -390,7 +445,7 @@ export async function syncExportPayloadToFirestore(
         });
       } else {
         userOps.push({
-          ref: doc(db, 'users', uid),
+          ref: doc(firestoreDb, 'users', uid),
           mode: 'set',
           data: {
             uid,
@@ -412,7 +467,7 @@ export async function syncExportPayloadToFirestore(
 
       if (role === 'admin' && !existingAdmins.has(uid)) {
         adminOps.push({
-          ref: doc(db, 'admins', uid),
+          ref: doc(firestoreDb, 'admins', uid),
           mode: 'set',
           data: {
             uid,
@@ -453,10 +508,10 @@ export async function syncExportPayloadToFirestore(
         updatedAt: serverTimestamp(),
       };
       if (prev) {
-        jalurOps.push({ ref: doc(db, 'jalur', id), mode: 'update', data: common });
+        jalurOps.push({ ref: doc(firestoreDb, 'jalur', id), mode: 'update', data: common });
       } else {
         jalurOps.push({
-          ref: doc(db, 'jalur', id),
+          ref: doc(firestoreDb, 'jalur', id),
           mode: 'set',
           data: {
             ...common,
@@ -501,10 +556,10 @@ export async function syncExportPayloadToFirestore(
         updatedAt: serverTimestamp(),
       };
       if (prev) {
-        eventOps.push({ ref: doc(db, 'events', id), mode: 'update', data: common });
+        eventOps.push({ ref: doc(firestoreDb, 'events', id), mode: 'update', data: common });
       } else {
         eventOps.push({
-          ref: doc(db, 'events', id),
+          ref: doc(firestoreDb, 'events', id),
           mode: 'set',
           data: {
             ...common,
@@ -534,10 +589,10 @@ export async function syncExportPayloadToFirestore(
         updatedAt: serverTimestamp(),
       };
       if (prev) {
-        roundOps.push({ ref: doc(db, 'rounds', id), mode: 'update', data: common });
+        roundOps.push({ ref: doc(firestoreDb, 'rounds', id), mode: 'update', data: common });
       } else {
         roundOps.push({
-          ref: doc(db, 'rounds', id),
+          ref: doc(firestoreDb, 'rounds', id),
           mode: 'set',
           data: {
             ...common,
@@ -586,10 +641,10 @@ export async function syncExportPayloadToFirestore(
         updatedAt: serverTimestamp(),
       };
       if (prev) {
-        matchOps.push({ ref: doc(db, 'matches', id), mode: 'update', data: common });
+        matchOps.push({ ref: doc(firestoreDb, 'matches', id), mode: 'update', data: common });
       } else {
         matchOps.push({
-          ref: doc(db, 'matches', id),
+          ref: doc(firestoreDb, 'matches', id),
           mode: 'set',
           data: {
             ...common,
@@ -632,7 +687,7 @@ export async function syncExportPayloadToFirestore(
       const prev = existingPhotos.get(id);
       if (prev) {
         photoOps.push({
-          ref: doc(db, 'jalur_photos', id),
+          ref: doc(firestoreDb, 'jalur_photos', id),
           mode: 'update',
           data: {
             imageUrl: sanitizeString(p.imageUrl, SCHEMA_LIMITS.IMAGE_URL_MAX),
@@ -643,7 +698,7 @@ export async function syncExportPayloadToFirestore(
         });
       } else {
         photoOps.push({
-          ref: doc(db, 'jalur_photos', id),
+          ref: doc(firestoreDb, 'jalur_photos', id),
           mode: 'set',
           data: {
             jalurId,
@@ -671,10 +726,10 @@ export async function syncExportPayloadToFirestore(
         updatedAt: serverTimestamp(),
       };
       if (prev) {
-        annOps.push({ ref: doc(db, 'announcements', id), mode: 'update', data: common });
+        annOps.push({ ref: doc(firestoreDb, 'announcements', id), mode: 'update', data: common });
       } else {
         annOps.push({
-          ref: doc(db, 'announcements', id),
+          ref: doc(firestoreDb, 'announcements', id),
           mode: 'set',
           data: {
             ...common,
@@ -701,10 +756,10 @@ export async function syncExportPayloadToFirestore(
         updatedAt: serverTimestamp(),
       };
       if (prev) {
-        articleOps.push({ ref: doc(db, 'articles', id), mode: 'update', data: common });
+        articleOps.push({ ref: doc(firestoreDb, 'articles', id), mode: 'update', data: common });
       } else {
         articleOps.push({
-          ref: doc(db, 'articles', id),
+          ref: doc(firestoreDb, 'articles', id),
           mode: 'set',
           data: {
             ...common,
@@ -724,7 +779,7 @@ export async function syncExportPayloadToFirestore(
       const status = ['Baru', 'Dibaca', 'Selesai'].includes(s.status) ? s.status : 'Baru';
       if (prev) {
         suggOps.push({
-          ref: doc(db, 'suggestions', id),
+          ref: doc(firestoreDb, 'suggestions', id),
           mode: 'update',
           data: {
             status,
@@ -735,7 +790,7 @@ export async function syncExportPayloadToFirestore(
         });
       } else {
         suggOps.push({
-          ref: doc(db, 'suggestions', id),
+          ref: doc(firestoreDb, 'suggestions', id),
           mode: 'set',
           data: {
             userId: sanitizeDocId(s.userId, fbUser.uid),
@@ -760,7 +815,7 @@ export async function syncExportPayloadToFirestore(
       const pointsAwarded = Math.max(0, Math.min(1000, Math.round(Number(p.pointsAwarded) || 0)));
       if (prev) {
         predOps.push({
-          ref: doc(db, 'predictions', id),
+          ref: doc(firestoreDb, 'predictions', id),
           mode: 'update',
           data: {
             predictedJalurId: sanitizeDocId(p.predictedJalurId, 'jalur'),
@@ -772,7 +827,7 @@ export async function syncExportPayloadToFirestore(
         });
       } else {
         predOps.push({
-          ref: doc(db, 'predictions', id),
+          ref: doc(firestoreDb, 'predictions', id),
           mode: 'set',
           data: {
             userId: sanitizeDocId(p.userId, fbUser.uid),
@@ -796,7 +851,7 @@ export async function syncExportPayloadToFirestore(
       if (!id) continue;
       if (existingRedemptions.has(id)) continue;
       redemptionOps.push({
-        ref: doc(db, 'reward_redemptions', id),
+        ref: doc(firestoreDb, 'reward_redemptions', id),
         mode: 'set',
         data: {
           userId: sanitizeDocId(r.userId, fbUser.uid),
@@ -815,7 +870,7 @@ export async function syncExportPayloadToFirestore(
       const id = sanitizeDocId(l.id, '');
       if (!id || existingLogs.has(id)) continue;
       logOps.push({
-        ref: doc(db, 'audit_logs', id),
+        ref: doc(firestoreDb, 'audit_logs', id),
         mode: 'set',
         data: {
           actorId: sanitizeDocId(l.actorId, fbUser.uid),
@@ -864,7 +919,363 @@ export async function syncExportPayloadToFirestore(
   };
 }
 
+export async function pullAllDataFromFirestore(
+  onProgress?: (stage: string) => void
+): Promise<FirebaseExportPayload> {
+  const firestoreDb = requireFirestoreDb();
+  const fbUser = auth?.currentUser;
+  if (!fbUser || !fbUser.emailVerified) {
+    throw new Error('Silakan masuk dengan akun Google Administrator untuk menarik seluruh data dari Firestore.');
+  }
+
+  onProgress?.('Menarik seluruh koleksi data dari Firebase Firestore...');
+  const [
+    usersSnap,
+    jalurSnap,
+    photosSnap,
+    eventsSnap,
+    roundsSnap,
+    matchesSnap,
+    annSnap,
+    articlesSnap,
+    suggSnap,
+    predSnap,
+    redempSnap,
+    logsSnap,
+    settingsSnap,
+  ] = await Promise.all([
+    getDocs(query(collection(firestoreDb, 'users'), limit(1000))),
+    getDocs(query(collection(firestoreDb, 'jalur'), limit(1000))),
+    getDocs(query(collection(firestoreDb, 'jalur_photos'), limit(1500))),
+    getDocs(query(collection(firestoreDb, 'events'), limit(500))),
+    getDocs(query(collection(firestoreDb, 'rounds'), limit(1000))),
+    getDocs(query(collection(firestoreDb, 'matches'), limit(2500))),
+    getDocs(query(collection(firestoreDb, 'announcements'), limit(500))),
+    getDocs(query(collection(firestoreDb, 'articles'), limit(500))),
+    getDocs(query(collection(firestoreDb, 'suggestions'), limit(1000))),
+    getDocs(query(collection(firestoreDb, 'predictions'), limit(2500))),
+    getDocs(query(collection(firestoreDb, 'reward_redemptions'), limit(1000))),
+    getDocs(query(collection(firestoreDb, 'audit_logs'), limit(1000))),
+    getDocs(query(collection(firestoreDb, 'app_settings'), limit(20))),
+  ]);
+
+  const totalRead =
+    usersSnap.size +
+    jalurSnap.size +
+    photosSnap.size +
+    eventsSnap.size +
+    roundsSnap.size +
+    matchesSnap.size +
+    annSnap.size +
+    articlesSnap.size +
+    suggSnap.size +
+    predSnap.size +
+    redempSnap.size +
+    logsSnap.size +
+    settingsSnap.size;
+  trackFirestoreReadUnits(Math.max(1, totalRead));
+
+  onProgress?.('Memformat ulang dokumen Firestore ke paket migrasi Hostinger...');
+
+  const settingsMap = new Map<string, Record<string, unknown>>();
+  for (const d of settingsSnap.docs) {
+    const raw = d.data() as { payload?: Record<string, unknown>; updatedAt?: unknown };
+    settingsMap.set(d.id, {
+      ...(raw.payload || {}),
+      updatedAt: toMillis(raw.updatedAt),
+    });
+  }
+
+  const usersList: UserProfile[] = usersSnap.docs.map((docSnap) => {
+    const d = docSnap.data() as Record<string, unknown>;
+    return {
+      uid: typeof d.uid === 'string' ? d.uid : docSnap.id,
+      displayName: typeof d.displayName === 'string' ? d.displayName : 'Pengguna',
+      email: typeof d.email === 'string' ? d.email : '',
+      photoURL: typeof d.photoURL === 'string' ? d.photoURL : '',
+      department: typeof d.department === 'string' ? d.department : '',
+      phone: typeof d.phone === 'string' ? d.phone : '',
+      role: d.role === 'admin' ? 'admin' : 'user',
+      status: d.status === 'suspended' ? 'suspended' : 'active',
+      approvalStatus:
+        d.approvalStatus === 'approved' || d.approvalStatus === 'rejected'
+          ? d.approvalStatus
+          : 'pending',
+      points: typeof d.points === 'number' ? d.points : 0,
+      badges: Array.isArray(d.badges) ? d.badges.filter((b): b is string => typeof b === 'string') : [],
+      passwordResetRequestedAt: null,
+      createdAt: toMillis(d.createdAt),
+      updatedAt: toMillis(d.updatedAt),
+    };
+  });
+
+  const jalurList: Jalur[] = jalurSnap.docs.map((docSnap) => {
+    const d = docSnap.data() as Record<string, unknown>;
+    const rawTukang = Array.isArray(d.daftarTukang) ? d.daftarTukang : [];
+    const daftarTukang: TukangMember[] = rawTukang
+      .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
+      .map((t) => ({
+        nama: String(t.nama || ''),
+        peran: String(t.peran || 'Anggota'),
+      }))
+      .filter((t) => t.nama.length > 0);
+    return {
+      id: docSnap.id,
+      namaJalur: String(d.namaJalur || ''),
+      desaAsal: String(d.desaAsal || ''),
+      kecamatanAsal: String(d.kecamatanAsal || ''),
+      kabupatenAsal: String(d.kabupatenAsal || ''),
+      alamatSingkat: typeof d.alamatSingkat === 'string' ? d.alamatSingkat : '',
+      fotoUrl: typeof d.fotoUrl === 'string' ? d.fotoUrl : '',
+      daftarTukang,
+      totalPoints: typeof d.totalPoints === 'number' ? d.totalPoints : 0,
+      totalWins: typeof d.totalWins === 'number' ? d.totalWins : 0,
+      totalEvents: typeof d.totalEvents === 'number' ? d.totalEvents : 0,
+      createdBy: String(d.createdBy || ''),
+      createdAt: toMillis(d.createdAt),
+      updatedAt: toMillis(d.updatedAt),
+    };
+  });
+
+  const jalurPhotosList: JalurPhoto[] = photosSnap.docs.map((docSnap) => {
+    const d = docSnap.data() as Record<string, unknown>;
+    return {
+      id: docSnap.id,
+      jalurId: String(d.jalurId || ''),
+      imageUrl: String(d.imageUrl || ''),
+      caption: String(d.caption || ''),
+      uploadedBy: String(d.uploadedBy || ''),
+      uploadedByName: typeof d.uploadedByName === 'string' ? d.uploadedByName : '',
+      approvalStatus:
+        d.approvalStatus === 'pending' || d.approvalStatus === 'rejected'
+          ? d.approvalStatus
+          : 'approved',
+      createdAt: toMillis(d.createdAt),
+    };
+  });
+
+  const eventsList: PacuEvent[] = eventsSnap.docs.map((docSnap) => {
+    const d = docSnap.data() as Record<string, unknown>;
+    return {
+      id: docSnap.id,
+      namaIven: String(d.namaIven || ''),
+      lokasi: String(d.lokasi || ''),
+      tanggalMulai: String(d.tanggalMulai || ''),
+      tanggalSelesai: typeof d.tanggalSelesai === 'string' ? d.tanggalSelesai : String(d.tanggalMulai || ''),
+      fotoUrl: typeof d.fotoUrl === 'string' ? d.fotoUrl : '',
+      description: typeof d.description === 'string' ? d.description : '',
+      estimatedJalurCount: typeof d.estimatedJalurCount === 'number' ? d.estimatedJalurCount : 0,
+      bookingSlots: Array.isArray(d.bookingSlots) ? (d.bookingSlots as EventBookingSlot[]) : [],
+      eventGallery: Array.isArray(d.eventGallery) ? (d.eventGallery as EventGalleryItem[]) : [],
+      champions: Array.isArray(d.champions) ? (d.champions as EventChampionEntry[]) : [],
+      streamUrl: typeof d.streamUrl === 'string' ? d.streamUrl : '',
+      winPoints: typeof d.winPoints === 'number' ? d.winPoints : 10,
+      status: (['Akan Datang', 'Berlangsung', 'Selesai'].includes(String(d.status))
+        ? d.status
+        : 'Akan Datang') as EventStatus,
+      currentRound: typeof d.currentRound === 'number' ? d.currentRound : 1,
+      participantIds: Array.isArray(d.participantIds)
+        ? d.participantIds.filter((x): x is string => typeof x === 'string')
+        : [],
+      championJalurId: typeof d.championJalurId === 'string' ? d.championJalurId : '',
+      championJalurName: typeof d.championJalurName === 'string' ? d.championJalurName : '',
+      predictionsClosed: Boolean(d.predictionsClosed),
+      predictionsCloseAt:
+        typeof d.predictionsCloseAt === 'number' && Number.isFinite(d.predictionsCloseAt)
+          ? d.predictionsCloseAt
+          : null,
+      createdBy: String(d.createdBy || ''),
+      createdAt: toMillis(d.createdAt),
+      updatedAt: toMillis(d.updatedAt),
+    };
+  });
+
+  const roundsList: PacuRound[] = roundsSnap.docs.map((docSnap) => {
+    const d = docSnap.data() as Record<string, unknown>;
+    return {
+      id: docSnap.id,
+      eventId: String(d.eventId || ''),
+      dayNumber: typeof d.dayNumber === 'number' ? d.dayNumber : 1,
+      roundNumber: typeof d.roundNumber === 'number' ? d.roundNumber : 1,
+      roundName: String(d.roundName || ''),
+      targetJalurCount: typeof d.targetJalurCount === 'number' ? d.targetJalurCount : 0,
+      createdAt: toMillis(d.createdAt),
+      updatedAt: toMillis(d.updatedAt),
+    };
+  });
+
+  const matchesList: PacuMatch[] = matchesSnap.docs.map((docSnap) => {
+    const d = docSnap.data() as Record<string, unknown>;
+    return {
+      id: docSnap.id,
+      eventId: String(d.eventId || ''),
+      roundId: String(d.roundId || ''),
+      roundNumber: typeof d.roundNumber === 'number' ? d.roundNumber : 1,
+      matchOrder: typeof d.matchOrder === 'number' ? d.matchOrder : 1,
+      jalurKiriId: typeof d.jalurKiriId === 'string' ? d.jalurKiriId : '',
+      jalurKiriName: typeof d.jalurKiriName === 'string' ? d.jalurKiriName : '',
+      jalurKiriAsal: typeof d.jalurKiriAsal === 'string' ? d.jalurKiriAsal : '',
+      jalurKananId: typeof d.jalurKananId === 'string' ? d.jalurKananId : '',
+      jalurKananName: typeof d.jalurKananName === 'string' ? d.jalurKananName : '',
+      jalurKananAsal: typeof d.jalurKananAsal === 'string' ? d.jalurKananAsal : '',
+      isBay: Boolean(d.isBay),
+      isRacing: Boolean(d.isRacing),
+      matchType:
+        d.matchType === 'final_segitiga' ||
+        d.matchType === 'perebutan_juara_2' ||
+        d.matchType === 'perebutan_juara_3_4' ||
+        d.matchType === 'perebutan_juara_3_4_cabut_undi'
+          ? (d.matchType as MatchType)
+          : 'regular',
+      winnerSide: (['kiri', 'kanan', 'bay', 'none'].includes(String(d.winnerSide))
+        ? d.winnerSide
+        : 'none') as WinnerSide,
+      winnerJalurId: typeof d.winnerJalurId === 'string' ? d.winnerJalurId : '',
+      winnerJalurName: typeof d.winnerJalurName === 'string' ? d.winnerJalurName : '',
+      keterangan: typeof d.keterangan === 'string' ? d.keterangan : '',
+      createdAt: toMillis(d.createdAt),
+      updatedAt: toMillis(d.updatedAt),
+    };
+  });
+
+  const announcementsList: Announcement[] = annSnap.docs.map((docSnap) => {
+    const d = docSnap.data() as Record<string, unknown>;
+    return {
+      id: docSnap.id,
+      title: String(d.title || ''),
+      content: String(d.content || ''),
+      category: (['Umum', 'Keamanan', 'Pemeliharaan', 'Kebijakan'].includes(String(d.category))
+        ? d.category
+        : 'Umum') as AnnouncementCategory,
+      authorId: String(d.authorId || ''),
+      authorName: String(d.authorName || ''),
+      published: d.published !== false,
+      createdAt: toMillis(d.createdAt),
+      updatedAt: toMillis(d.updatedAt),
+    };
+  });
+
+  const articlesList: Article[] = articlesSnap.docs.map((docSnap) => {
+    const d = docSnap.data() as Record<string, unknown>;
+    return {
+      id: docSnap.id,
+      title: String(d.title || ''),
+      category: String(d.category || 'Berita'),
+      summary: String(d.summary || ''),
+      content: String(d.content || ''),
+      imageUrl: typeof d.imageUrl === 'string' ? d.imageUrl : '',
+      authorId: String(d.authorId || ''),
+      authorName: String(d.authorName || ''),
+      published: d.published !== false,
+      createdAt: toMillis(d.createdAt),
+      updatedAt: toMillis(d.updatedAt),
+    };
+  });
+
+  const suggestionsList: Suggestion[] = suggSnap.docs.map((docSnap) => {
+    const d = docSnap.data() as Record<string, unknown>;
+    return {
+      id: docSnap.id,
+      userId: String(d.userId || ''),
+      userName: String(d.userName || 'Pengguna'),
+      userEmail: String(d.userEmail || ''),
+      subject: String(d.subject || ''),
+      message: String(d.message || ''),
+      status: (['Baru', 'Dibaca', 'Selesai'].includes(String(d.status))
+        ? d.status
+        : 'Baru') as SuggestionStatus,
+      createdAt: toMillis(d.createdAt),
+      updatedAt: toMillis(d.updatedAt),
+    };
+  });
+
+  const predictionsList: Prediction[] = predSnap.docs.map((docSnap) => {
+    const d = docSnap.data() as Record<string, unknown>;
+    return {
+      id: docSnap.id,
+      userId: String(d.userId || ''),
+      userName: String(d.userName || 'Pengguna'),
+      eventId: String(d.eventId || ''),
+      matchId: String(d.matchId || ''),
+      predictedJalurId: String(d.predictedJalurId || ''),
+      predictedJalurName: String(d.predictedJalurName || ''),
+      status: (['pending', 'won', 'lost'].includes(String(d.status))
+        ? d.status
+        : 'pending') as PredictionStatus,
+      pointsAwarded: typeof d.pointsAwarded === 'number' ? d.pointsAwarded : 0,
+      createdAt: toMillis(d.createdAt),
+      updatedAt: toMillis(d.updatedAt),
+    };
+  });
+
+  const redemptionsList: RewardRedemption[] = redempSnap.docs.map((docSnap) => {
+    const d = docSnap.data() as Record<string, unknown>;
+    return {
+      id: docSnap.id,
+      userId: String(d.userId || ''),
+      userName: String(d.userName || 'Pengguna'),
+      rewardId: String(d.rewardId || ''),
+      rewardTitle: String(d.rewardTitle || 'Hadiah'),
+      costPoints: typeof d.costPoints === 'number' ? d.costPoints : 0,
+      status: String(d.status || 'Diproses'),
+      createdAt: toMillis(d.createdAt),
+    };
+  });
+
+  const logsList: AuditLog[] = logsSnap.docs.map((docSnap) => {
+    const d = docSnap.data() as Record<string, unknown>;
+    return {
+      id: docSnap.id,
+      actorId: String(d.actorId || ''),
+      actorName: String(d.actorName || 'Admin'),
+      action: String(d.action || ''),
+      targetId: String(d.targetId || ''),
+      targetLabel: String(d.targetLabel || ''),
+      details: String(d.details || ''),
+      createdAt: toMillis(d.createdAt),
+    };
+  });
+
+  return {
+    version: 1,
+    users: usersList,
+    jalur: jalurList,
+    jalurPhotos: jalurPhotosList,
+    events: eventsList,
+    rounds: roundsList,
+    matches: matchesList,
+    announcements: announcementsList,
+    suggestions: suggestionsList,
+    articles: articlesList,
+    predictions: predictionsList,
+    rewardRedemptions: redemptionsList,
+    auditLogs: logsList,
+    appSettings: {
+      landing: {
+        ...DEFAULT_LANDING_CONFIG,
+        ...(settingsMap.get('landing') as Partial<LandingConfig> | undefined),
+      },
+      watermark: {
+        ...DEFAULT_PDF_WATERMARK_CONFIG,
+        ...(settingsMap.get('watermark') as Partial<PdfWatermarkConfig> | undefined),
+      },
+      sponsor: {
+        ...DEFAULT_SPONSOR_CONFIG,
+        ...(settingsMap.get('sponsor') as Partial<SponsorConfig> | undefined),
+      },
+      theme: {
+        ...DEFAULT_THEME_CONFIG,
+        ...(settingsMap.get('theme') as Partial<ThemeConfig> | undefined),
+      },
+      portal: normalizePortalSettingsConfig(
+        settingsMap.get('portal') as Partial<PortalSettingsConfig> | undefined
+      ),
+    },
+  };
+}
+
 export async function autoSyncMissingFirebaseDataIfNeeded(): Promise<FirebaseSyncSummary | null> {
+  if (!firebaseEnabled || !auth || !db) return null;
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.emailVerified || isStaticDeployment()) return null;
   if (autoSyncAttemptedUid === fbUser.uid) return null;
@@ -891,6 +1302,7 @@ let backgroundSyncTimer: ReturnType<typeof setTimeout> | null = null;
  * agar jika ada perubahan dari panel Admin, Firebase ikut ter-update otomatis (termasuk memulihkan file terhapus).
  */
 export function scheduleAdminBackgroundFirebaseSync(delayMs = 1200): void {
+  if (!firebaseEnabled || !auth || !db) return;
   if (typeof window === 'undefined' || isStaticDeployment()) return;
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.emailVerified) return;
@@ -900,7 +1312,7 @@ export function scheduleAdminBackgroundFirebaseSync(delayMs = 1200): void {
   }
   backgroundSyncTimer = setTimeout(() => {
     backgroundSyncTimer = null;
-    if (!auth.currentUser?.emailVerified) return;
+    if (!auth?.currentUser?.emailVerified) return;
     void syncAllDataToFirebase().catch((err) => {
       console.warn('Background Firebase sync warning:', formatReadableFirebaseError(err));
     });

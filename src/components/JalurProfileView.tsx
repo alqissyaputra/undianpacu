@@ -13,22 +13,28 @@ import {
   MapPin,
   Medal,
   Plus,
+  Share2,
+  Star,
   Swords,
   Trophy,
   Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useFavorites } from '../context/FavoritesContext';
+import { useTheme } from '../context/ThemeContext';
 import {
   fetchJalurMatches,
   fetchPublicJalurMatches,
   submitUserJalurPhoto,
 } from '../lib/apiService';
 import { formatDateShort, formatEventDateRange } from '../lib/format';
+import { buildJalurSharePayload, SharePayload } from '../lib/shareUtils';
 import { DEFAULT_PORTAL_SETTINGS, Jalur, JalurPhoto, PacuEvent, PacuMatch } from '../types/models';
 import { ImagePickerField } from './ImagePickerField';
 import { JalurName } from './JalurName';
 import { DEFAULT_EVENT_IMAGE, DEFAULT_JALUR_IMAGE, SafeMediaImage } from './SafeMediaImage';
+import { ShareModal } from './ShareModal';
 
 interface JalurProfileViewProps {
   jalur: Jalur;
@@ -58,10 +64,14 @@ export function JalurProfileView({
   onPhotoUploaded,
 }: JalurProfileViewProps) {
   const { authReady, user, isApproved, syncVersion, publicPortal } = useAuth();
+  const { isFavorite, toggleFavorite } = useFavorites();
+  const { jalurUseAlphabetOnly, jalurTextTransform } = useTheme();
   const portalSettings = publicPortal?.portalSettings || DEFAULT_PORTAL_SETTINGS;
   const [fetchedMatches, setFetchedMatches] = useState<PacuMatch[]>([]);
   const [loadingMatches, setLoadingMatches] = useState(true);
   const [lightboxPhoto, setLightboxPhoto] = useState<JalurPhoto | null>(null);
+  const [sharePayload, setSharePayload] = useState<SharePayload | null>(null);
+  const favorited = isFavorite(jalur.id);
 
   // User Gallery Upload Modal (#2)
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
@@ -248,16 +258,57 @@ export function JalurProfileView({
 
   return (
     <div className="space-y-6">
-      {/* Back Bar */}
+      {/* Back & Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-        >
-          <ArrowLeft className="w-4 h-4 text-theme-accent" />
-          <span>Kembali</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4 text-theme-accent" />
+            <span>Kembali</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => toggleFavorite(jalur.id)}
+            aria-pressed={favorited}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
+              favorited
+                ? 'bg-amber-500/20 border-amber-500 text-amber-800 dark:text-amber-300'
+                : 'bg-white dark:bg-[#0F172A] border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-amber-500'
+            }`}
+          >
+            <Star
+              className={`w-4 h-4 shrink-0 ${
+                favorited ? 'text-amber-500 fill-amber-400' : 'text-amber-500'
+              }`}
+            />
+            <span>{favorited ? 'Jalur Favorit' : 'Favoritkan'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setSharePayload(
+                buildJalurSharePayload(jalur, {
+                  rankNumber,
+                  juara1Count: podiumStats.juara1,
+                  winRate: recordStats.winRate,
+                  typo: {
+                    useAlphabetOnly: jalurUseAlphabetOnly,
+                    textTransform: jalurTextTransform,
+                  },
+                })
+              )
+            }
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <Share2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>Bagikan</span>
+          </button>
+        </div>
 
         {rankNumber && (
           <span className="text-xs font-mono font-bold text-theme-accent tabular-nums">
@@ -896,6 +947,8 @@ export function JalurProfileView({
           </div>
         </div>
       )}
+
+      <ShareModal payload={sharePayload} onClose={() => setSharePayload(null)} />
     </div>
   );
 }

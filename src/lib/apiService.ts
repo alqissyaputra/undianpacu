@@ -397,6 +397,7 @@ export interface AdminStatusResponse {
   adminName?: string;
   needsBootstrap: boolean;
   envOverrideActive: boolean;
+  firebaseAuthEnabled?: boolean;
 }
 
 export interface PasswordAuthResponse {
@@ -2284,3 +2285,103 @@ export async function restoreAdminDatabaseBackup(
   };
 }
 
+// --- Google Sheets & Apps Script Auto-Sync API ---
+
+export interface AppsScriptPublicStatus {
+  enabled: boolean;
+  scriptUrl: string;
+  envWebhookActive: boolean;
+  envSecretActive: boolean;
+  hasSecret: boolean;
+  spreadsheetId: string;
+  spreadsheetUrl: string;
+  autoHydrateOnEmpty: boolean;
+  lastSyncedAt: number | null;
+  lastSyncStatus: 'idle' | 'syncing' | 'ok' | 'error';
+  lastSyncMessage: string | null;
+  lastSyncedCounts: Record<string, number> | null;
+  syncInFlight: boolean;
+}
+
+export async function fetchAppsScriptStatus(): Promise<AppsScriptPublicStatus> {
+  return sqlApiRequest<AppsScriptPublicStatus>('GET', '/api/admin/apps-script/status');
+}
+
+export async function saveAppsScriptConfig(input: {
+  enabled?: boolean;
+  scriptUrl?: string;
+  secretToken?: string;
+  clearSecret?: boolean;
+  spreadsheetId?: string;
+  spreadsheetUrl?: string;
+  autoHydrateOnEmpty?: boolean;
+}): Promise<AppsScriptPublicStatus> {
+  return sqlApiRequest<AppsScriptPublicStatus>('PUT', '/api/admin/apps-script/config', input);
+}
+
+export async function testAppsScriptConnection(input?: {
+  scriptUrl?: string;
+  secretToken?: string;
+}): Promise<{
+  ok: true;
+  spreadsheetId: string;
+  spreadsheetName: string;
+  spreadsheetUrl: string;
+  tabs: string[];
+  status: AppsScriptPublicStatus;
+}> {
+  return sqlApiRequest('POST', '/api/admin/apps-script/test', input || {});
+}
+
+export async function triggerAppsScriptSyncNow(): Promise<{
+  ok: true;
+  status: AppsScriptPublicStatus;
+  counts: Record<string, number>;
+}> {
+  return sqlApiRequest('POST', '/api/admin/apps-script/sync-now');
+}
+
+export async function pullAndRestoreFromAppsScript(): Promise<{
+  ok: true;
+  result: DatabaseRestoreResult;
+  status: AppsScriptPublicStatus;
+}> {
+  const res = await sqlApiRequest<{
+    ok: true;
+    result: DatabaseRestoreResult;
+    status: AppsScriptPublicStatus;
+  }>('POST', '/api/admin/apps-script/pull-restore');
+  notifyDataMutated();
+  return res;
+}
+
+export async function fetchAdminSheetsOAuthToken(): Promise<{
+  accessToken: string | null;
+  expiresAt: number | null;
+}> {
+  if (isStaticDeployment()) {
+    return { accessToken: null, expiresAt: null };
+  }
+  return sqlApiRequest<{ accessToken: string | null; expiresAt: number | null }>(
+    'GET',
+    '/api/admin/google-sheets/token'
+  );
+}
+
+export async function saveAdminSheetsOAuthToken(
+  accessToken: string
+): Promise<{ ok: boolean; expiresAt: number }> {
+  if (isStaticDeployment()) {
+    return { ok: false, expiresAt: 0 };
+  }
+  return sqlApiRequest<{ ok: boolean; expiresAt: number }>(
+    'PUT',
+    '/api/admin/google-sheets/token',
+    { accessToken }
+  );
+}
+
+export async function clearAdminSheetsOAuthToken(): Promise<void> {
+  if (isStaticDeployment()) return;
+  await sqlApiRequest('DELETE', '/api/admin/google-sheets/token').catch(() => {});
+}

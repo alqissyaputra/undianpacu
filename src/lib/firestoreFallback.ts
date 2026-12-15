@@ -52,7 +52,13 @@ import {
   getEventPredictionStatus,
   normalizePortalSettingsConfig,
 } from '../types/models';
-import { auth, db, handleFirestoreError, OperationType, toMillis } from './firebase';
+import {
+  handleFirestoreError,
+  OperationType,
+  requireFirebaseAuth,
+  requireFirestoreDb,
+  toMillis,
+} from './firebase';
 import { trackFirestoreReadUnits } from './firestoreUsageTracker';
 import { buildSeedArticles, buildSeedEventsAndDraws, buildSeedJalur } from './seedData';
 import { computeAutoPodiumFromMatches } from './podiumUtils';
@@ -78,9 +84,9 @@ function formatJalurAsal(j: Pick<Jalur, 'desaAsal' | 'kecamatanAsal' | 'kabupate
 }
 
 function requireCurrentFirebaseUid(): { uid: string; displayName: string; email: string } {
-  const cur = auth.currentUser;
+  const cur = requireFirebaseAuth().currentUser;
   if (!cur) {
-    throw new Error('Sesi login Firebase diperlukan.');
+    throw new Error('Sesi login Google diperlukan.');
   }
   return {
     uid: cur.uid,
@@ -341,7 +347,7 @@ async function appendFsAuditLog(
   const id = newClientId('log');
   const path = `audit_logs/${id}`;
   try {
-    await setDoc(doc(db, 'audit_logs', id), {
+    await setDoc(doc(requireFirestoreDb(), 'audit_logs', id), {
       actorId: actor.uid,
       actorName: sanitizeString(actor.displayName, SCHEMA_LIMITS.DISPLAY_NAME_MAX) || 'Admin',
       action: sanitizeString(action, SCHEMA_LIMITS.AUDIT_ACTION_MAX) || 'Aksi Admin',
@@ -356,14 +362,14 @@ async function appendFsAuditLog(
 }
 
 export async function ensureFirestoreUserDoc(serverUser?: UserProfile | null): Promise<UserProfile> {
-  const fbUser = auth.currentUser;
+  const fbUser = requireFirebaseAuth().currentUser;
   if (!fbUser) {
-    throw new Error('Sesi login Firebase diperlukan.');
+    throw new Error('Sesi login Google diperlukan.');
   }
   const userPath = `users/${fbUser.uid}`;
   let snap;
   try {
-    snap = await getDoc(doc(db, 'users', fbUser.uid));
+    snap = await getDoc(doc(requireFirestoreDb(), 'users', fbUser.uid));
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, userPath);
   }
@@ -392,9 +398,9 @@ export async function ensureFirestoreUserDoc(serverUser?: UserProfile | null): P
     // Pastikan dokumen /admins/{uid} selalu ada (auto-heal jika terhapus di Firebase)
     if (effectiveIsAdmin) {
       try {
-        const adminSnap = await getDoc(doc(db, 'admins', fbUser.uid));
+        const adminSnap = await getDoc(doc(requireFirestoreDb(), 'admins', fbUser.uid));
         if (!adminSnap.exists()) {
-          await setDoc(doc(db, 'admins', fbUser.uid), {
+          await setDoc(doc(requireFirestoreDb(), 'admins', fbUser.uid), {
             uid: fbUser.uid,
             email: email.toLowerCase(),
             grantedBy: fbUser.uid,
@@ -446,7 +452,7 @@ export async function ensureFirestoreUserDoc(serverUser?: UserProfile | null): P
     if (Object.keys(patch).length > 0) {
       patch.updatedAt = serverTimestamp();
       try {
-        await updateDoc(doc(db, 'users', fbUser.uid), patch);
+        await updateDoc(doc(requireFirestoreDb(), 'users', fbUser.uid), patch);
       } catch (err) {
         if (!serverUser) {
           handleFirestoreError(err, OperationType.UPDATE, userPath);
@@ -471,9 +477,9 @@ export async function ensureFirestoreUserDoc(serverUser?: UserProfile | null): P
       ? sanitizeString(serverUser.photoURL || '', SCHEMA_LIMITS.IMAGE_URL_MAX)
       : '';
 
-  const batch = writeBatch(db);
+  const batch = writeBatch(requireFirestoreDb());
   if (isBootAdmin) {
-    batch.set(doc(db, 'admins', fbUser.uid), {
+    batch.set(doc(requireFirestoreDb(), 'admins', fbUser.uid), {
       uid: fbUser.uid,
       email: email.toLowerCase(),
       grantedBy: fbUser.uid,
@@ -489,7 +495,7 @@ export async function ensureFirestoreUserDoc(serverUser?: UserProfile | null): P
   );
   const createPhone = sanitizeString(serverUser?.phone || '', SCHEMA_LIMITS.PHONE_MAX);
 
-  batch.set(doc(db, 'users', fbUser.uid), {
+  batch.set(doc(requireFirestoreDb(), 'users', fbUser.uid), {
     uid: fbUser.uid,
     displayName: desiredDisplayName,
     email,
@@ -531,7 +537,7 @@ export async function ensureFirestoreUserDoc(serverUser?: UserProfile | null): P
 
 async function fetchFsSetting<T>(settingKey: string): Promise<(Partial<T> & { updatedAt: number | null }) | null> {
   try {
-    const snap = await getDoc(doc(db, 'app_settings', settingKey));
+    const snap = await getDoc(doc(requireFirestoreDb(), 'app_settings', settingKey));
     if (!snap.exists()) return null;
     const data = snap.data() as { payload?: Partial<T>; updatedAt?: unknown };
     return {
@@ -571,13 +577,13 @@ export async function fsUpdateOwnProfile(input: {
   const actor = requireCurrentFirebaseUid();
   const path = `users/${actor.uid}`;
   try {
-    await updateDoc(doc(db, 'users', actor.uid), {
+    await updateDoc(doc(requireFirestoreDb(), 'users', actor.uid), {
       displayName: sanitizeString(input.displayName, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
       department: sanitizeString(input.department, SCHEMA_LIMITS.DEPARTMENT_MAX),
       phone: sanitizeString(input.phone, SCHEMA_LIMITS.PHONE_MAX),
       updatedAt: serverTimestamp(),
     });
-    const updatedSnap = await getDoc(doc(db, 'users', actor.uid));
+    const updatedSnap = await getDoc(doc(requireFirestoreDb(), 'users', actor.uid));
     if (!updatedSnap.exists()) {
       throw new Error('Profil pengguna tidak ditemukan.');
     }
@@ -605,12 +611,12 @@ export async function fsFetchPublicPortalData() {
     fsFetchSponsorConfig(),
     fsFetchThemeConfig(),
     fsFetchPortalSettings(),
-    getDocs(query(collection(db, 'events'), limit(100))).catch(() => null),
-    getDocs(query(collection(db, 'jalur'), limit(250))).catch(() => null),
-    getDocs(query(collection(db, 'matches'), limit(500))).catch(() => null),
-    getDocs(query(collection(db, 'jalur_photos'), limit(300))).catch(() => null),
-    getDocs(query(collection(db, 'announcements'), where('published', '==', true), limit(50))).catch(() => null),
-    getDocs(query(collection(db, 'articles'), where('published', '==', true), limit(50))).catch(() => null),
+    getDocs(query(collection(requireFirestoreDb(), 'events'), limit(100))).catch(() => null),
+    getDocs(query(collection(requireFirestoreDb(), 'jalur'), limit(250))).catch(() => null),
+    getDocs(query(collection(requireFirestoreDb(), 'matches'), limit(500))).catch(() => null),
+    getDocs(query(collection(requireFirestoreDb(), 'jalur_photos'), limit(300))).catch(() => null),
+    getDocs(query(collection(requireFirestoreDb(), 'announcements'), where('published', '==', true), limit(50))).catch(() => null),
+    getDocs(query(collection(requireFirestoreDb(), 'articles'), where('published', '==', true), limit(50))).catch(() => null),
   ]);
 
   trackFirestoreReadUnits(
@@ -711,30 +717,30 @@ export async function fsFetchPortalData(isAdmin = false) {
     themeCfg,
     portalCfg,
   ] = await Promise.all([
-    getDocs(query(collection(db, 'events'), limit(100))).catch((err) =>
+    getDocs(query(collection(requireFirestoreDb(), 'events'), limit(100))).catch((err) =>
       handleFirestoreError(err, OperationType.LIST, 'events')
     ),
-    getDocs(query(collection(db, 'jalur'), limit(250))).catch((err) =>
+    getDocs(query(collection(requireFirestoreDb(), 'jalur'), limit(250))).catch((err) =>
       handleFirestoreError(err, OperationType.LIST, 'jalur')
     ),
-    getDocs(query(collection(db, 'matches'), limit(500))).catch((err) =>
+    getDocs(query(collection(requireFirestoreDb(), 'matches'), limit(500))).catch((err) =>
       handleFirestoreError(err, OperationType.LIST, 'matches')
     ),
-    getDocs(query(collection(db, 'jalur_photos'), limit(300))).catch((err) =>
+    getDocs(query(collection(requireFirestoreDb(), 'jalur_photos'), limit(300))).catch((err) =>
       handleFirestoreError(err, OperationType.LIST, 'jalur_photos')
     ),
     getDocs(
       isAdmin
-        ? query(collection(db, 'announcements'), limit(100))
-        : query(collection(db, 'announcements'), where('published', '==', true), limit(100))
+        ? query(collection(requireFirestoreDb(), 'announcements'), limit(100))
+        : query(collection(requireFirestoreDb(), 'announcements'), where('published', '==', true), limit(100))
     ).catch((err) => handleFirestoreError(err, OperationType.LIST, 'announcements')),
     getDocs(
       isAdmin
-        ? query(collection(db, 'articles'), limit(100))
-        : query(collection(db, 'articles'), where('published', '==', true), limit(100))
+        ? query(collection(requireFirestoreDb(), 'articles'), limit(100))
+        : query(collection(requireFirestoreDb(), 'articles'), where('published', '==', true), limit(100))
     ).catch((err) => handleFirestoreError(err, OperationType.LIST, 'articles')),
-    getDocs(query(collection(db, 'predictions'), limit(300))).catch(() => null),
-    getDocs(query(collection(db, 'users'), limit(250))).catch(() => null),
+    getDocs(query(collection(requireFirestoreDb(), 'predictions'), limit(300))).catch(() => null),
+    getDocs(query(collection(requireFirestoreDb(), 'users'), limit(250))).catch(() => null),
     fsFetchSponsorConfig(),
     fsFetchThemeConfig(),
     fsFetchPortalSettings(),
@@ -829,10 +835,10 @@ export async function fsFetchEventDraw(eventId: string): Promise<{
   pdfWatermarkConfig: Partial<PdfWatermarkConfig> | null;
 }> {
   const [rSnap, mSnap, wmCfg] = await Promise.all([
-    getDocs(query(collection(db, 'rounds'), where('eventId', '==', eventId), limit(60))).catch((err) =>
+    getDocs(query(collection(requireFirestoreDb(), 'rounds'), where('eventId', '==', eventId), limit(60))).catch((err) =>
       handleFirestoreError(err, OperationType.LIST, 'rounds')
     ),
-    getDocs(query(collection(db, 'matches'), where('eventId', '==', eventId), limit(400))).catch((err) =>
+    getDocs(query(collection(requireFirestoreDb(), 'matches'), where('eventId', '==', eventId), limit(400))).catch((err) =>
       handleFirestoreError(err, OperationType.LIST, 'matches')
     ),
     fsFetchWatermarkConfig(),
@@ -851,8 +857,8 @@ export async function fsFetchEventDraw(eventId: string): Promise<{
 export async function fsFetchJalurMatches(jalurId: string): Promise<PacuMatch[]> {
   try {
     const [kiriSnap, kananSnap] = await Promise.all([
-      getDocs(query(collection(db, 'matches'), where('jalurKiriId', '==', jalurId), limit(150))),
-      getDocs(query(collection(db, 'matches'), where('jalurKananId', '==', jalurId), limit(150))),
+      getDocs(query(collection(requireFirestoreDb(), 'matches'), where('jalurKiriId', '==', jalurId), limit(150))),
+      getDocs(query(collection(requireFirestoreDb(), 'matches'), where('jalurKananId', '==', jalurId), limit(150))),
     ]);
     const map = new Map<string, PacuMatch>();
     for (const d of [...kiriSnap.docs, ...kananSnap.docs]) {
@@ -866,19 +872,19 @@ export async function fsFetchJalurMatches(jalurId: string): Promise<PacuMatch[]>
 
 export async function fsFetchHeadToHead(jalurAId: string, jalurBId: string) {
   const [jASnap, jBSnap, mASnap, evSnap, rSnap] = await Promise.all([
-    getDoc(doc(db, 'jalur', jalurAId)).catch((err) =>
+    getDoc(doc(requireFirestoreDb(), 'jalur', jalurAId)).catch((err) =>
       handleFirestoreError(err, OperationType.GET, `jalur/${jalurAId}`)
     ),
-    getDoc(doc(db, 'jalur', jalurBId)).catch((err) =>
+    getDoc(doc(requireFirestoreDb(), 'jalur', jalurBId)).catch((err) =>
       handleFirestoreError(err, OperationType.GET, `jalur/${jalurBId}`)
     ),
-    getDocs(query(collection(db, 'matches'), where('jalurKiriId', 'in', [jalurAId, jalurBId]), limit(300))).catch(
+    getDocs(query(collection(requireFirestoreDb(), 'matches'), where('jalurKiriId', 'in', [jalurAId, jalurBId]), limit(300))).catch(
       (err) => handleFirestoreError(err, OperationType.LIST, 'matches')
     ),
-    getDocs(query(collection(db, 'events'), limit(100))).catch((err) =>
+    getDocs(query(collection(requireFirestoreDb(), 'events'), limit(100))).catch((err) =>
       handleFirestoreError(err, OperationType.LIST, 'events')
     ),
-    getDocs(query(collection(db, 'rounds'), limit(300))).catch((err) =>
+    getDocs(query(collection(requireFirestoreDb(), 'rounds'), limit(300))).catch((err) =>
       handleFirestoreError(err, OperationType.LIST, 'rounds')
     ),
   ]);
@@ -949,26 +955,26 @@ export async function fsFetchAdminOverview() {
     themeCfg,
     portalCfg,
   ] = await Promise.all([
-    getDocs(query(collection(db, 'users'), limit(300))).catch((err) =>
+    getDocs(query(collection(requireFirestoreDb(), 'users'), limit(300))).catch((err) =>
       handleFirestoreError(err, OperationType.LIST, 'users')
     ),
-    getDocs(query(collection(db, 'events'), limit(100))).catch((err) =>
+    getDocs(query(collection(requireFirestoreDb(), 'events'), limit(100))).catch((err) =>
       handleFirestoreError(err, OperationType.LIST, 'events')
     ),
-    getDocs(query(collection(db, 'jalur'), limit(250))).catch((err) =>
+    getDocs(query(collection(requireFirestoreDb(), 'jalur'), limit(250))).catch((err) =>
       handleFirestoreError(err, OperationType.LIST, 'jalur')
     ),
-    getDocs(query(collection(db, 'jalur_photos'), limit(300))).catch((err) =>
+    getDocs(query(collection(requireFirestoreDb(), 'jalur_photos'), limit(300))).catch((err) =>
       handleFirestoreError(err, OperationType.LIST, 'jalur_photos')
     ),
-    getDocs(query(collection(db, 'announcements'), limit(100))).catch((err) =>
+    getDocs(query(collection(requireFirestoreDb(), 'announcements'), limit(100))).catch((err) =>
       handleFirestoreError(err, OperationType.LIST, 'announcements')
     ),
-    getDocs(query(collection(db, 'audit_logs'), limit(200))).catch((err) =>
+    getDocs(query(collection(requireFirestoreDb(), 'audit_logs'), limit(200))).catch((err) =>
       handleFirestoreError(err, OperationType.LIST, 'audit_logs')
     ),
-    getDocs(query(collection(db, 'suggestions'), limit(200))).catch(() => null),
-    getDocs(query(collection(db, 'articles'), limit(100))).catch(() => null),
+    getDocs(query(collection(requireFirestoreDb(), 'suggestions'), limit(200))).catch(() => null),
+    getDocs(query(collection(requireFirestoreDb(), 'articles'), limit(100))).catch(() => null),
     fsFetchPublicLandingConfig(),
     fsFetchWatermarkConfig(),
     fsFetchSponsorConfig(),
@@ -1041,7 +1047,7 @@ export async function fsSaveAppSetting(
 ): Promise<void> {
   const path = `app_settings/${settingKey}`;
   try {
-    await setDoc(doc(db, 'app_settings', settingKey), {
+    await setDoc(doc(requireFirestoreDb(), 'app_settings', settingKey), {
       settingKey,
       payload,
       updatedAt: serverTimestamp(),
@@ -1055,10 +1061,10 @@ export async function fsSaveAppSetting(
 export async function fsSetUserApproval(targetUid: string, approvalStatus: ApprovalStatus): Promise<void> {
   const path = `users/${targetUid}`;
   try {
-    const snap = await getDoc(doc(db, 'users', targetUid));
+    const snap = await getDoc(doc(requireFirestoreDb(), 'users', targetUid));
     if (!snap.exists()) throw new Error('Pengguna tidak ditemukan.');
     const target = mapUserDoc(snap.id, snap.data() as Record<string, unknown>);
-    await updateDoc(doc(db, 'users', targetUid), {
+    await updateDoc(doc(requireFirestoreDb(), 'users', targetUid), {
       approvalStatus,
       updatedAt: serverTimestamp(),
     });
@@ -1086,28 +1092,28 @@ export async function fsToggleUserRole(targetUid: string, role: UserRole): Promi
   }
   const path = `users/${targetUid}`;
   try {
-    const snap = await getDoc(doc(db, 'users', targetUid));
+    const snap = await getDoc(doc(requireFirestoreDb(), 'users', targetUid));
     if (!snap.exists()) throw new Error('Pengguna tidak ditemukan.');
     const target = mapUserDoc(snap.id, snap.data() as Record<string, unknown>);
     if (target.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
       throw new Error('Tidak dapat mengubah peran Administrator utama.');
     }
-    const batch = writeBatch(db);
+    const batch = writeBatch(requireFirestoreDb());
     if (role === 'admin') {
-      batch.set(doc(db, 'admins', targetUid), {
+      batch.set(doc(requireFirestoreDb(), 'admins', targetUid), {
         uid: targetUid,
         email: target.email.toLowerCase(),
         grantedBy: actor.uid,
         createdAt: serverTimestamp(),
       });
-      batch.update(doc(db, 'users', targetUid), {
+      batch.update(doc(requireFirestoreDb(), 'users', targetUid), {
         role: 'admin',
         approvalStatus: 'approved',
         updatedAt: serverTimestamp(),
       });
     } else {
-      batch.delete(doc(db, 'admins', targetUid));
-      batch.update(doc(db, 'users', targetUid), {
+      batch.delete(doc(requireFirestoreDb(), 'admins', targetUid));
+      batch.update(doc(requireFirestoreDb(), 'users', targetUid), {
         role: 'user',
         updatedAt: serverTimestamp(),
       });
@@ -1131,13 +1137,13 @@ export async function fsToggleUserStatus(targetUid: string, status: AccountStatu
   }
   const path = `users/${targetUid}`;
   try {
-    const snap = await getDoc(doc(db, 'users', targetUid));
+    const snap = await getDoc(doc(requireFirestoreDb(), 'users', targetUid));
     if (!snap.exists()) throw new Error('Pengguna tidak ditemukan.');
     const target = mapUserDoc(snap.id, snap.data() as Record<string, unknown>);
     if (target.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
       throw new Error('Tidak dapat menangguhkan Administrator utama.');
     }
-    await updateDoc(doc(db, 'users', targetUid), {
+    await updateDoc(doc(requireFirestoreDb(), 'users', targetUid), {
       status,
       updatedAt: serverTimestamp(),
     });
@@ -1155,10 +1161,10 @@ export async function fsToggleUserStatus(targetUid: string, status: AccountStatu
 export async function fsUpdateUserDepartment(targetUid: string, department: string): Promise<void> {
   const path = `users/${targetUid}`;
   try {
-    const snap = await getDoc(doc(db, 'users', targetUid));
+    const snap = await getDoc(doc(requireFirestoreDb(), 'users', targetUid));
     if (!snap.exists()) throw new Error('Pengguna tidak ditemukan.');
     const target = mapUserDoc(snap.id, snap.data() as Record<string, unknown>);
-    await updateDoc(doc(db, 'users', targetUid), {
+    await updateDoc(doc(requireFirestoreDb(), 'users', targetUid), {
       department: sanitizeString(department, SCHEMA_LIMITS.DEPARTMENT_MAX),
       updatedAt: serverTimestamp(),
     });
@@ -1176,11 +1182,11 @@ export async function fsUpdateUserDepartment(targetUid: string, department: stri
 export async function fsUpdateUserPhoto(targetUid: string, photoURL: string): Promise<void> {
   const path = `users/${targetUid}`;
   try {
-    const snap = await getDoc(doc(db, 'users', targetUid));
+    const snap = await getDoc(doc(requireFirestoreDb(), 'users', targetUid));
     if (!snap.exists()) throw new Error('Pengguna tidak ditemukan.');
     const target = mapUserDoc(snap.id, snap.data() as Record<string, unknown>);
     const cleaned = sanitizeString(photoURL, SCHEMA_LIMITS.IMAGE_URL_MAX);
-    await updateDoc(doc(db, 'users', targetUid), {
+    await updateDoc(doc(requireFirestoreDb(), 'users', targetUid), {
       photoURL: cleaned,
       updatedAt: serverTimestamp(),
     });
@@ -1202,15 +1208,15 @@ export async function fsDeleteUser(targetUid: string): Promise<void> {
   }
   const path = `users/${targetUid}`;
   try {
-    const snap = await getDoc(doc(db, 'users', targetUid));
+    const snap = await getDoc(doc(requireFirestoreDb(), 'users', targetUid));
     if (!snap.exists()) throw new Error('Pengguna tidak ditemukan.');
     const target = mapUserDoc(snap.id, snap.data() as Record<string, unknown>);
     if (target.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
       throw new Error('Tidak dapat menghapus Administrator utama.');
     }
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'admins', targetUid));
-    batch.delete(doc(db, 'users', targetUid));
+    const batch = writeBatch(requireFirestoreDb());
+    batch.delete(doc(requireFirestoreDb(), 'admins', targetUid));
+    batch.delete(doc(requireFirestoreDb(), 'users', targetUid));
     await batch.commit();
     await appendFsAuditLog(
       'Hapus Akun Pengguna',
@@ -1225,13 +1231,13 @@ export async function fsDeleteUser(targetUid: string): Promise<void> {
 
 export async function fsRecalculateAllJalurPoints(): Promise<void> {
   const [jSnap, evSnap, mSnap] = await Promise.all([
-    getDocs(query(collection(db, 'jalur'), limit(250))).catch((err) =>
+    getDocs(query(collection(requireFirestoreDb(), 'jalur'), limit(250))).catch((err) =>
       handleFirestoreError(err, OperationType.LIST, 'jalur')
     ),
-    getDocs(query(collection(db, 'events'), limit(100))).catch((err) =>
+    getDocs(query(collection(requireFirestoreDb(), 'events'), limit(100))).catch((err) =>
       handleFirestoreError(err, OperationType.LIST, 'events')
     ),
-    getDocs(query(collection(db, 'matches'), limit(500))).catch((err) =>
+    getDocs(query(collection(requireFirestoreDb(), 'matches'), limit(500))).catch((err) =>
       handleFirestoreError(err, OperationType.LIST, 'matches')
     ),
   ]);
@@ -1271,11 +1277,11 @@ export async function fsRecalculateAllJalurPoints(): Promise<void> {
     }
   }
 
-  const batch = writeBatch(db);
+  const batch = writeBatch(requireFirestoreDb());
   for (const d of jSnap.docs) {
     const st = stats.get(d.id) || { points: 0, wins: 0 };
     const evCount = evParticipation.get(d.id)?.size || 0;
-    batch.update(doc(db, 'jalur', d.id), {
+    batch.update(doc(requireFirestoreDb(), 'jalur', d.id), {
       totalPoints: st.points,
       totalWins: st.wins,
       totalEvents: evCount,
@@ -1302,7 +1308,7 @@ export async function fsCreateJalur(input: {
   const id = newClientId('jlr');
   const path = `jalur/${id}`;
   try {
-    await setDoc(doc(db, 'jalur', id), {
+    await setDoc(doc(requireFirestoreDb(), 'jalur', id), {
       namaJalur: sanitizeString(input.namaJalur, SCHEMA_LIMITS.JALUR_NAME_MAX),
       desaAsal: sanitizeString(input.desaAsal, SCHEMA_LIMITS.DESA_MAX),
       kecamatanAsal: sanitizeString(input.kecamatanAsal, SCHEMA_LIMITS.KECAMATAN_MAX),
@@ -1336,10 +1342,10 @@ export async function fsBulkImportJalur(
   }>
 ): Promise<number> {
   const actor = requireCurrentFirebaseUid();
-  const batch = writeBatch(db);
+  const batch = writeBatch(requireFirestoreDb());
   for (const item of items.slice(0, 200)) {
     const id = newClientId('jlr');
-    batch.set(doc(db, 'jalur', id), {
+    batch.set(doc(requireFirestoreDb(), 'jalur', id), {
       namaJalur: sanitizeString(item.namaJalur, SCHEMA_LIMITS.JALUR_NAME_MAX),
       desaAsal: sanitizeString(item.desaAsal, SCHEMA_LIMITS.DESA_MAX),
       kecamatanAsal: sanitizeString(item.kecamatanAsal, SCHEMA_LIMITS.KECAMATAN_MAX),
@@ -1390,7 +1396,7 @@ export async function fsUpdateJalur(
     if (input.daftarTukang !== undefined) {
       patch.daftarTukang = parseTukangArray(input.daftarTukang);
     }
-    await updateDoc(doc(db, 'jalur', jalurId), patch);
+    await updateDoc(doc(requireFirestoreDb(), 'jalur', jalurId), patch);
     await appendFsAuditLog('Perbarui Profil Jalur', jalurId, input.namaJalur, `Data jalur "${input.namaJalur}" diperbarui.`);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
@@ -1400,11 +1406,11 @@ export async function fsUpdateJalur(
 export async function fsUpdateJalurTukang(jalurId: string, daftarTukang: TukangMember[]): Promise<void> {
   const path = `jalur/${jalurId}`;
   try {
-    const snap = await getDoc(doc(db, 'jalur', jalurId));
+    const snap = await getDoc(doc(requireFirestoreDb(), 'jalur', jalurId));
     if (!snap.exists()) throw new Error('Jalur tidak ditemukan.');
     const target = mapJalurDoc(snap.id, snap.data() as Record<string, unknown>);
     const cleaned = parseTukangArray(daftarTukang);
-    await updateDoc(doc(db, 'jalur', jalurId), {
+    await updateDoc(doc(requireFirestoreDb(), 'jalur', jalurId), {
       daftarTukang: cleaned,
       updatedAt: serverTimestamp(),
     });
@@ -1422,7 +1428,7 @@ export async function fsUpdateJalurTukang(jalurId: string, daftarTukang: TukangM
 export async function fsDeleteJalur(jalurId: string): Promise<void> {
   const path = `jalur/${jalurId}`;
   try {
-    await deleteDoc(doc(db, 'jalur', jalurId));
+    await deleteDoc(doc(requireFirestoreDb(), 'jalur', jalurId));
     await appendFsAuditLog('Hapus Jalur', jalurId, jalurId, `Jalur ${jalurId} dihapus.`);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
@@ -1442,7 +1448,7 @@ export async function fsAddJalurPhoto(
   const path = `jalur_photos/${id}`;
   const approvalStatus: ApprovalStatus = isAdminActor ? 'approved' : 'pending';
   try {
-    await setDoc(doc(db, 'jalur_photos', id), {
+    await setDoc(doc(requireFirestoreDb(), 'jalur_photos', id), {
       jalurId: input.jalurId,
       imageUrl: sanitizeString(input.imageUrl, SCHEMA_LIMITS.IMAGE_URL_MAX),
       caption: sanitizeString(input.caption || '', SCHEMA_LIMITS.CAPTION_MAX),
@@ -1463,7 +1469,7 @@ export async function fsSetJalurPhotoApproval(
 ): Promise<void> {
   const path = `jalur_photos/${photoId}`;
   try {
-    await updateDoc(doc(db, 'jalur_photos', photoId), {
+    await updateDoc(doc(requireFirestoreDb(), 'jalur_photos', photoId), {
       approvalStatus,
     });
   } catch (err) {
@@ -1474,7 +1480,7 @@ export async function fsSetJalurPhotoApproval(
 export async function fsDeleteJalurPhoto(photoId: string): Promise<void> {
   const path = `jalur_photos/${photoId}`;
   try {
-    await deleteDoc(doc(db, 'jalur_photos', photoId));
+    await deleteDoc(doc(requireFirestoreDb(), 'jalur_photos', photoId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -1499,7 +1505,7 @@ export async function fsCreatePacuEvent(input: {
   const roundId = newClientId('rnd');
   try {
     const estimated = Math.max(0, Math.min(500, Math.round(Number(input.estimatedJalurCount) || 0)));
-    await setDoc(doc(db, 'events', id), {
+    await setDoc(doc(requireFirestoreDb(), 'events', id), {
       namaIven: sanitizeString(input.namaIven, SCHEMA_LIMITS.EVENT_NAME_MAX),
       lokasi: sanitizeString(input.lokasi, SCHEMA_LIMITS.LOKASI_MAX),
       tanggalMulai: sanitizeString(input.tanggalMulai, SCHEMA_LIMITS.DATE_MAX),
@@ -1527,7 +1533,7 @@ export async function fsCreatePacuEvent(input: {
       updatedAt: serverTimestamp(),
     });
 
-    await setDoc(doc(db, 'rounds', roundId), {
+    await setDoc(doc(requireFirestoreDb(), 'rounds', roundId), {
       eventId: id,
       dayNumber: 1,
       roundNumber: 1,
@@ -1538,12 +1544,12 @@ export async function fsCreatePacuEvent(input: {
     });
 
     if (estimated > 0) {
-      const batch = writeBatch(db);
+      const batch = writeBatch(requireFirestoreDb());
       const totalHilir = Math.ceil(estimated / 2);
       const hasOdd = estimated % 2 === 1;
       for (let order = 1; order <= totalHilir; order += 1) {
         const isLastBay = hasOdd && order === totalHilir;
-        batch.set(doc(db, 'matches', newClientId('mch')), {
+        batch.set(doc(requireFirestoreDb(), 'matches', newClientId('mch')), {
           eventId: id,
           roundId,
           roundNumber: 1,
@@ -1622,7 +1628,7 @@ export async function fsUpdatePacuEvent(
           ? Math.round(input.predictionsCloseAt)
           : null;
     }
-    await updateDoc(doc(db, 'events', eventId), patch);
+    await updateDoc(doc(requireFirestoreDb(), 'events', eventId), patch);
     await appendFsAuditLog('Perbarui Iven Pacu', eventId, input.namaIven, `Iven "${input.namaIven}" diperbarui.`);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
@@ -1668,7 +1674,7 @@ export async function fsUpdateEventDetails(
           ? Math.round(input.predictionsCloseAt)
           : null;
     }
-    await updateDoc(doc(db, 'events', eventId), patch);
+    await updateDoc(doc(requireFirestoreDb(), 'events', eventId), patch);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -1681,12 +1687,12 @@ export async function fsUpdateEventChampions(
 ): Promise<void> {
   const path = `events/${eventId}`;
   try {
-    const snap = await getDoc(doc(db, 'events', eventId));
+    const snap = await getDoc(doc(requireFirestoreDb(), 'events', eventId));
     if (!snap.exists()) throw new Error('Iven tidak ditemukan.');
     const ev = mapEventDoc(snap.id, snap.data() as Record<string, unknown>);
     const cleaned = [...champions].sort((a, b) => a.rank - b.rank).slice(0, 20);
     const firstPlace = cleaned.find((c) => c.rank === 1) || cleaned[0];
-    await updateDoc(doc(db, 'events', eventId), {
+    await updateDoc(doc(requireFirestoreDb(), 'events', eventId), {
       champions: cleaned,
       championJalurId: firstPlace?.jalurId || '',
       championJalurName: firstPlace?.jalurName || '',
@@ -1708,13 +1714,13 @@ export async function fsDeletePacuEvent(eventId: string): Promise<void> {
   const path = `events/${eventId}`;
   try {
     const [rSnap, mSnap] = await Promise.all([
-      getDocs(query(collection(db, 'rounds'), where('eventId', '==', eventId), limit(60))),
-      getDocs(query(collection(db, 'matches'), where('eventId', '==', eventId), limit(400))),
+      getDocs(query(collection(requireFirestoreDb(), 'rounds'), where('eventId', '==', eventId), limit(60))),
+      getDocs(query(collection(requireFirestoreDb(), 'matches'), where('eventId', '==', eventId), limit(400))),
     ]);
-    const batch = writeBatch(db);
-    mSnap.docs.forEach((d) => batch.delete(doc(db, 'matches', d.id)));
-    rSnap.docs.forEach((d) => batch.delete(doc(db, 'rounds', d.id)));
-    batch.delete(doc(db, 'events', eventId));
+    const batch = writeBatch(requireFirestoreDb());
+    mSnap.docs.forEach((d) => batch.delete(doc(requireFirestoreDb(), 'matches', d.id)));
+    rSnap.docs.forEach((d) => batch.delete(doc(requireFirestoreDb(), 'rounds', d.id)));
+    batch.delete(doc(requireFirestoreDb(), 'events', eventId));
     await batch.commit();
     await fsRecalculateAllJalurPoints();
     await appendFsAuditLog('Hapus Iven Pacu', eventId, eventId, `Iven ${eventId} dihapus.`);
@@ -1726,7 +1732,7 @@ export async function fsDeletePacuEvent(eventId: string): Promise<void> {
 export async function fsUpdateEventParticipants(eventId: string, participantIds: string[]): Promise<void> {
   const path = `events/${eventId}`;
   try {
-    await updateDoc(doc(db, 'events', eventId), {
+    await updateDoc(doc(requireFirestoreDb(), 'events', eventId), {
       participantIds: participantIds.slice(0, 200),
       updatedAt: serverTimestamp(),
     });
@@ -1745,7 +1751,7 @@ export async function fsCreateNextRound(
   const id = newClientId('rnd');
   const path = `rounds/${id}`;
   try {
-    await setDoc(doc(db, 'rounds', id), {
+    await setDoc(doc(requireFirestoreDb(), 'rounds', id), {
       eventId,
       dayNumber: Math.max(1, Math.min(30, Math.round(dayNumber))),
       roundNumber: Math.max(1, Math.min(50, Math.round(roundNumber))),
@@ -1754,7 +1760,7 @@ export async function fsCreateNextRound(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    await updateDoc(doc(db, 'events', eventId), {
+    await updateDoc(doc(requireFirestoreDb(), 'events', eventId), {
       currentRound: roundNumber,
       updatedAt: serverTimestamp(),
     });
@@ -1778,7 +1784,7 @@ export async function fsRenamePacuRound(
     };
     if (dayNumber !== undefined) patch.dayNumber = dayNumber;
     if (roundNumber !== undefined) patch.roundNumber = roundNumber;
-    await updateDoc(doc(db, 'rounds', roundId), patch);
+    await updateDoc(doc(requireFirestoreDb(), 'rounds', roundId), patch);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -1796,7 +1802,7 @@ export async function fsUpdateRoundJalurSlots(
 }> {
   const path = `rounds/${roundId}`;
   try {
-    const rSnap = await getDoc(doc(db, 'rounds', roundId));
+    const rSnap = await getDoc(doc(requireFirestoreDb(), 'rounds', roundId));
     if (!rSnap.exists()) throw new Error('Putaran tidak ditemukan.');
     const round = mapRoundDoc(rSnap.id, rSnap.data() as Record<string, unknown>);
     const targetHilirCount = Math.ceil(jumlahJalur / 2);
@@ -1804,7 +1810,7 @@ export async function fsUpdateRoundJalurSlots(
 
     // Requirement #5: Single-field filter (`eventId`) + client-side `roundNumber` filter avoids compound index failure
     const mSnap = await getDocs(
-      query(collection(db, 'matches'), where('eventId', '==', round.eventId), limit(400))
+      query(collection(requireFirestoreDb(), 'matches'), where('eventId', '==', round.eventId), limit(400))
     );
     const roundMatches = mSnap.docs
       .map((d) => mapMatchDoc(d.id, d.data() as Record<string, unknown>))
@@ -1818,8 +1824,8 @@ export async function fsUpdateRoundJalurSlots(
         ? 'Semifinal'
         : round.roundName;
 
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'rounds', roundId), {
+    const batch = writeBatch(requireFirestoreDb());
+    batch.update(doc(requireFirestoreDb(), 'rounds', roundId), {
       targetJalurCount: jumlahJalur,
       ...(autoRoundName !== round.roundName ? { roundName: autoRoundName } : {}),
       updatedAt: serverTimestamp(),
@@ -1834,7 +1840,7 @@ export async function fsUpdateRoundJalurSlots(
         m.winnerSide !== 'kiri' &&
         m.winnerSide !== 'kanan'
       ) {
-        batch.delete(doc(db, 'matches', m.id));
+        batch.delete(doc(requireFirestoreDb(), 'matches', m.id));
       } else {
         existingOrderMap.set(m.matchOrder, m);
       }
@@ -1847,7 +1853,7 @@ export async function fsUpdateRoundJalurSlots(
       if (!existingOrderMap.has(order)) {
         const isLastOddBaySlot = hasOddBay && order === targetHilirCount;
         const mId = newClientId('mch');
-        batch.set(doc(db, 'matches', mId), {
+        batch.set(doc(requireFirestoreDb(), 'matches', mId), {
           eventId: round.eventId,
           roundId: round.id,
           roundNumber: round.roundNumber,
@@ -1899,9 +1905,9 @@ export async function fsImportEventDraw(
   const path = `events/${eventId}/matches`;
   try {
     const [rSnap, jSnap, mSnap] = await Promise.all([
-      getDoc(doc(db, 'rounds', roundId)),
-      getDocs(query(collection(db, 'jalur'), limit(250))),
-      getDocs(query(collection(db, 'matches'), where('eventId', '==', eventId), limit(400))),
+      getDoc(doc(requireFirestoreDb(), 'rounds', roundId)),
+      getDocs(query(collection(requireFirestoreDb(), 'jalur'), limit(250))),
+      getDocs(query(collection(requireFirestoreDb(), 'matches'), where('eventId', '==', eventId), limit(400))),
     ]);
     if (!rSnap.exists()) throw new Error('Putaran tidak ditemukan.');
     const round = mapRoundDoc(rSnap.id, rSnap.data() as Record<string, unknown>);
@@ -1914,7 +1920,7 @@ export async function fsImportEventDraw(
       }
     }
 
-    const batch = writeBatch(db);
+    const batch = writeBatch(requireFirestoreDb());
     let count = 0;
     for (let i = 0; i < Math.min(200, rows.length); i += 1) {
       const r = rows[i];
@@ -1963,9 +1969,9 @@ export async function fsImportEventDraw(
         updatedAt: serverTimestamp(),
       };
       if (existing) {
-        batch.update(doc(db, 'matches', docId), payload);
+        batch.update(doc(requireFirestoreDb(), 'matches', docId), payload);
       } else {
-        batch.set(doc(db, 'matches', docId), { ...payload, createdAt: serverTimestamp() });
+        batch.set(doc(requireFirestoreDb(), 'matches', docId), { ...payload, createdAt: serverTimestamp() });
       }
       count += 1;
     }
@@ -1993,13 +1999,13 @@ export async function fsCreateManualMatch(input: {
   const path = `matches/${id}`;
   try {
     const [kiriSnap, kananSnap] = await Promise.all([
-      input.kiriId ? getDoc(doc(db, 'jalur', input.kiriId)) : Promise.resolve(null),
-      input.kananId ? getDoc(doc(db, 'jalur', input.kananId)) : Promise.resolve(null),
+      input.kiriId ? getDoc(doc(requireFirestoreDb(), 'jalur', input.kiriId)) : Promise.resolve(null),
+      input.kananId ? getDoc(doc(requireFirestoreDb(), 'jalur', input.kananId)) : Promise.resolve(null),
     ]);
     const kiri = kiriSnap?.exists() ? mapJalurDoc(kiriSnap.id, kiriSnap.data() as Record<string, unknown>) : null;
     const kanan = kananSnap?.exists() ? mapJalurDoc(kananSnap.id, kananSnap.data() as Record<string, unknown>) : null;
     const isBay = !kanan && Boolean(input.isBay);
-    await setDoc(doc(db, 'matches', id), {
+    await setDoc(doc(requireFirestoreDb(), 'matches', id), {
       eventId: input.eventId,
       roundId: input.roundId,
       roundNumber: input.roundNumber,
@@ -2032,15 +2038,15 @@ export async function fsUpdateMatchLanes(
   const path = `matches/${matchId}`;
   try {
     const [mSnap, kiriSnap, kananSnap] = await Promise.all([
-      getDoc(doc(db, 'matches', matchId)),
-      input.kiriId ? getDoc(doc(db, 'jalur', input.kiriId)) : Promise.resolve(null),
-      input.kananId ? getDoc(doc(db, 'jalur', input.kananId)) : Promise.resolve(null),
+      getDoc(doc(requireFirestoreDb(), 'matches', matchId)),
+      input.kiriId ? getDoc(doc(requireFirestoreDb(), 'jalur', input.kiriId)) : Promise.resolve(null),
+      input.kananId ? getDoc(doc(requireFirestoreDb(), 'jalur', input.kananId)) : Promise.resolve(null),
     ]);
     if (!mSnap.exists()) throw new Error('Hilir tidak ditemukan.');
     const kiri = kiriSnap?.exists() ? mapJalurDoc(kiriSnap.id, kiriSnap.data() as Record<string, unknown>) : null;
     const kanan = kananSnap?.exists() ? mapJalurDoc(kananSnap.id, kananSnap.data() as Record<string, unknown>) : null;
     const isBay = !kanan && Boolean(input.isBay);
-    await updateDoc(doc(db, 'matches', matchId), {
+    await updateDoc(doc(requireFirestoreDb(), 'matches', matchId), {
       matchOrder: input.matchOrder ?? (mSnap.data() as Record<string, unknown>).matchOrder,
       jalurKiriId: kiri ? kiri.id : '',
       jalurKiriName: kiri ? kiri.namaJalur : '',
@@ -2066,11 +2072,11 @@ export async function fsAssignMatchOpponent(
 ): Promise<void> {
   const path = `matches/${matchId}`;
   try {
-    const mSnap = await getDoc(doc(db, 'matches', matchId));
+    const mSnap = await getDoc(doc(requireFirestoreDb(), 'matches', matchId));
     if (!mSnap.exists()) throw new Error('Hilir tidak ditemukan.');
     const m = mapMatchDoc(mSnap.id, mSnap.data() as Record<string, unknown>);
     if (input.isBay) {
-      await updateDoc(doc(db, 'matches', matchId), {
+      await updateDoc(doc(requireFirestoreDb(), 'matches', matchId), {
         jalurKananId: '',
         jalurKananName: 'BAY',
         jalurKananAsal: '',
@@ -2084,7 +2090,7 @@ export async function fsAssignMatchOpponent(
       return;
     }
     if (!input.kananId) {
-      await updateDoc(doc(db, 'matches', matchId), {
+      await updateDoc(doc(requireFirestoreDb(), 'matches', matchId), {
         jalurKananId: '',
         jalurKananName: '',
         jalurKananAsal: '',
@@ -2097,10 +2103,10 @@ export async function fsAssignMatchOpponent(
       });
       return;
     }
-    const kSnap = await getDoc(doc(db, 'jalur', input.kananId));
+    const kSnap = await getDoc(doc(requireFirestoreDb(), 'jalur', input.kananId));
     if (!kSnap.exists()) throw new Error('Jalur lawan tidak ditemukan.');
     const kanan = mapJalurDoc(kSnap.id, kSnap.data() as Record<string, unknown>);
-    await updateDoc(doc(db, 'matches', matchId), {
+    await updateDoc(doc(requireFirestoreDb(), 'matches', matchId), {
       jalurKananId: kanan.id,
       jalurKananName: kanan.namaJalur,
       jalurKananAsal: formatJalurAsal(kanan),
@@ -2118,7 +2124,7 @@ export async function fsAssignMatchOpponent(
 export async function fsUpdateMatchNote(matchId: string, keterangan: string): Promise<void> {
   const path = `matches/${matchId}`;
   try {
-    await updateDoc(doc(db, 'matches', matchId), {
+    await updateDoc(doc(requireFirestoreDb(), 'matches', matchId), {
       keterangan: sanitizeString(keterangan, SCHEMA_LIMITS.MATCH_NOTE_MAX),
       updatedAt: serverTimestamp(),
     });
@@ -2130,10 +2136,10 @@ export async function fsUpdateMatchNote(matchId: string, keterangan: string): Pr
 export async function fsSwapMatchSides(matchId: string): Promise<void> {
   const path = `matches/${matchId}`;
   try {
-    const snap = await getDoc(doc(db, 'matches', matchId));
+    const snap = await getDoc(doc(requireFirestoreDb(), 'matches', matchId));
     if (!snap.exists()) throw new Error('Hilir tidak ditemukan.');
     const m = mapMatchDoc(snap.id, snap.data() as Record<string, unknown>);
-    await updateDoc(doc(db, 'matches', matchId), {
+    await updateDoc(doc(requireFirestoreDb(), 'matches', matchId), {
       jalurKiriId: m.jalurKananId,
       jalurKiriName: m.jalurKananName,
       jalurKiriAsal: m.jalurKananAsal,
@@ -2155,8 +2161,8 @@ export async function fsSyncEventAutoPodium(
   const path = `events/${eventId}`;
   try {
     const [evSnap, mSnap] = await Promise.all([
-      getDoc(doc(db, 'events', eventId)),
-      getDocs(query(collection(db, 'matches'), where('eventId', '==', eventId), limit(400))),
+      getDoc(doc(requireFirestoreDb(), 'events', eventId)),
+      getDocs(query(collection(requireFirestoreDb(), 'matches'), where('eventId', '==', eventId), limit(400))),
     ]);
     if (!evSnap.exists()) return;
     const ev = mapEventDoc(evSnap.id, evSnap.data() as Record<string, unknown>);
@@ -2172,7 +2178,7 @@ export async function fsSyncEventAutoPodium(
       );
       const merged = [...auto.podium, ...extraManual].sort((a, b) => a.rank - b.rank).slice(0, 20);
       const firstPlace = merged.find((c) => c.rank === 1) || merged[0];
-      await updateDoc(doc(db, 'events', eventId), {
+      await updateDoc(doc(requireFirestoreDb(), 'events', eventId), {
         champions: merged,
         championJalurId: firstPlace?.jalurId || '',
         championJalurName: firstPlace?.jalurName || '',
@@ -2186,7 +2192,7 @@ export async function fsSyncEventAutoPodium(
       !auto.isFinalConcluded &&
       ev.championJalurId === resetPrevWinnerId
     ) {
-      await updateDoc(doc(db, 'events', eventId), {
+      await updateDoc(doc(requireFirestoreDb(), 'events', eventId), {
         champions: [],
         championJalurId: '',
         championJalurName: '',
@@ -2208,9 +2214,9 @@ function isFsSpecialPlayoff(m: PacuMatch): boolean {
 
 async function fsSyncSemifinalFollowupMatches(eventId: string, roundNumber: number): Promise<void> {
   const [evSnap, rSnap, mSnap] = await Promise.all([
-    getDoc(doc(db, 'events', eventId)),
-    getDocs(query(collection(db, 'rounds'), where('eventId', '==', eventId), limit(60))),
-    getDocs(query(collection(db, 'matches'), where('eventId', '==', eventId), limit(400))),
+    getDoc(doc(requireFirestoreDb(), 'events', eventId)),
+    getDocs(query(collection(requireFirestoreDb(), 'rounds'), where('eventId', '==', eventId), limit(60))),
+    getDocs(query(collection(requireFirestoreDb(), 'matches'), where('eventId', '==', eventId), limit(400))),
   ]);
   if (!evSnap.exists()) return;
   const ev = mapEventDoc(evSnap.id, evSnap.data() as Record<string, unknown>);
@@ -2262,7 +2268,7 @@ async function fsSyncSemifinalFollowupMatches(eventId: string, roundNumber: numb
         const keepKiri = nm.jalurKiriId && activeSemiJalur.has(nm.jalurKiriId);
         const keepKanan = nm.jalurKananId && activeSemiJalur.has(nm.jalurKananId);
         if (!keepKiri || !keepKanan) {
-          await updateDoc(doc(db, 'matches', nm.id), {
+          await updateDoc(doc(requireFirestoreDb(), 'matches', nm.id), {
             ...(keepKiri ? {} : { jalurKiriId: '', jalurKiriName: '', jalurKiriAsal: '' }),
             ...(keepKanan ? {} : { jalurKananId: '', jalurKananName: '', jalurKananAsal: '' }),
             updatedAt: serverTimestamp(),
@@ -2287,8 +2293,8 @@ async function fsSyncSemifinalFollowupMatches(eventId: string, roundNumber: numb
 
   if (!nextRound) {
     const newRndId = newClientId('rnd');
-    const roundBatch = writeBatch(db);
-    roundBatch.set(doc(db, 'rounds', newRndId), {
+    const roundBatch = writeBatch(requireFirestoreDb());
+    roundBatch.set(doc(requireFirestoreDb(), 'rounds', newRndId), {
       eventId,
       dayNumber: currRound?.dayNumber || 1,
       roundNumber: nextRoundNum,
@@ -2297,7 +2303,7 @@ async function fsSyncSemifinalFollowupMatches(eventId: string, roundNumber: numb
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    roundBatch.update(doc(db, 'events', eventId), {
+    roundBatch.update(doc(requireFirestoreDb(), 'events', eventId), {
       currentRound: Math.max(ev.currentRound, nextRoundNum),
       updatedAt: serverTimestamp(),
     });
@@ -2314,7 +2320,7 @@ async function fsSyncSemifinalFollowupMatches(eventId: string, roundNumber: numb
     };
   }
 
-  const batch = writeBatch(db);
+  const batch = writeBatch(requireFirestoreDb());
 
   const existingThird = nextMatches.find(
     (m) => m.matchType === 'perebutan_juara_3_4' || m.matchType === 'perebutan_juara_3_4_cabut_undi'
@@ -2331,7 +2337,7 @@ async function fsSyncSemifinalFollowupMatches(eventId: string, roundNumber: numb
 
   if (!existingThird) {
     const thirdOrder = nextFreeOrder();
-    batch.set(doc(db, 'matches', newClientId('mch')), {
+    batch.set(doc(requireFirestoreDb(), 'matches', newClientId('mch')), {
       eventId,
       roundId: nextRound.id,
       roundNumber: nextRoundNum,
@@ -2353,7 +2359,7 @@ async function fsSyncSemifinalFollowupMatches(eventId: string, roundNumber: numb
       updatedAt: serverTimestamp(),
     });
   } else if (existingThird.winnerSide === 'none') {
-    batch.update(doc(db, 'matches', existingThird.id), {
+    batch.update(doc(requireFirestoreDb(), 'matches', existingThird.id), {
       jalurKiriId: l1.id,
       jalurKiriName: l1.name,
       jalurKiriAsal: l1.asal,
@@ -2367,7 +2373,7 @@ async function fsSyncSemifinalFollowupMatches(eventId: string, roundNumber: numb
 
   if (!existingFinal) {
     const finalOrder = nextFreeOrder();
-    batch.set(doc(db, 'matches', newClientId('mch')), {
+    batch.set(doc(requireFirestoreDb(), 'matches', newClientId('mch')), {
       eventId,
       roundId: nextRound.id,
       roundNumber: nextRoundNum,
@@ -2389,7 +2395,7 @@ async function fsSyncSemifinalFollowupMatches(eventId: string, roundNumber: numb
       updatedAt: serverTimestamp(),
     });
   } else if (existingFinal.winnerSide === 'none' && !existingFinal.isBay) {
-    batch.update(doc(db, 'matches', existingFinal.id), {
+    batch.update(doc(requireFirestoreDb(), 'matches', existingFinal.id), {
       jalurKiriId: w1.id,
       jalurKiriName: w1.name,
       jalurKiriAsal: w1.asal,
@@ -2407,7 +2413,7 @@ async function fsSyncSemifinalFollowupMatches(eventId: string, roundNumber: numb
 export async function fsUpdateMatchType(matchId: string, matchType: MatchType): Promise<void> {
   const path = `matches/${matchId}`;
   try {
-    const snap = await getDoc(doc(db, 'matches', matchId));
+    const snap = await getDoc(doc(requireFirestoreDb(), 'matches', matchId));
     if (!snap.exists()) throw new Error('Hilir tidak ditemukan.');
     const m = mapMatchDoc(snap.id, snap.data() as Record<string, unknown>);
     let nextNote = m.keterangan || '';
@@ -2420,7 +2426,7 @@ export async function fsUpdateMatchType(matchId: string, matchType: MatchType): 
         nextNote = 'Perebutan Juara 3 & 4 (Kalah Semifinal)';
       }
     }
-    await updateDoc(doc(db, 'matches', matchId), {
+    await updateDoc(doc(requireFirestoreDb(), 'matches', matchId), {
       matchType,
       isRacing: matchType === 'perebutan_juara_3_4_cabut_undi' ? false : m.isRacing,
       keterangan: nextNote,
@@ -2439,14 +2445,14 @@ export async function fsSetMatchWinner(
 ): Promise<void> {
   const path = `matches/${matchId}`;
   try {
-    const snap = await getDoc(doc(db, 'matches', matchId));
+    const snap = await getDoc(doc(requireFirestoreDb(), 'matches', matchId));
     if (!snap.exists()) throw new Error('Hilir tidak ditemukan.');
     const m = mapMatchDoc(snap.id, snap.data() as Record<string, unknown>);
     const winnerJalurId =
       winnerSide === 'kiri' ? m.jalurKiriId : winnerSide === 'kanan' ? m.jalurKananId : '';
     const winnerJalurName =
       winnerSide === 'kiri' ? m.jalurKiriName : winnerSide === 'kanan' ? m.jalurKananName : '';
-    await updateDoc(doc(db, 'matches', matchId), {
+    await updateDoc(doc(requireFirestoreDb(), 'matches', matchId), {
       winnerSide,
       winnerJalurId,
       winnerJalurName,
@@ -2464,7 +2470,7 @@ export async function fsSetMatchWinner(
 export async function fsSetMatchRacing(matchId: string, isRacing: boolean): Promise<void> {
   const path = `matches/${matchId}`;
   try {
-    await updateDoc(doc(db, 'matches', matchId), {
+    await updateDoc(doc(requireFirestoreDb(), 'matches', matchId), {
       isRacing,
       updatedAt: serverTimestamp(),
     });
@@ -2476,7 +2482,7 @@ export async function fsSetMatchRacing(matchId: string, isRacing: boolean): Prom
 export async function fsDeletePacuMatch(matchId: string): Promise<void> {
   const path = `matches/${matchId}`;
   try {
-    await deleteDoc(doc(db, 'matches', matchId));
+    await deleteDoc(doc(requireFirestoreDb(), 'matches', matchId));
     await fsRecalculateAllJalurPoints();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
@@ -2491,8 +2497,8 @@ export async function fsCrownEventChampion(
   const path = `events/${eventId}`;
   try {
     const [snap, mSnap] = await Promise.all([
-      getDoc(doc(db, 'events', eventId)),
-      getDocs(query(collection(db, 'matches'), where('eventId', '==', eventId), limit(400))),
+      getDoc(doc(requireFirestoreDb(), 'events', eventId)),
+      getDocs(query(collection(requireFirestoreDb(), 'matches'), where('eventId', '==', eventId), limit(400))),
     ]);
     const existing = snap.exists() ? mapEventDoc(snap.id, snap.data() as Record<string, unknown>) : null;
     const prevChamps = existing?.champions || [];
@@ -2521,7 +2527,7 @@ export async function fsCrownEventChampion(
     }
     nextChamps = nextChamps.sort((a, b) => a.rank - b.rank).slice(0, 20);
 
-    await updateDoc(doc(db, 'events', eventId), {
+    await updateDoc(doc(requireFirestoreDb(), 'events', eventId), {
       status: 'Selesai',
       championJalurId: championId,
       championJalurName: sanitizeString(championName, SCHEMA_LIMITS.JALUR_NAME_MAX),
@@ -2544,7 +2550,7 @@ export async function fsCreateAnnouncement(input: {
   const id = newClientId('ann');
   const path = `announcements/${id}`;
   try {
-    await setDoc(doc(db, 'announcements', id), {
+    await setDoc(doc(requireFirestoreDb(), 'announcements', id), {
       title: sanitizeString(input.title, SCHEMA_LIMITS.ANNOUNCEMENT_TITLE_MAX),
       content: sanitizeString(input.content, SCHEMA_LIMITS.ANNOUNCEMENT_CONTENT_MAX),
       category: input.category,
@@ -2563,7 +2569,7 @@ export async function fsCreateAnnouncement(input: {
 export async function fsToggleAnnouncementPublish(id: string, published: boolean): Promise<void> {
   const path = `announcements/${id}`;
   try {
-    await updateDoc(doc(db, 'announcements', id), {
+    await updateDoc(doc(requireFirestoreDb(), 'announcements', id), {
       published: Boolean(published),
       updatedAt: serverTimestamp(),
     });
@@ -2575,7 +2581,7 @@ export async function fsToggleAnnouncementPublish(id: string, published: boolean
 export async function fsDeleteAnnouncement(id: string): Promise<void> {
   const path = `announcements/${id}`;
   try {
-    await deleteDoc(doc(db, 'announcements', id));
+    await deleteDoc(doc(requireFirestoreDb(), 'announcements', id));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -2587,7 +2593,7 @@ export async function fsFetchMySuggestions(): Promise<Suggestion[]> {
   const actor = requireCurrentFirebaseUid();
   try {
     const snap = await getDocs(
-      query(collection(db, 'suggestions'), where('userId', '==', actor.uid), limit(60))
+      query(collection(requireFirestoreDb(), 'suggestions'), where('userId', '==', actor.uid), limit(60))
     );
     return snap.docs
       .map((d) => mapSuggestionDoc(d.id, d.data() as Record<string, unknown>))
@@ -2602,7 +2608,7 @@ export async function fsSubmitSuggestion(subject: string, message: string): Prom
   const id = newClientId('sug');
   const path = `suggestions/${id}`;
   try {
-    await setDoc(doc(db, 'suggestions', id), {
+    await setDoc(doc(requireFirestoreDb(), 'suggestions', id), {
       userId: actor.uid,
       userName: actor.displayName,
       userEmail: actor.email,
@@ -2620,7 +2626,7 @@ export async function fsSubmitSuggestion(subject: string, message: string): Prom
 
 export async function fsFetchAdminSuggestions(): Promise<Suggestion[]> {
   try {
-    const snap = await getDocs(query(collection(db, 'suggestions'), limit(200)));
+    const snap = await getDocs(query(collection(requireFirestoreDb(), 'suggestions'), limit(200)));
     return snap.docs
       .map((d) => mapSuggestionDoc(d.id, d.data() as Record<string, unknown>))
       .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
@@ -2632,7 +2638,7 @@ export async function fsFetchAdminSuggestions(): Promise<Suggestion[]> {
 export async function fsUpdateSuggestionStatus(id: string, status: SuggestionStatus): Promise<void> {
   const path = `suggestions/${id}`;
   try {
-    await updateDoc(doc(db, 'suggestions', id), {
+    await updateDoc(doc(requireFirestoreDb(), 'suggestions', id), {
       status,
       updatedAt: serverTimestamp(),
     });
@@ -2644,7 +2650,7 @@ export async function fsUpdateSuggestionStatus(id: string, status: SuggestionSta
 export async function fsDeleteSuggestion(id: string): Promise<void> {
   const path = `suggestions/${id}`;
   try {
-    await deleteDoc(doc(db, 'suggestions', id));
+    await deleteDoc(doc(requireFirestoreDb(), 'suggestions', id));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -2665,7 +2671,7 @@ export async function fsCreateArticle(input: {
   const path = `articles/${id}`;
   const cat = sanitizeString(input.category || '', SCHEMA_LIMITS.ARTICLE_CATEGORY_MAX);
   try {
-    await setDoc(doc(db, 'articles', id), {
+    await setDoc(doc(requireFirestoreDb(), 'articles', id), {
       title: sanitizeString(input.title, SCHEMA_LIMITS.ARTICLE_TITLE_MAX),
       category: cat.length >= SCHEMA_LIMITS.ARTICLE_CATEGORY_MIN ? cat : 'Berita',
       summary: sanitizeString(input.summary || input.content.slice(0, 180), SCHEMA_LIMITS.ARTICLE_SUMMARY_MAX),
@@ -2706,7 +2712,7 @@ export async function fsUpdateArticle(
     if (input.content !== undefined) patch.content = sanitizeString(input.content, SCHEMA_LIMITS.ARTICLE_CONTENT_MAX);
     if (input.imageUrl !== undefined) patch.imageUrl = sanitizeString(input.imageUrl, SCHEMA_LIMITS.IMAGE_URL_MAX);
     if (input.published !== undefined) patch.published = Boolean(input.published);
-    await updateDoc(doc(db, 'articles', id), patch);
+    await updateDoc(doc(requireFirestoreDb(), 'articles', id), patch);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -2715,7 +2721,7 @@ export async function fsUpdateArticle(
 export async function fsDeleteArticle(id: string): Promise<void> {
   const path = `articles/${id}`;
   try {
-    await deleteDoc(doc(db, 'articles', id));
+    await deleteDoc(doc(requireFirestoreDb(), 'articles', id));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -2727,7 +2733,7 @@ export async function fsFetchMyPredictions(): Promise<Prediction[]> {
   const actor = requireCurrentFirebaseUid();
   try {
     const snap = await getDocs(
-      query(collection(db, 'predictions'), where('userId', '==', actor.uid), limit(100))
+      query(collection(requireFirestoreDb(), 'predictions'), where('userId', '==', actor.uid), limit(100))
     );
     return snap.docs
       .map((d) => mapPredictionDoc(d.id, d.data() as Record<string, unknown>))
@@ -2744,13 +2750,13 @@ export async function fsSubmitPrediction(
 ): Promise<string> {
   const actor = requireCurrentFirebaseUid();
   try {
-    const mSnap = await getDoc(doc(db, 'matches', matchId));
+    const mSnap = await getDoc(doc(requireFirestoreDb(), 'matches', matchId));
     if (!mSnap.exists()) throw new Error('Hilir tidak ditemukan.');
     const m = mapMatchDoc(mSnap.id, mSnap.data() as Record<string, unknown>);
     if (m.isBay || m.winnerSide !== 'none' || !m.jalurKiriId || !m.jalurKananId) {
       throw new Error('Hilir sudah selesai, belum memiliki lawan, atau tidak valid untuk ditebak.');
     }
-    const evSnap = await getDoc(doc(db, 'events', m.eventId));
+    const evSnap = await getDoc(doc(requireFirestoreDb(), 'events', m.eventId));
     if (!evSnap.exists()) throw new Error('Iven pacu tidak ditemukan.');
     const ev = mapEventDoc(evSnap.id, evSnap.data() as Record<string, unknown>);
     const predStatus = getEventPredictionStatus(ev);
@@ -2767,13 +2773,13 @@ export async function fsSubmitPrediction(
       throw new Error('Jalur pilihan tidak bertanding pada hilir ini.');
     }
     const existing = await getDocs(
-      query(collection(db, 'predictions'), where('userId', '==', actor.uid), limit(250))
+      query(collection(requireFirestoreDb(), 'predictions'), where('userId', '==', actor.uid), limit(250))
     );
     const matchPred = existing.docs.find(
       (d) => (d.data() as Record<string, unknown>).matchId === matchId
     );
     if (matchPred) {
-      await updateDoc(doc(db, 'predictions', matchPred.id), {
+      await updateDoc(doc(requireFirestoreDb(), 'predictions', matchPred.id), {
         predictedJalurId,
         predictedJalurName,
         updatedAt: serverTimestamp(),
@@ -2781,7 +2787,7 @@ export async function fsSubmitPrediction(
       return matchPred.id;
     }
     const id = newClientId('prd');
-    await setDoc(doc(db, 'predictions', id), {
+    await setDoc(doc(requireFirestoreDb(), 'predictions', id), {
       userId: actor.uid,
       userName: actor.displayName,
       eventId: m.eventId,
@@ -2803,7 +2809,7 @@ export async function fsFetchMyRewardRedemptions(): Promise<RewardRedemption[]> 
   const actor = requireCurrentFirebaseUid();
   try {
     const snap = await getDocs(
-      query(collection(db, 'reward_redemptions'), where('userId', '==', actor.uid), limit(50))
+      query(collection(requireFirestoreDb(), 'reward_redemptions'), where('userId', '==', actor.uid), limit(50))
     );
     return snap.docs
       .map((d) => mapRedemptionDoc(d.id, d.data() as Record<string, unknown>))
@@ -2818,7 +2824,7 @@ export async function fsRedeemReward(rewardId: string): Promise<{ id: string; re
   const reward = DEFAULT_REWARD_CATALOG.find((r) => r.id === rewardId);
   if (!reward) throw new Error('Item hadiah tidak ditemukan.');
   try {
-    const uSnap = await getDoc(doc(db, 'users', actor.uid));
+    const uSnap = await getDoc(doc(requireFirestoreDb(), 'users', actor.uid));
     if (!uSnap.exists()) throw new Error('Profil pengguna tidak ditemukan.');
     const profile = mapUserDoc(uSnap.id, uSnap.data() as Record<string, unknown>);
     if ((profile.points || 0) < reward.costPoints) {
@@ -2826,12 +2832,12 @@ export async function fsRedeemReward(rewardId: string): Promise<{ id: string; re
     }
     const remainingPoints = (profile.points || 0) - reward.costPoints;
     const id = newClientId('rdm');
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'users', actor.uid), {
+    const batch = writeBatch(requireFirestoreDb());
+    batch.update(doc(requireFirestoreDb(), 'users', actor.uid), {
       points: remainingPoints,
       updatedAt: serverTimestamp(),
     });
-    batch.set(doc(db, 'reward_redemptions', id), {
+    batch.set(doc(requireFirestoreDb(), 'reward_redemptions', id), {
       userId: actor.uid,
       userName: actor.displayName,
       rewardId: reward.id,

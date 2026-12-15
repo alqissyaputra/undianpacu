@@ -1,29 +1,120 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore, initializeFirestore } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { initializeApp, type FirebaseApp } from 'firebase/app';
+import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 
-const app = initializeApp(firebaseConfig);
+interface FirebaseAppletConfigShape {
+  projectId?: string;
+  appId?: string;
+  apiKey?: string;
+  authDomain?: string;
+  firestoreDatabaseId?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+}
 
-function initFirestoreClient() {
+const configGlobs = import.meta.glob('../../firebase-applet-config.json', { eager: true }) as Record<
+  string,
+  { default?: FirebaseAppletConfigShape } | FirebaseAppletConfigShape
+>;
+
+function resolveClientFirebaseConfig(): FirebaseAppletConfigShape | null {
+  if (import.meta.env.VITE_DISABLE_FIREBASE === 'true') {
+    return null;
+  }
+  const firstEntry = Object.values(configGlobs)[0];
+  const raw =
+    firstEntry && 'default' in firstEntry && firstEntry.default
+      ? firstEntry.default
+      : (firstEntry as FirebaseAppletConfigShape | undefined);
+
+  if (!raw || !raw.projectId || raw.projectId === 'remixed-project-id' || !raw.apiKey) {
+    return null;
+  }
+  return raw;
+}
+
+const loadedConfig = resolveClientFirebaseConfig();
+
+export const firebaseEnabled = Boolean(loadedConfig);
+export const firebaseConfigInfo = {
+  projectId: loadedConfig?.projectId || '',
+  firestoreDatabaseId: loadedConfig?.firestoreDatabaseId || '(default)',
+};
+
+let app: FirebaseApp | null = null;
+let dbInstance: Firestore | null = null;
+let authInstance: Auth | null = null;
+let googleProviderInstance: GoogleAuthProvider | null = null;
+let sheetsGoogleProviderInstance: GoogleAuthProvider | null = null;
+let cachedSheetsAccessToken: string | null = null;
+
+if (loadedConfig) {
   try {
-    return initializeFirestore(
-      app,
-      {
-        experimentalForceLongPolling: true,
-      },
-      firebaseConfig.firestoreDatabaseId
-    );
+    app = initializeApp(loadedConfig);
+    if (loadedConfig.firestoreDatabaseId) {
+      try {
+        dbInstance = initializeFirestore(
+          app,
+          {
+            experimentalForceLongPolling: true,
+          },
+          loadedConfig.firestoreDatabaseId
+        );
+      } catch {
+        dbInstance = getFirestore(app, loadedConfig.firestoreDatabaseId);
+      }
+    } else {
+      dbInstance = null;
+    }
+    authInstance = getAuth(app);
+    googleProviderInstance = new GoogleAuthProvider();
+    googleProviderInstance.setCustomParameters({ prompt: 'select_account' });
+
+    sheetsGoogleProviderInstance = new GoogleAuthProvider();
+    sheetsGoogleProviderInstance.addScope('https://www.googleapis.com/auth/spreadsheets');
+    sheetsGoogleProviderInstance.setCustomParameters({ prompt: 'consent select_account' });
   } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    app = null;
+    dbInstance = null;
+    authInstance = null;
+    googleProviderInstance = null;
+    sheetsGoogleProviderInstance = null;
   }
 }
 
-export const db = initFirestoreClient();
-export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
+export const db: Firestore | null = dbInstance;
+export const firestoreEnabled = Boolean(dbInstance);
+export const auth: Auth | null = authInstance;
+export const googleProvider: GoogleAuthProvider | null = googleProviderInstance;
+export const sheetsGoogleProvider: GoogleAuthProvider | null = sheetsGoogleProviderInstance;
 
-googleProvider.setCustomParameters({ prompt: 'select_account' });
+export function getSheetsAccessToken(): string | null {
+  return cachedSheetsAccessToken;
+}
+
+export function setSheetsAccessToken(token: string | null): void {
+  cachedSheetsAccessToken = token && token.trim() ? token.trim() : null;
+}
+
+export function requireFirestoreDb(): Firestore {
+  if (!dbInstance) {
+    throw new Error('Firebase Firestore tidak aktif pada mode Hostinger/Standalone.');
+  }
+  return dbInstance;
+}
+
+export function requireFirebaseAuth(): Auth {
+  if (!authInstance) {
+    throw new Error('Autentikasi Google/Firebase tidak aktif pada mode Hostinger/Standalone.');
+  }
+  return authInstance;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -58,16 +149,17 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  const curUser = authInstance?.currentUser ?? null;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: curUser?.uid,
+      email: curUser?.email,
+      emailVerified: curUser?.emailVerified,
+      isAnonymous: curUser?.isAnonymous,
+      tenantId: curUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        curUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           displayName: provider.displayName,
           email: provider.email,
@@ -156,8 +248,9 @@ export function mapFirebaseAuthError(error: unknown): string {
 }
 
 async function testConnection(): Promise<void> {
+  if (!dbInstance) return;
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await getDocFromServer(doc(dbInstance, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
@@ -165,6 +258,6 @@ async function testConnection(): Promise<void> {
   }
 }
 
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && dbInstance) {
   void testConnection();
 }

@@ -62,7 +62,14 @@ export const requireAuth = async (
     return;
   }
 
-  // Fallback to Firebase ID Token (Google login)
+  // Fallback to Firebase ID Token (Google login) if enabled on this server
+  if (!adminAuth) {
+    res.status(401).json({
+      error: 'Login Google/Firebase dinonaktifkan pada server ini. Silakan masuk dengan Nama & Kata Sandi.',
+    });
+    return;
+  }
+
   let decodedToken;
   try {
     decodedToken = await adminAuth.verifyIdToken(token);
