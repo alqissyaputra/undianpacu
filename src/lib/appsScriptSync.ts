@@ -3,7 +3,7 @@ import {
   ApiError,
   appSettings,
   db,
-  getFirebaseExportPayloadDb,
+  getFullDatabaseExportDb,
   restoreDatabaseBackupDb,
 } from '../db/repository.ts';
 import {
@@ -409,7 +409,7 @@ export async function syncAllDataToAppsScriptNow(): Promise<{
 
   syncInFlight = true;
   try {
-    const exported = (await getFirebaseExportPayloadDb()) as unknown as SheetDatabasePayload;
+    const exported = (await getFullDatabaseExportDb()) as unknown as SheetDatabasePayload;
     const { tables, counts } = buildSheetTablesFromPayload(exported);
 
     const res = await postToAppsScript(eff.effectiveUrl, {

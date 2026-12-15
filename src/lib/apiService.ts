@@ -15,6 +15,7 @@ import {
   DEFAULT_SPONSOR_CONFIG,
   DEFAULT_THEME_CONFIG,
   THEME_PRESET_IDS,
+  DatabaseBackupPayload,
   DatabaseQuotaReport,
   DatabaseRestoreResult,
   EventBookingSlot,
@@ -64,7 +65,12 @@ import {
   sqlApiRequestRaw,
 } from './apiServiceHelper';
 import {
+  buildLocalAdminOverviewFallback,
+  buildLocalBackupPayloadFallback,
+  buildLocalDatabaseStatsFallback,
   buildSeededEventDrawFallback,
+  buildSeededHeadToHeadFallback,
+  buildSeededJalurMatchesFallback,
   buildSeededPortalFallback,
   isLocalFallbackToken,
   localBootstrapAdmin,
@@ -75,73 +81,6 @@ import {
   localRegisterUser,
   localUpdateOwnProfile,
 } from './localAuthFallback';
-import {
-  fsAddJalurPhoto,
-  fsAssignMatchOpponent,
-  fsBulkImportJalur,
-  fsCreateAnnouncement,
-  fsCreateArticle,
-  fsCreateJalur,
-  fsCreateManualMatch,
-  fsCreateNextRound,
-  fsCreatePacuEvent,
-  fsCrownEventChampion,
-  fsDeleteAnnouncement,
-  fsDeleteArticle,
-  fsDeleteJalur,
-  fsDeleteJalurPhoto,
-  fsDeletePacuEvent,
-  fsDeletePacuMatch,
-  fsDeleteSuggestion,
-  fsDeleteUser,
-  fsFetchAdminOverview,
-  fsFetchAdminSuggestions,
-  fsFetchEventDraw,
-  fsFetchHeadToHead,
-  fsFetchJalurMatches,
-  fsFetchMyPredictions,
-  fsFetchMyRewardRedemptions,
-  fsFetchMySuggestions,
-  fsFetchPortalData,
-  fsFetchPublicLandingConfig,
-  fsFetchPublicPortalData,
-  fsFetchWatermarkConfig,
-  fsImportEventDraw,
-  fsRecalculateAllJalurPoints,
-  fsRedeemReward,
-  fsRenamePacuRound,
-  fsSaveAppSetting,
-  fsSetJalurPhotoApproval,
-  fsSetMatchRacing,
-  fsSetMatchWinner,
-  fsSetUserApproval,
-  fsSubmitPrediction,
-  fsSubmitSuggestion,
-  fsSwapMatchSides,
-  fsToggleAnnouncementPublish,
-  fsToggleUserRole,
-  fsToggleUserStatus,
-  fsUpdateArticle,
-  fsUpdateEventChampions,
-  fsUpdateEventDetails,
-  fsUpdateEventParticipants,
-  fsUpdateJalur,
-  fsUpdateJalurTukang,
-  fsUpdateMatchLanes,
-  fsUpdateMatchNote,
-  fsUpdateMatchType,
-  fsUpdateOwnProfile,
-  fsUpdatePacuEvent,
-  fsUpdateRoundJalurSlots,
-  fsUpdateSuggestionStatus,
-  fsUpdateUserDepartment,
-  fsUpdateUserPhoto,
-} from './firestoreFallback';
-import {
-  fetchFirebaseExportFromServer,
-  syncExportPayloadToFirestore,
-  type FirebaseExportPayload,
-} from './firebaseSync';
 import {
   isSafeImageUrl,
   SCHEMA_LIMITS,
@@ -413,7 +352,6 @@ export interface AdminStatusResponse {
   adminName?: string;
   needsBootstrap: boolean;
   envOverrideActive: boolean;
-  firebaseAuthEnabled?: boolean;
 }
 
 export interface PasswordAuthResponse {
@@ -461,12 +399,7 @@ export async function fetchPublicLandingConfig(): Promise<{
   landingConfig: LandingConfig;
 }> {
   if (isStaticDeployment()) {
-    try {
-      const cfg = await fsFetchPublicLandingConfig();
-      return { version: getLocalVersion(), landingConfig: normalizeLandingConfig(cfg) };
-    } catch {
-      return { version: getLocalVersion(), landingConfig: DEFAULT_LANDING_CONFIG };
-    }
+    return { version: getLocalVersion(), landingConfig: DEFAULT_LANDING_CONFIG };
   }
   try {
     const data = await sqlApiRequest<{ version: number; landingConfig: Partial<LandingConfig> }>(
@@ -485,33 +418,8 @@ export async function fetchPublicLandingConfig(): Promise<{
 }
 
 export async function fetchPublicPortalData(): Promise<PublicPortalDataResponse> {
-  const loadFallback = async (): Promise<PublicPortalDataResponse> => {
-    try {
-      const data = await fsFetchPublicPortalData();
-      return {
-        version: getLocalVersion(),
-        landingConfig: normalizeLandingConfig(data.landingConfig),
-        sponsorConfig: normalizeSponsorConfig(data.sponsorConfig),
-        themeConfig: normalizeThemeConfig(data.themeConfig),
-        portalSettings: normalizePortalSettings(data.portalSettings),
-        stats: data.stats,
-        leaderboard: data.leaderboard,
-        events: data.events,
-        jalur: data.jalur,
-        jalurPhotos: data.jalurPhotos,
-        allMatches: data.allMatches,
-        announcements: data.announcements,
-        articles: data.articles,
-        predictions: data.predictions,
-        rewardCatalog: data.rewardCatalog,
-      };
-    } catch {
-      return buildSeededPortalFallback(getLocalVersion());
-    }
-  };
-
   if (isStaticDeployment()) {
-    return loadFallback();
+    return buildSeededPortalFallback(getLocalVersion());
   }
   try {
     const data = await sqlApiRequest<PublicPortalDataResponse>('GET', '/api/public/portal', undefined, false);
@@ -525,7 +433,7 @@ export async function fetchPublicPortalData(): Promise<PublicPortalDataResponse>
     };
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      return loadFallback();
+      return buildSeededPortalFallback(getLocalVersion());
     }
     throw err;
   }
@@ -537,21 +445,8 @@ export async function fetchPublicEventDraw(eventId: string): Promise<{
   matches: PacuMatch[];
   pdfWatermarkConfig: PdfWatermarkConfig;
 }> {
-  const loadFallback = async () => {
-    try {
-      const data = await fsFetchEventDraw(eventId);
-      return {
-        version: getLocalVersion(),
-        rounds: data.rounds,
-        matches: data.matches,
-        pdfWatermarkConfig: normalizePdfWatermarkConfig(data.pdfWatermarkConfig),
-      };
-    } catch {
-      return buildSeededEventDrawFallback(eventId, getLocalVersion());
-    }
-  };
   if (isStaticDeployment()) {
-    return loadFallback();
+    return buildSeededEventDrawFallback(eventId, getLocalVersion());
   }
   try {
     const data = await sqlApiRequest<{
@@ -566,7 +461,7 @@ export async function fetchPublicEventDraw(eventId: string): Promise<{
     };
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      return loadFallback();
+      return buildSeededEventDrawFallback(eventId, getLocalVersion());
     }
     throw err;
   }
@@ -576,8 +471,7 @@ export async function fetchPublicJalurMatches(
   jalurId: string
 ): Promise<{ version: number; matches: PacuMatch[] }> {
   if (isStaticDeployment()) {
-    const matches = await fsFetchJalurMatches(jalurId);
-    return { version: getLocalVersion(), matches };
+    return { version: getLocalVersion(), matches: buildSeededJalurMatchesFallback(jalurId) };
   }
   try {
     return await sqlApiRequest<{ version: number; matches: PacuMatch[] }>(
@@ -588,8 +482,7 @@ export async function fetchPublicJalurMatches(
     );
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      const matches = await fsFetchJalurMatches(jalurId);
-      return { version: getLocalVersion(), matches };
+      return { version: getLocalVersion(), matches: buildSeededJalurMatchesFallback(jalurId) };
     }
     throw err;
   }
@@ -603,8 +496,7 @@ export async function fetchPublicHeadToHead(
     throw new Error('Pilih dua jalur yang berbeda untuk melihat Head to Head.');
   }
   if (isStaticDeployment()) {
-    const res = await fsFetchHeadToHead(jalurAId, jalurBId);
-    return { version: getLocalVersion(), ...res };
+    return { version: getLocalVersion(), ...buildSeededHeadToHeadFallback(jalurAId, jalurBId) };
   }
   try {
     return await sqlApiRequest<HeadToHeadResponse>(
@@ -615,8 +507,7 @@ export async function fetchPublicHeadToHead(
     );
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      const res = await fsFetchHeadToHead(jalurAId, jalurBId);
-      return { version: getLocalVersion(), ...res };
+      return { version: getLocalVersion(), ...buildSeededHeadToHeadFallback(jalurAId, jalurBId) };
     }
     throw err;
   }
@@ -749,6 +640,9 @@ export async function changeOwnPassword(newPassword: string): Promise<{ ok: bool
   }
 }
 
+const SERVER_REQUIRED_MSG =
+  'Operasi perubahan data memerlukan koneksi aktif ke server database PostgreSQL.';
+
 export async function updateOwnProfile(input: {
   displayName: string;
   department: string;
@@ -763,16 +657,13 @@ export async function updateOwnProfile(input: {
       notifyDataMutated(updated.version);
       return updated;
     }
-    const updated = await fsUpdateOwnProfile(input);
-    notifyDataMutated();
-    return { user: updated, version: getLocalVersion() };
+    throw new Error(SERVER_REQUIRED_MSG);
   }
-  const result = await sqlApiRequest<{ user: UserProfile; version: number }>('PATCH', '/api/profile', {
+  return sqlApiRequest<{ user: UserProfile; version: number }>('PATCH', '/api/profile', {
     displayName: cleanStr(input.displayName, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
     department: cleanStr(input.department, SCHEMA_LIMITS.DEPARTMENT_MAX),
     phone: cleanStr(input.phone, SCHEMA_LIMITS.PHONE_MAX),
   });
-  return result;
 }
 
 // --- Portal Read Endpoints ---
@@ -794,23 +685,9 @@ export interface PortalDataResponse {
   rewardCatalog: RewardItem[];
 }
 
-export async function fetchPortalData(isAdmin = false): Promise<PortalDataResponse> {
-  const loadFallback = async (): Promise<PortalDataResponse> => {
-    try {
-      const data = await fsFetchPortalData(isAdmin);
-      return {
-        version: getLocalVersion(),
-        ...data,
-        sponsorConfig: normalizeSponsorConfig(data.sponsorConfig),
-        themeConfig: normalizeThemeConfig(data.themeConfig),
-        portalSettings: normalizePortalSettings(data.portalSettings),
-      };
-    } catch {
-      return buildSeededPortalFallback(getLocalVersion());
-    }
-  };
+export async function fetchPortalData(_isAdmin = false): Promise<PortalDataResponse> {
   if (isStaticDeployment()) {
-    return loadFallback();
+    return buildSeededPortalFallback(getLocalVersion());
   }
   try {
     const data = await sqlApiRequest<PortalDataResponse>('GET', '/api/portal-data');
@@ -823,7 +700,7 @@ export async function fetchPortalData(isAdmin = false): Promise<PortalDataRespon
     };
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      return loadFallback();
+      return buildSeededPortalFallback(getLocalVersion());
     }
     throw err;
   }
@@ -833,12 +710,8 @@ export async function fetchPdfWatermarkConfig(): Promise<{
   version: number;
   pdfWatermarkConfig: PdfWatermarkConfig;
 }> {
-  const loadFromFirestore = async () => {
-    const cfg = await fsFetchWatermarkConfig();
-    return { version: getLocalVersion(), pdfWatermarkConfig: normalizePdfWatermarkConfig(cfg) };
-  };
   if (isStaticDeployment()) {
-    return loadFromFirestore();
+    return { version: getLocalVersion(), pdfWatermarkConfig: DEFAULT_PDF_WATERMARK_CONFIG };
   }
   try {
     const data = await sqlApiRequest<{
@@ -851,7 +724,7 @@ export async function fetchPdfWatermarkConfig(): Promise<{
     };
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      return loadFromFirestore();
+      return { version: getLocalVersion(), pdfWatermarkConfig: DEFAULT_PDF_WATERMARK_CONFIG };
     }
     throw err;
   }
@@ -863,17 +736,8 @@ export async function fetchEventDraw(eventId: string): Promise<{
   matches: PacuMatch[];
   pdfWatermarkConfig: PdfWatermarkConfig;
 }> {
-  const loadFromFirestore = async () => {
-    const data = await fsFetchEventDraw(eventId);
-    return {
-      version: getLocalVersion(),
-      rounds: data.rounds,
-      matches: data.matches,
-      pdfWatermarkConfig: normalizePdfWatermarkConfig(data.pdfWatermarkConfig),
-    };
-  };
   if (isStaticDeployment()) {
-    return loadFromFirestore();
+    return buildSeededEventDrawFallback(eventId, getLocalVersion());
   }
   try {
     const data = await sqlApiRequest<{
@@ -888,7 +752,7 @@ export async function fetchEventDraw(eventId: string): Promise<{
     };
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      return loadFromFirestore();
+      return buildSeededEventDrawFallback(eventId, getLocalVersion());
     }
     throw err;
   }
@@ -898,8 +762,7 @@ export async function fetchJalurMatches(
   jalurId: string
 ): Promise<{ version: number; matches: PacuMatch[] }> {
   if (isStaticDeployment()) {
-    const matches = await fsFetchJalurMatches(jalurId);
-    return { version: getLocalVersion(), matches };
+    return { version: getLocalVersion(), matches: buildSeededJalurMatchesFallback(jalurId) };
   }
   try {
     return await sqlApiRequest<{ version: number; matches: PacuMatch[] }>(
@@ -908,8 +771,7 @@ export async function fetchJalurMatches(
     );
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      const matches = await fsFetchJalurMatches(jalurId);
-      return { version: getLocalVersion(), matches };
+      return { version: getLocalVersion(), matches: buildSeededJalurMatchesFallback(jalurId) };
     }
     throw err;
   }
@@ -946,8 +808,7 @@ export async function fetchHeadToHead(
     throw new Error('Pilih dua jalur yang berbeda untuk melihat Head to Head.');
   }
   if (isStaticDeployment()) {
-    const res = await fsFetchHeadToHead(jalurAId, jalurBId);
-    return { version: getLocalVersion(), ...res };
+    return { version: getLocalVersion(), ...buildSeededHeadToHeadFallback(jalurAId, jalurBId) };
   }
   try {
     return await sqlApiRequest<HeadToHeadResponse>(
@@ -956,8 +817,7 @@ export async function fetchHeadToHead(
     );
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      const res = await fsFetchHeadToHead(jalurAId, jalurBId);
-      return { version: getLocalVersion(), ...res };
+      return { version: getLocalVersion(), ...buildSeededHeadToHeadFallback(jalurAId, jalurBId) };
     }
     throw err;
   }
@@ -967,15 +827,13 @@ export async function fetchHeadToHead(
 
 export async function fetchMySuggestions(): Promise<{ items: Suggestion[] }> {
   if (isStaticDeployment()) {
-    const items = await fsFetchMySuggestions();
-    return { items };
+    return { items: [] };
   }
   try {
     return await sqlApiRequest<{ items: Suggestion[] }>('GET', '/api/suggestions/mine');
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      const items = await fsFetchMySuggestions();
-      return { items };
+      return { items: [] };
     }
     throw err;
   }
@@ -988,23 +846,12 @@ export async function submitSuggestion(input: {
   const err = validateSuggestionInput(input);
   if (err) throw new Error(err);
   if (isStaticDeployment()) {
-    const id = await fsSubmitSuggestion(input.subject, input.message);
-    notifyDataMutated();
-    return { id, version: getLocalVersion() };
+    throw new Error(SERVER_REQUIRED_MSG);
   }
-  try {
-    return await sqlApiRequest<{ id: string; version: number }>('POST', '/api/suggestions', {
-      subject: cleanStr(input.subject, SCHEMA_LIMITS.SUGGESTION_SUBJECT_MAX),
-      message: cleanStr(input.message, SCHEMA_LIMITS.SUGGESTION_MESSAGE_MAX),
-    });
-  } catch (reqErr) {
-    if (isBackendUnavailableError(reqErr)) {
-      const id = await fsSubmitSuggestion(input.subject, input.message);
-      notifyDataMutated();
-      return { id, version: getLocalVersion() };
-    }
-    throw reqErr;
-  }
+  return sqlApiRequest<{ id: string; version: number }>('POST', '/api/suggestions', {
+    subject: cleanStr(input.subject, SCHEMA_LIMITS.SUGGESTION_SUBJECT_MAX),
+    message: cleanStr(input.message, SCHEMA_LIMITS.SUGGESTION_MESSAGE_MAX),
+  });
 }
 
 export async function submitUserJalurPhoto(input: {
@@ -1016,37 +863,24 @@ export async function submitUserJalurPhoto(input: {
     throw new Error('URL atau unggahan gambar tidak valid.');
   }
   if (isStaticDeployment()) {
-    const res = await fsAddJalurPhoto(input, false);
-    notifyDataMutated();
-    return { ...res, version: getLocalVersion() };
+    throw new Error(SERVER_REQUIRED_MSG);
   }
-  try {
-    return await sqlApiRequest<{ id: string; approvalStatus: ApprovalStatus; version: number }>(
-      'POST',
-      `/api/jalur/${encodeURIComponent(input.jalurId)}/photos`,
-      { imageUrl: input.imageUrl, caption: input.caption }
-    );
-  } catch (err) {
-    if (isBackendUnavailableError(err)) {
-      const res = await fsAddJalurPhoto(input, false);
-      notifyDataMutated();
-      return { ...res, version: getLocalVersion() };
-    }
-    throw err;
-  }
+  return sqlApiRequest<{ id: string; approvalStatus: ApprovalStatus; version: number }>(
+    'POST',
+    `/api/jalur/${encodeURIComponent(input.jalurId)}/photos`,
+    { imageUrl: input.imageUrl, caption: input.caption }
+  );
 }
 
 export async function fetchMyPredictions(): Promise<{ items: Prediction[] }> {
   if (isStaticDeployment()) {
-    const items = await fsFetchMyPredictions();
-    return { items };
+    return { items: [] };
   }
   try {
     return await sqlApiRequest<{ items: Prediction[] }>('GET', '/api/predictions');
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      const items = await fsFetchMyPredictions();
-      return { items };
+      return { items: [] };
     }
     throw err;
   }
@@ -1058,33 +892,20 @@ export async function submitMatchPrediction(input: {
   predictedJalurId: string;
 }): Promise<{ id: string; version: number }> {
   if (isStaticDeployment()) {
-    const id = await fsSubmitPrediction(input.eventId, input.matchId, input.predictedJalurId);
-    notifyDataMutated();
-    return { id, version: getLocalVersion() };
+    throw new Error(SERVER_REQUIRED_MSG);
   }
-  try {
-    return await sqlApiRequest<{ id: string; version: number }>('POST', '/api/predictions', input);
-  } catch (err) {
-    if (isBackendUnavailableError(err)) {
-      const id = await fsSubmitPrediction(input.eventId, input.matchId, input.predictedJalurId);
-      notifyDataMutated();
-      return { id, version: getLocalVersion() };
-    }
-    throw err;
-  }
+  return sqlApiRequest<{ id: string; version: number }>('POST', '/api/predictions', input);
 }
 
 export async function fetchMyRewardRedemptions(): Promise<{ items: RewardRedemption[] }> {
   if (isStaticDeployment()) {
-    const items = await fsFetchMyRewardRedemptions();
-    return { items };
+    return { items: [] };
   }
   try {
     return await sqlApiRequest<{ items: RewardRedemption[] }>('GET', '/api/rewards/redemptions');
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      const items = await fsFetchMyRewardRedemptions();
-      return { items };
+      return { items: [] };
     }
     throw err;
   }
@@ -1094,24 +915,13 @@ export async function redeemRewardItem(
   rewardId: string
 ): Promise<{ id: string; remainingPoints: number; version: number }> {
   if (isStaticDeployment()) {
-    const res = await fsRedeemReward(rewardId);
-    notifyDataMutated();
-    return { ...res, version: getLocalVersion() };
+    throw new Error(SERVER_REQUIRED_MSG);
   }
-  try {
-    return await sqlApiRequest<{ id: string; remainingPoints: number; version: number }>(
-      'POST',
-      '/api/rewards/redeem',
-      { rewardId }
-    );
-  } catch (err) {
-    if (isBackendUnavailableError(err)) {
-      const res = await fsRedeemReward(rewardId);
-      notifyDataMutated();
-      return { ...res, version: getLocalVersion() };
-    }
-    throw err;
-  }
+  return sqlApiRequest<{ id: string; remainingPoints: number; version: number }>(
+    'POST',
+    '/api/rewards/redeem',
+    { rewardId }
+  );
 }
 
 // --- Admin Read & Settings ---
@@ -1134,27 +944,8 @@ export interface AdminOverviewResponse {
 }
 
 export async function fetchAdminOverview(): Promise<AdminOverviewResponse> {
-  const loadFromFirestore = async (): Promise<AdminOverviewResponse> => {
-    const data = await fsFetchAdminOverview();
-    return {
-      version: getLocalVersion(),
-      users: data.users,
-      events: data.events,
-      jalur: data.jalur,
-      jalurPhotos: data.jalurPhotos,
-      announcements: data.announcements,
-      auditLogs: data.auditLogs,
-      suggestions: data.suggestions,
-      articles: data.articles,
-      landingConfig: normalizeLandingConfig(data.landingConfig),
-      pdfWatermarkConfig: normalizePdfWatermarkConfig(data.pdfWatermarkConfig),
-      sponsorConfig: normalizeSponsorConfig(data.sponsorConfig),
-      themeConfig: normalizeThemeConfig(data.themeConfig),
-      portalSettings: normalizePortalSettings(data.portalSettings),
-    };
-  };
   if (isStaticDeployment()) {
-    return loadFromFirestore();
+    return buildLocalAdminOverviewFallback(getLocalVersion());
   }
   try {
     const data = await sqlApiRequest<AdminOverviewResponse>('GET', '/api/admin/overview');
@@ -1170,7 +961,7 @@ export async function fetchAdminOverview(): Promise<AdminOverviewResponse> {
     };
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      return loadFromFirestore();
+      return buildLocalAdminOverviewFallback(getLocalVersion());
     }
     throw err;
   }
@@ -1180,17 +971,6 @@ export async function updateAdminSponsorConfig(
   input: Omit<SponsorConfig, 'updatedAt'>
 ): Promise<{ ok: boolean; sponsorConfig: SponsorConfig; version: number }> {
   const normalized = normalizeSponsorConfig({ ...input, updatedAt: Date.now() });
-  if (isStaticDeployment()) {
-    await fsSaveAppSetting(
-      'sponsor',
-      normalized as unknown as Record<string, unknown>,
-      'Ubah Slot Sponsor',
-      normalized.enabled ? 'Aktif' : 'Nonaktif',
-      `Slot sponsor diperbarui (${normalized.sponsors.length} mitra).`
-    );
-    notifyDataMutated();
-    return { ok: true, sponsorConfig: normalized, version: getLocalVersion() };
-  }
   return sqlApiRequest<{ ok: boolean; sponsorConfig: SponsorConfig; version: number }>(
     'PUT',
     '/api/admin/sponsor',
@@ -1203,19 +983,6 @@ export async function updateAdminThemeConfig(
   customColors?: CustomThemeColors
 ): Promise<{ ok: boolean; themeConfig: ThemeConfig; version: number }> {
   const normalized = normalizeThemeConfig({ presetId, customColors, updatedAt: Date.now() });
-  if (isStaticDeployment()) {
-    await fsSaveAppSetting(
-      'theme',
-      normalized as unknown as Record<string, unknown>,
-      'Ubah Tema Warna Portal',
-      normalized.presetId,
-      normalized.presetId === 'custom'
-        ? `Tema warna manual diterapkan (${normalized.customColors?.primary} / ${normalized.customColors?.accent}).`
-        : `Tema warna diubah menjadi ${normalized.presetId}.`
-    );
-    notifyDataMutated();
-    return { ok: true, themeConfig: normalized, version: getLocalVersion() };
-  }
   return sqlApiRequest<{ ok: boolean; themeConfig: ThemeConfig; version: number }>(
     'PUT',
     '/api/admin/theme',
@@ -1227,17 +994,6 @@ export async function updateAdminPortalSettings(
   input: Omit<PortalSettingsConfig, 'updatedAt'>
 ): Promise<{ ok: boolean; portalSettings: PortalSettingsConfig; version: number }> {
   const normalized = normalizePortalSettings({ ...input, updatedAt: Date.now() });
-  if (isStaticDeployment()) {
-    await fsSaveAppSetting(
-      'portal',
-      normalized as unknown as Record<string, unknown>,
-      'Ubah Pengaturan Portal Publik & Beranda',
-      normalized.publicEventsEnabled ? 'Publik Aktif' : 'Wajib Login',
-      'Pengaturan akses publik & CTA beranda diperbarui.'
-    );
-    notifyDataMutated();
-    return { ok: true, portalSettings: normalized, version: getLocalVersion() };
-  }
   return sqlApiRequest<{ ok: boolean; portalSettings: PortalSettingsConfig; version: number }>(
     'PUT',
     '/api/admin/portal-settings',
@@ -1249,17 +1005,6 @@ export async function updateAdminPdfWatermarkConfig(
   input: Omit<PdfWatermarkConfig, 'updatedAt'>
 ): Promise<{ ok: boolean; pdfWatermarkConfig: PdfWatermarkConfig; version: number }> {
   const normalized = normalizePdfWatermarkConfig({ ...input, updatedAt: Date.now() });
-  if (isStaticDeployment()) {
-    await fsSaveAppSetting(
-      'watermark',
-      normalized as unknown as Record<string, unknown>,
-      'Ubah Pengaturan Kop, Warna & Watermark PDF',
-      normalized.kopHeaderLine || normalized.text,
-      'Pengaturan kop, warna ekspor, dan watermark PDF diperbarui.'
-    );
-    notifyDataMutated();
-    return { ok: true, pdfWatermarkConfig: normalized, version: getLocalVersion() };
-  }
   return sqlApiRequest<{ ok: boolean; pdfWatermarkConfig: PdfWatermarkConfig; version: number }>(
     'PUT',
     '/api/admin/watermark',
@@ -1272,18 +1017,6 @@ export async function resetAdminPdfWatermarkConfig(): Promise<{
   pdfWatermarkConfig: PdfWatermarkConfig;
   version: number;
 }> {
-  if (isStaticDeployment()) {
-    const resetCfg: PdfWatermarkConfig = { ...DEFAULT_PDF_WATERMARK_CONFIG, updatedAt: Date.now() };
-    await fsSaveAppSetting(
-      'watermark',
-      resetCfg as unknown as Record<string, unknown>,
-      'Reset Pengaturan Kop, Warna & Watermark PDF',
-      DEFAULT_PDF_WATERMARK_CONFIG.text,
-      'Pengaturan kop, warna ekspor, dan watermark PDF dikembalikan ke bawaan.'
-    );
-    notifyDataMutated();
-    return { ok: true, pdfWatermarkConfig: resetCfg, version: getLocalVersion() };
-  }
   return sqlApiRequest<{ ok: boolean; pdfWatermarkConfig: PdfWatermarkConfig; version: number }>(
     'POST',
     '/api/admin/watermark/reset'
@@ -1296,17 +1029,6 @@ export async function updateAdminLandingConfig(
   const errMsg = validateLandingInput(input);
   if (errMsg) throw new Error(errMsg);
   const normalized = normalizeLandingConfig({ ...input, updatedAt: Date.now() });
-  if (isStaticDeployment()) {
-    await fsSaveAppSetting(
-      'landing',
-      normalized as unknown as Record<string, unknown>,
-      'Ubah Tampilan Beranda',
-      normalized.brandTitle,
-      'Tampilan & foto beranda diperbarui.'
-    );
-    notifyDataMutated();
-    return { ok: true, landingConfig: normalized, version: getLocalVersion() };
-  }
   return sqlApiRequest<{ ok: boolean; landingConfig: LandingConfig; version: number }>(
     'PUT',
     '/api/admin/landing',
@@ -1319,18 +1041,6 @@ export async function resetAdminLandingConfig(): Promise<{
   landingConfig: LandingConfig;
   version: number;
 }> {
-  if (isStaticDeployment()) {
-    const resetCfg: LandingConfig = { ...DEFAULT_LANDING_CONFIG, updatedAt: Date.now() };
-    await fsSaveAppSetting(
-      'landing',
-      resetCfg as unknown as Record<string, unknown>,
-      'Reset Tampilan Beranda',
-      DEFAULT_LANDING_CONFIG.brandTitle,
-      'Tampilan beranda dikembalikan ke bawaan.'
-    );
-    notifyDataMutated();
-    return { ok: true, landingConfig: resetCfg, version: getLocalVersion() };
-  }
   return sqlApiRequest<{ ok: boolean; landingConfig: LandingConfig; version: number }>(
     'POST',
     '/api/admin/landing/reset'
@@ -1343,22 +1053,12 @@ export async function adminSetUserApproval(
   targetUid: string,
   approvalStatus: ApprovalStatus
 ): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsSetUserApproval(targetUid, approvalStatus);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('POST', `/api/admin/users/${encodeURIComponent(targetUid)}/approval`, {
     approvalStatus,
   });
 }
 
 export async function adminToggleUserRole(targetUid: string, role: UserRole): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsToggleUserRole(targetUid, role);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('POST', `/api/admin/users/${encodeURIComponent(targetUid)}/role`, { role });
 }
 
@@ -1366,11 +1066,6 @@ export async function adminToggleUserStatus(
   targetUid: string,
   status: AccountStatus
 ): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsToggleUserStatus(targetUid, status);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('POST', `/api/admin/users/${encodeURIComponent(targetUid)}/status`, { status });
 }
 
@@ -1379,11 +1074,6 @@ export async function adminUpdateUserDepartment(
   department: string
 ): Promise<void> {
   const cleaned = cleanStr(department, SCHEMA_LIMITS.DEPARTMENT_MAX);
-  if (isStaticDeployment()) {
-    await fsUpdateUserDepartment(targetUid, cleaned);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('PATCH', `/api/admin/users/${encodeURIComponent(targetUid)}/department`, {
     department: cleaned,
   });
@@ -1397,40 +1087,19 @@ export async function adminUpdateUserPhoto(
   if (cleaned && !isSafeImageUrl(cleaned)) {
     throw new Error('Format URL atau unggahan foto profil tidak valid.');
   }
-  if (isStaticDeployment()) {
-    await fsUpdateUserPhoto(targetUid, cleaned);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('PATCH', `/api/admin/users/${encodeURIComponent(targetUid)}/photo`, {
     photoURL: cleaned,
   });
 }
 
 export async function adminDeleteUser(targetUid: string): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsDeleteUser(targetUid);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('DELETE', `/api/admin/users/${encodeURIComponent(targetUid)}`);
 }
 
 export async function adminSetUserPassword(targetUid: string, newPassword: string): Promise<void> {
-  const errMsg = 'Pengaturan kata sandi lokal memerlukan server backend aktif.';
-  if (isStaticDeployment()) {
-    throw new Error(errMsg);
-  }
-  try {
-    await sqlApiRequest('POST', `/api/admin/users/${encodeURIComponent(targetUid)}/password`, {
-      newPassword,
-    });
-  } catch (err) {
-    if (isBackendUnavailableError(err)) {
-      throw new Error(errMsg);
-    }
-    throw err;
-  }
+  await sqlApiRequest('POST', `/api/admin/users/${encodeURIComponent(targetUid)}/password`, {
+    newPassword,
+  });
 }
 
 // --- Jalur, Tukang & Photos ---
@@ -1513,11 +1182,6 @@ export async function aiParseJalurText(
 }
 
 export async function recalculateAllJalurPoints(): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsRecalculateAllJalurPoints();
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('POST', '/api/admin/jalur/recalculate');
 }
 
@@ -1527,25 +1191,11 @@ export async function bulkImportJalur(
   if (!Array.isArray(items) || items.length === 0) {
     throw new Error('Tidak ada data jalur untuk diimpor.');
   }
-  if (isStaticDeployment()) {
-    const createdCount = await fsBulkImportJalur(items);
-    notifyDataMutated();
-    return { createdCount, version: getLocalVersion() };
-  }
-  try {
-    return await sqlApiRequest<{ createdCount: number; version: number }>(
-      'POST',
-      '/api/admin/jalur/bulk',
-      { items }
-    );
-  } catch (err) {
-    if (isBackendUnavailableError(err)) {
-      const createdCount = await fsBulkImportJalur(items);
-      notifyDataMutated();
-      return { createdCount, version: getLocalVersion() };
-    }
-    throw err;
-  }
+  return sqlApiRequest<{ createdCount: number; version: number }>(
+    'POST',
+    '/api/admin/jalur/bulk',
+    { items }
+  );
 }
 
 export async function createJalur(input: {
@@ -1559,11 +1209,6 @@ export async function createJalur(input: {
 }): Promise<string> {
   const err = validateJalurInput(input);
   if (err) throw new Error(err);
-  if (isStaticDeployment()) {
-    const id = await fsCreateJalur(input);
-    notifyDataMutated();
-    return id;
-  }
   const data = await sqlApiRequest<{ id: string }>('POST', '/api/admin/jalur', input);
   return data.id;
 }
@@ -1582,11 +1227,6 @@ export async function updateJalur(
 ): Promise<void> {
   const err = validateJalurInput(input);
   if (err) throw new Error(err);
-  if (isStaticDeployment()) {
-    await fsUpdateJalur(jalurId, input);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('PATCH', `/api/admin/jalur/${encodeURIComponent(jalurId)}`, input);
 }
 
@@ -1594,22 +1234,12 @@ export async function adminUpdateJalurTukang(
   jalurId: string,
   daftarTukang: TukangMember[]
 ): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsUpdateJalurTukang(jalurId, daftarTukang);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('PATCH', `/api/admin/jalur/${encodeURIComponent(jalurId)}/tukang`, {
     daftarTukang,
   });
 }
 
 export async function deleteJalur(jalurId: string): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsDeleteJalur(jalurId);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('DELETE', `/api/admin/jalur/${encodeURIComponent(jalurId)}`);
 }
 
@@ -1620,11 +1250,6 @@ export async function addJalurPhoto(input: {
 }): Promise<string> {
   if (!isSafeImageUrl(input.imageUrl) || input.imageUrl.trim().length < 5) {
     throw new Error('URL atau unggahan gambar tidak valid.');
-  }
-  if (isStaticDeployment()) {
-    const res = await fsAddJalurPhoto(input, true);
-    notifyDataMutated();
-    return res.id;
   }
   const data = await sqlApiRequest<{ id: string }>(
     'POST',
@@ -1638,22 +1263,12 @@ export async function adminSetJalurPhotoApproval(
   photoId: string,
   approvalStatus: ApprovalStatus
 ): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsSetJalurPhotoApproval(photoId, approvalStatus);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('PATCH', `/api/admin/jalur-photos/${encodeURIComponent(photoId)}/approval`, {
     approvalStatus,
   });
 }
 
 export async function deleteJalurPhoto(photoId: string): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsDeleteJalurPhoto(photoId);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('DELETE', `/api/admin/jalur-photos/${encodeURIComponent(photoId)}`);
 }
 
@@ -1675,11 +1290,6 @@ export async function createPacuEvent(input: {
 }): Promise<string> {
   const err = validateEventInput(input);
   if (err) throw new Error(err);
-  if (isStaticDeployment()) {
-    const id = await fsCreatePacuEvent(input);
-    notifyDataMutated();
-    return id;
-  }
   const data = await sqlApiRequest<{ id: string }>('POST', '/api/admin/events', input);
   return data.id;
 }
@@ -1703,11 +1313,6 @@ export async function updatePacuEvent(
 ): Promise<void> {
   const err = validateEventInput(input);
   if (err) throw new Error(err);
-  if (isStaticDeployment()) {
-    await fsUpdatePacuEvent(eventId, input);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('PATCH', `/api/admin/events/${encodeURIComponent(eventId)}`, input);
 }
 
@@ -1723,11 +1328,6 @@ export async function adminUpdateEventDetails(
     predictionsCloseAt?: number | null;
   }
 ): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsUpdateEventDetails(eventId, input);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('PUT', `/api/admin/events/${encodeURIComponent(eventId)}/details`, input);
 }
 
@@ -1736,11 +1336,6 @@ export async function adminUpdateEventChampions(
   champions: EventChampionEntry[],
   markFinished = false
 ): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsUpdateEventChampions(eventId, champions, markFinished);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('PUT', `/api/admin/events/${encodeURIComponent(eventId)}/champions`, {
     champions,
     markFinished,
@@ -1762,11 +1357,6 @@ export async function adminImportEventDraw(
     keterangan?: string;
   }>
 ): Promise<{ importedCount: number }> {
-  if (isStaticDeployment()) {
-    const importedCount = await fsImportEventDraw(eventId, roundId, rows);
-    notifyDataMutated();
-    return { importedCount };
-  }
   const data = await sqlApiRequest<{ importedCount: number }>(
     'POST',
     `/api/admin/events/${encodeURIComponent(eventId)}/import-draw`,
@@ -1776,11 +1366,6 @@ export async function adminImportEventDraw(
 }
 
 export async function deletePacuEvent(eventId: string): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsDeletePacuEvent(eventId);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('DELETE', `/api/admin/events/${encodeURIComponent(eventId)}`);
 }
 
@@ -1789,11 +1374,6 @@ export async function updateEventParticipants(
   participantIds: string[]
 ): Promise<void> {
   const cleanIds = Array.from(new Set(participantIds.filter((x) => typeof x === 'string' && x.trim())));
-  if (isStaticDeployment()) {
-    await fsUpdateEventParticipants(eventId, cleanIds);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest(
     'PUT',
     `/api/admin/events/${encodeURIComponent(eventId)}/participants`,
@@ -1809,11 +1389,6 @@ export async function createNextRound(
 ): Promise<string> {
   const cleanedName = cleanStr(roundName, SCHEMA_LIMITS.ROUND_NAME_MAX) || `Putaran ke-${roundNumber}`;
   const validDay = Math.max(1, Math.min(30, Math.round(Number(dayNumber) || 1)));
-  if (isStaticDeployment()) {
-    const id = await fsCreateNextRound(eventId, roundNumber, cleanedName, validDay);
-    notifyDataMutated();
-    return id;
-  }
   const data = await sqlApiRequest<{ id: string }>(
     'POST',
     `/api/admin/events/${encodeURIComponent(eventId)}/rounds`,
@@ -1831,11 +1406,6 @@ export async function renamePacuRound(
   const cleanedName = cleanStr(roundName, SCHEMA_LIMITS.ROUND_NAME_MAX);
   if (cleanedName.length < SCHEMA_LIMITS.ROUND_NAME_MIN) {
     throw new Error('Nama putaran minimal 2 karakter.');
-  }
-  if (isStaticDeployment()) {
-    await fsRenamePacuRound(roundId, cleanedName, dayNumber, roundNumber);
-    notifyDataMutated();
-    return;
   }
   await sqlApiRequest('PATCH', `/api/admin/rounds/${encodeURIComponent(roundId)}`, {
     roundName: cleanedName,
@@ -1856,11 +1426,6 @@ export async function updateRoundJalurSlots(
 }> {
   if (!Number.isInteger(jumlahJalur) || jumlahJalur < 1 || jumlahJalur > 200) {
     throw new Error('Jumlah jalur harus berupa bilangan bulat antara 1 hingga 200.');
-  }
-  if (isStaticDeployment()) {
-    const res = await fsUpdateRoundJalurSlots(roundId, jumlahJalur);
-    notifyDataMutated();
-    return res;
   }
   return sqlApiRequest<{
     ok: boolean;
@@ -1887,11 +1452,6 @@ export async function createManualMatch(input: {
   if (kiriId && kananId && kiriId === kananId) {
     throw new Error('Jalan Kiri dan Jalan Kanan tidak boleh sama.');
   }
-  if (isStaticDeployment()) {
-    await fsCreateManualMatch(input);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('POST', `/api/admin/events/${encodeURIComponent(input.eventId)}/matches`, {
     roundId: input.roundId,
     roundNumber: input.roundNumber,
@@ -1908,11 +1468,6 @@ export async function updateMatchLanes(
   matchId: string,
   input: { kiriId?: string; kananId?: string; isBay?: boolean; matchOrder?: number }
 ): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsUpdateMatchLanes(matchId, input);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('PUT', `/api/admin/matches/${encodeURIComponent(matchId)}/lanes`, input);
 }
 
@@ -1920,43 +1475,23 @@ export async function assignMatchOpponent(
   matchId: string,
   input: { kananId?: string; isBay?: boolean }
 ): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsAssignMatchOpponent(matchId, input);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('PATCH', `/api/admin/matches/${encodeURIComponent(matchId)}/opponent`, input);
 }
 
 export async function updateMatchNote(matchId: string, keterangan: string): Promise<void> {
   const cleanNote = cleanStr(keterangan, SCHEMA_LIMITS.MATCH_NOTE_MAX);
-  if (isStaticDeployment()) {
-    await fsUpdateMatchNote(matchId, cleanNote);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('PATCH', `/api/admin/matches/${encodeURIComponent(matchId)}/note`, {
     keterangan: cleanNote,
   });
 }
 
 export async function updateMatchType(matchId: string, matchType: MatchType): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsUpdateMatchType(matchId, matchType);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('PATCH', `/api/admin/matches/${encodeURIComponent(matchId)}/match-type`, {
     matchType,
   });
 }
 
 export async function swapMatchSides(matchId: string): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsSwapMatchSides(matchId);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('POST', `/api/admin/matches/${encodeURIComponent(matchId)}/swap`);
 }
 
@@ -1964,11 +1499,6 @@ export async function setMatchWinner(
   matchId: string,
   winnerSide: 'kiri' | 'kanan' | 'none'
 ): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsSetMatchWinner(matchId, winnerSide);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('POST', `/api/admin/matches/${encodeURIComponent(matchId)}/winner`, {
     winnerSide,
   });
@@ -1978,11 +1508,6 @@ export async function setMatchRacing(
   matchId: string,
   isRacing: boolean
 ): Promise<{ ok: boolean; isRacing: boolean; version: number }> {
-  if (isStaticDeployment()) {
-    await fsSetMatchRacing(matchId, isRacing);
-    notifyDataMutated();
-    return { ok: true, isRacing, version: getLocalVersion() };
-  }
   return sqlApiRequest<{ ok: boolean; isRacing: boolean; version: number }>(
     'PATCH',
     `/api/admin/matches/${encodeURIComponent(matchId)}/racing`,
@@ -1991,11 +1516,6 @@ export async function setMatchRacing(
 }
 
 export async function deletePacuMatch(matchId: string): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsDeletePacuMatch(matchId);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('DELETE', `/api/admin/matches/${encodeURIComponent(matchId)}`);
 }
 
@@ -2004,11 +1524,6 @@ export async function crownEventChampion(
   championId: string,
   championName: string
 ): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsCrownEventChampion(eventId, championId, championName);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('POST', `/api/admin/events/${encodeURIComponent(eventId)}/champion`, {
     championId,
     championName,
@@ -2025,11 +1540,6 @@ export async function adminCreateAnnouncement(input: {
 }): Promise<string> {
   const err = validateAnnouncementInput(input);
   if (err) throw new Error(err);
-  if (isStaticDeployment()) {
-    const id = await fsCreateAnnouncement(input);
-    notifyDataMutated();
-    return id;
-  }
   const data = await sqlApiRequest<{ id: string }>('POST', '/api/admin/announcements', input);
   return data.id;
 }
@@ -2038,36 +1548,24 @@ export async function adminToggleAnnouncementPublish(
   id: string,
   published: boolean
 ): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsToggleAnnouncementPublish(id, published);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('PATCH', `/api/admin/announcements/${encodeURIComponent(id)}`, {
     published: Boolean(published),
   });
 }
 
 export async function adminDeleteAnnouncement(id: string): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsDeleteAnnouncement(id);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('DELETE', `/api/admin/announcements/${encodeURIComponent(id)}`);
 }
 
 export async function adminFetchSuggestions(): Promise<{ items: Suggestion[] }> {
   if (isStaticDeployment()) {
-    const items = await fsFetchAdminSuggestions();
-    return { items };
+    return { items: [] };
   }
   try {
     return await sqlApiRequest<{ items: Suggestion[] }>('GET', '/api/admin/suggestions');
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      const items = await fsFetchAdminSuggestions();
-      return { items };
+      return { items: [] };
     }
     throw err;
   }
@@ -2077,20 +1575,10 @@ export async function adminUpdateSuggestionStatus(
   id: string,
   status: SuggestionStatus
 ): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsUpdateSuggestionStatus(id, status);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('PATCH', `/api/admin/suggestions/${encodeURIComponent(id)}`, { status });
 }
 
 export async function adminDeleteSuggestion(id: string): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsDeleteSuggestion(id);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('DELETE', `/api/admin/suggestions/${encodeURIComponent(id)}`);
 }
 
@@ -2104,11 +1592,6 @@ export async function adminCreateArticle(input: {
 }): Promise<string> {
   const err = validateArticleInput(input);
   if (err) throw new Error(err);
-  if (isStaticDeployment()) {
-    const id = await fsCreateArticle(input);
-    notifyDataMutated();
-    return id;
-  }
   const data = await sqlApiRequest<{ id: string }>('POST', '/api/admin/articles', input);
   return data.id;
 }
@@ -2135,20 +1618,10 @@ export async function adminUpdateArticle(
       );
     }
   }
-  if (isStaticDeployment()) {
-    await fsUpdateArticle(id, input);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('PATCH', `/api/admin/articles/${encodeURIComponent(id)}`, input);
 }
 
 export async function adminDeleteArticle(id: string): Promise<void> {
-  if (isStaticDeployment()) {
-    await fsDeleteArticle(id);
-    notifyDataMutated();
-    return;
-  }
   await sqlApiRequest('DELETE', `/api/admin/articles/${encodeURIComponent(id)}`);
 }
 
@@ -2201,115 +1674,42 @@ export async function adminGenerateMatchSummaryDraft(event: PacuEvent, eventMatc
 }
 
 export async function fetchAdminDatabaseStats(): Promise<DatabaseQuotaReport> {
-  if (!isStaticDeployment()) {
-    return sqlApiRequest<DatabaseQuotaReport>('GET', '/api/admin/database-stats');
+  if (isStaticDeployment()) {
+    return buildLocalDatabaseStatsFallback(getLocalVersion());
   }
-  const overview = await fsFetchAdminOverview();
-  const payload = await fetchAdminDatabaseBackupPayload();
-  const estBytes = new Blob([JSON.stringify(payload)]).size;
-  const tables = [
-    { table: 'users', label: 'Akun Pengguna', rowCount: overview.users.length, sizeBytes: new Blob([JSON.stringify(overview.users)]).size },
-    { table: 'jalur', label: 'Master Jalur & Tukang', rowCount: overview.jalur.length, sizeBytes: new Blob([JSON.stringify(overview.jalur)]).size },
-    { table: 'jalur_photos', label: 'Galeri Foto Jalur', rowCount: overview.jalurPhotos.length, sizeBytes: new Blob([JSON.stringify(overview.jalurPhotos)]).size },
-    { table: 'events', label: 'Data Iven & Juara', rowCount: overview.events.length, sizeBytes: new Blob([JSON.stringify(overview.events)]).size },
-    { table: 'rounds', label: 'Putaran Undian', rowCount: payload.rounds.length, sizeBytes: new Blob([JSON.stringify(payload.rounds)]).size },
-    { table: 'matches', label: 'Bagan Hilir Pacu', rowCount: payload.matches.length, sizeBytes: new Blob([JSON.stringify(payload.matches)]).size },
-    { table: 'articles', label: 'Artikel Media', rowCount: overview.articles.length, sizeBytes: new Blob([JSON.stringify(overview.articles)]).size },
-    { table: 'announcements', label: 'Pengumuman Panitia', rowCount: overview.announcements.length, sizeBytes: new Blob([JSON.stringify(overview.announcements)]).size },
-    { table: 'suggestions', label: 'Saran Masuk', rowCount: overview.suggestions.length, sizeBytes: new Blob([JSON.stringify(overview.suggestions)]).size },
-    { table: 'audit_logs', label: 'Log Aktivitas Admin', rowCount: overview.auditLogs.length, sizeBytes: new Blob([JSON.stringify(overview.auditLogs)]).size },
-    { table: 'app_settings', label: 'Pengaturan Portal & Tema', rowCount: 5, sizeBytes: new Blob([JSON.stringify(payload.appSettings)]).size },
-  ];
-  const userTablesBytes = tables.reduce((sum, t) => sum + t.sizeBytes, 0);
-  const largeDocs: Array<{ collection: string; id: string; label: string; sizeBytes: number }> = [];
-  let largestDoc: { collection: string; id: string; label: string; sizeBytes: number } | null = null;
-  const inspectRec = (col: string, id: string, label: string, rec: unknown) => {
-    const sz = new Blob([JSON.stringify(rec)]).size;
-    if (!largestDoc || sz > largestDoc.sizeBytes) largestDoc = { collection: col, id, label, sizeBytes: sz };
-    if (sz >= 150000) largeDocs.push({ collection: col, id, label, sizeBytes: sz });
-  };
-  for (const j of payload.jalur) inspectRec('jalur', j.id, j.namaJalur, j);
-  for (const e of payload.events) inspectRec('events', e.id, e.namaIven, e);
-  for (const a of payload.articles) inspectRec('articles', a.id, a.title, a);
-  for (const u of payload.users) inspectRec('users', u.uid, u.displayName, u);
-  inspectRec('app_settings', 'landing', 'Konfigurasi Beranda', payload.appSettings.landing);
-  inspectRec('app_settings', 'sponsor', 'Konfigurasi Sponsor', payload.appSettings.sponsor);
-
-  return {
-    engine: 'Firebase Firestore (Mode Statis)',
-    databaseName: 'ai-studio-155c2f1f-65bb-4b17-8b5b-1a1b91c75067',
-    totalBytes: estBytes,
-    userTablesBytes,
-    totalRows: tables.reduce((sum, t) => sum + t.rowCount, 0),
-    estimatedBackupBytes: estBytes,
-    largestDoc,
-    largeDocsCount: largeDocs.length,
-    largeDocs: largeDocs.slice(0, 15),
-    tables,
-    checkedAt: Date.now(),
-  };
+  try {
+    return await sqlApiRequest<DatabaseQuotaReport>('GET', '/api/admin/database-stats');
+  } catch (err) {
+    if (isBackendUnavailableError(err)) {
+      return buildLocalDatabaseStatsFallback(getLocalVersion());
+    }
+    throw err;
+  }
 }
 
-export async function fetchAdminDatabaseBackupPayload(): Promise<FirebaseExportPayload> {
-  if (!isStaticDeployment()) {
-    return fetchFirebaseExportFromServer();
+export async function fetchAdminDatabaseBackupPayload(): Promise<DatabaseBackupPayload> {
+  if (isStaticDeployment()) {
+    return buildLocalBackupPayloadFallback(getLocalVersion());
   }
-  const overview = await fsFetchAdminOverview();
-  const draws = await Promise.all(overview.events.map((e) => fsFetchEventDraw(e.id).catch(() => ({ rounds: [], matches: [] }))));
-  const rounds = draws.flatMap((d) => d.rounds);
-  const matches = draws.flatMap((d) => d.matches);
-  const wm = await fsFetchWatermarkConfig();
-  return {
-    version: getLocalVersion(),
-    users: overview.users,
-    jalur: overview.jalur,
-    jalurPhotos: overview.jalurPhotos,
-    events: overview.events,
-    rounds,
-    matches,
-    announcements: overview.announcements,
-    suggestions: overview.suggestions,
-    articles: overview.articles,
-    predictions: [],
-    rewardRedemptions: [],
-    auditLogs: overview.auditLogs,
-    appSettings: {
-      landing: { ...DEFAULT_LANDING_CONFIG, ...(overview.landingConfig || {}) },
-      watermark: { ...DEFAULT_PDF_WATERMARK_CONFIG, ...(wm || {}) },
-      sponsor: { ...DEFAULT_SPONSOR_CONFIG, ...(overview.sponsorConfig || {}) },
-      theme: { ...DEFAULT_THEME_CONFIG, ...(overview.themeConfig || {}) },
-      portal: normalizePortalSettingsConfig(overview.portalSettings),
-    },
-  };
+  try {
+    return await sqlApiRequest<DatabaseBackupPayload>('GET', '/api/admin/database-export');
+  } catch (err) {
+    if (isBackendUnavailableError(err)) {
+      return buildLocalBackupPayloadFallback(getLocalVersion());
+    }
+    throw err;
+  }
 }
 
 export async function restoreAdminDatabaseBackup(
-  payload: FirebaseExportPayload
+  payload: DatabaseBackupPayload
 ): Promise<DatabaseRestoreResult> {
-  if (!isStaticDeployment()) {
-    const res = await sqlApiRequest<DatabaseRestoreResult>('POST', '/api/admin/database-restore', payload);
-    notifyDataMutated();
-    return res;
+  if (isStaticDeployment()) {
+    throw new Error(SERVER_REQUIRED_MSG);
   }
-  const summary = await syncExportPayloadToFirestore(payload);
+  const res = await sqlApiRequest<DatabaseRestoreResult>('POST', '/api/admin/database-restore', payload);
   notifyDataMutated();
-  return {
-    restoredAt: summary.syncedAt,
-    counts: {
-      appSettings: summary.counts.appSettings,
-      users: summary.counts.users,
-      jalur: summary.counts.jalur,
-      jalurPhotos: summary.counts.jalurPhotos,
-      events: summary.counts.events,
-      rounds: summary.counts.rounds,
-      matches: summary.counts.matches,
-      announcements: summary.counts.announcements,
-      articles: summary.counts.articles,
-      suggestions: summary.counts.suggestions,
-      predictions: summary.counts.predictions,
-      rewardRedemptions: summary.counts.rewardRedemptions,
-    },
-  };
+  return res;
 }
 
 // --- Google Sheets & Apps Script Auto-Sync API ---

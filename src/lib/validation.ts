@@ -1,4 +1,4 @@
-// Boundary constants synchronized verbatim with firebase-blueprint.json
+// Boundary constants synchronized with PostgreSQL schema & API validation
 export const SCHEMA_LIMITS = {
   ID_PATTERN: /^[a-zA-Z0-9_-]+$/,
   EMAIL_PATTERN: /^[^@\s]+@[^@\s]+\.[^@\s]+$/,

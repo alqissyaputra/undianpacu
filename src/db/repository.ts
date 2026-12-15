@@ -1304,7 +1304,7 @@ export async function getAdminOverviewDb() {
   }
 }
 
-export async function getFirebaseExportPayloadDb() {
+export async function getFullDatabaseExportDb() {
   try {
     const [
       ver,
@@ -1369,7 +1369,7 @@ export async function getFirebaseExportPayloadDb() {
       },
     };
   } catch (error) {
-    console.error('Failed to export data for Firebase sync:', error);
+    console.error('Failed to export database backup:', error);
     throw new Error('Database export failed. Please try again later.', { cause: error });
   }
 }
@@ -1693,7 +1693,7 @@ export async function getDatabaseStatsDb(): Promise<DatabaseQuotaReport> {
       db.select({ c: sql<number>`count(*)::int` }).from(rewardRedemptions),
       db.select({ c: sql<number>`count(*)::int` }).from(auditLogs),
       db.select({ c: sql<number>`count(*)::int` }).from(appSettings),
-      getFirebaseExportPayloadDb(),
+      getFullDatabaseExportDb(),
     ]);
 
     const metaRow = (dbMetaRes.rows?.[0] || {}) as Record<string, unknown>;

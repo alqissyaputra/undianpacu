@@ -19,7 +19,7 @@ import {
   getDataVersion,
   getDatabaseStatsDb,
   getEventDrawDb,
-  getFirebaseExportPayloadDb,
+  getFullDatabaseExportDb,
   getHeadToHeadDb,
   getJalurMatchesDb,
   getLandingConfigDb,
@@ -567,7 +567,6 @@ async function startServer(): Promise<void> {
         adminName: storedAdminAuth.adminName,
         needsBootstrap: !envOverrideActive && !storedAdminAuth.claimed,
         envOverrideActive,
-        firebaseAuthEnabled: false,
       });
     } catch (err) {
       sendRouteError(res, err, 'Gagal memeriksa status administrator.');
@@ -1179,14 +1178,17 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.get('/api/admin/firebase-export', requireAdmin, async (_req, res) => {
+  const handleDatabaseExport = async (_req: AuthRequest, res: express.Response) => {
     try {
-      const data = await getFirebaseExportPayloadDb();
+      const data = await getFullDatabaseExportDb();
       res.json(data);
     } catch (err) {
-      sendRouteError(res, err, 'Gagal mengekspor data untuk sinkronisasi Firebase.');
+      sendRouteError(res, err, 'Gagal mengekspor data database.');
     }
-  });
+  };
+
+  app.get('/api/admin/database-export', requireAdmin, handleDatabaseExport);
+  app.get('/api/admin/firebase-export', requireAdmin, handleDatabaseExport);
 
   app.get('/api/admin/database-stats', requireAdmin, async (_req, res) => {
     try {

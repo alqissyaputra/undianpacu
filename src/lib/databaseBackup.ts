@@ -1,37 +1,12 @@
 import * as XLSX from 'xlsx';
-import { firebaseConfigInfo } from './firebase';
-import type { FirebaseExportPayload } from './firebaseSync';
 import {
+  type DatabaseBackupPayload,
   DEFAULT_LANDING_CONFIG,
   DEFAULT_PDF_WATERMARK_CONFIG,
   DEFAULT_PORTAL_SETTINGS,
   DEFAULT_SPONSOR_CONFIG,
   DEFAULT_THEME_CONFIG,
 } from '../types/models';
-
-export const FIRESTORE_FREE_TIER_QUOTA = {
-  freeStorageBytes: 1073741824, // 1 GiB Spark Free Tier
-  dailyReads: 50000,
-  dailyWrites: 40000,
-  dailyRealtimeUpdates: 50000,
-  maxDocBytes: 1048576,
-  warningDocBytes: 180000,
-} as const;
-
-export function getFirebaseConsoleUrls() {
-  const projectId = firebaseConfigInfo.projectId || '';
-  const databaseId = firebaseConfigInfo.firestoreDatabaseId || '(default)';
-  const base = `https://console.firebase.google.com/project/${encodeURIComponent(
-    projectId
-  )}/firestore/databases/${encodeURIComponent(databaseId)}`;
-  return {
-    projectId,
-    databaseId,
-    dataUrl: `${base}/data`,
-    usageUrl: `${base}/usage`,
-    upgradeUrl: `${base}/data?openUpgradeDialog=true`,
-  };
-}
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -74,15 +49,14 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
 }
 
 export function exportBackupJson(
-  payload: FirebaseExportPayload,
+  payload: DatabaseBackupPayload,
   scope: BackupScope = 'all'
 ): { filename: string; bytes: number } {
   const stamp = makeTimestampSlug();
   const baseMeta = {
     app: 'Undian Pacu',
+    engine: 'PostgreSQL + Google Sheets',
     exportedAt: new Date().toISOString(),
-    projectId: firebaseConfigInfo.projectId || '',
-    firestoreDatabaseId: firebaseConfigInfo.firestoreDatabaseId || '',
     scope,
     version: payload.version,
   };
@@ -133,7 +107,7 @@ export function exportBackupJson(
   return { filename, bytes: blob.size };
 }
 
-export function exportBackupExcel(payload: FirebaseExportPayload): { filename: string } {
+export function exportBackupExcel(payload: DatabaseBackupPayload): { filename: string } {
   const wb = XLSX.utils.book_new();
   const stamp = makeTimestampSlug();
 
@@ -306,7 +280,7 @@ function escapeCsvCell(val: unknown): string {
 }
 
 export function exportBackupCsv(
-  payload: FirebaseExportPayload,
+  payload: DatabaseBackupPayload,
   table: CsvBackupTable
 ): { filename: string; rowCount: number } {
   const stamp = makeTimestampSlug();
@@ -434,7 +408,7 @@ export interface BackupPreviewInfo {
     rewardRedemptions: number;
   };
   totalRecords: number;
-  payload: FirebaseExportPayload;
+  payload: DatabaseBackupPayload;
 }
 
 export function inspectJsonBackupText(rawText: string): BackupPreviewInfo {
@@ -463,7 +437,7 @@ export function inspectJsonBackupText(rawText: string): BackupPreviewInfo {
     (k) => appSettingsObj[k] && typeof appSettingsObj[k] === 'object'
   ).length;
 
-  const normalizedPayload: FirebaseExportPayload = {
+  const normalizedPayload: DatabaseBackupPayload = {
     version: typeof root.version === 'number' ? root.version : 1,
     users: arr(root.users),
     jalur: arr(root.jalur),
@@ -478,13 +452,13 @@ export function inspectJsonBackupText(rawText: string): BackupPreviewInfo {
     rewardRedemptions: arr(root.rewardRedemptions),
     auditLogs: arr(root.auditLogs),
     appSettings: {
-      landing: (appSettingsObj.landing as FirebaseExportPayload['appSettings']['landing']) || DEFAULT_LANDING_CONFIG,
+      landing: (appSettingsObj.landing as DatabaseBackupPayload['appSettings']['landing']) || DEFAULT_LANDING_CONFIG,
       watermark:
-        (appSettingsObj.watermark as FirebaseExportPayload['appSettings']['watermark']) ||
+        (appSettingsObj.watermark as DatabaseBackupPayload['appSettings']['watermark']) ||
         DEFAULT_PDF_WATERMARK_CONFIG,
-      sponsor: (appSettingsObj.sponsor as FirebaseExportPayload['appSettings']['sponsor']) || DEFAULT_SPONSOR_CONFIG,
-      theme: (appSettingsObj.theme as FirebaseExportPayload['appSettings']['theme']) || DEFAULT_THEME_CONFIG,
-      portal: (appSettingsObj.portal as FirebaseExportPayload['appSettings']['portal']) || DEFAULT_PORTAL_SETTINGS,
+      sponsor: (appSettingsObj.sponsor as DatabaseBackupPayload['appSettings']['sponsor']) || DEFAULT_SPONSOR_CONFIG,
+      theme: (appSettingsObj.theme as DatabaseBackupPayload['appSettings']['theme']) || DEFAULT_THEME_CONFIG,
+      portal: (appSettingsObj.portal as DatabaseBackupPayload['appSettings']['portal']) || DEFAULT_PORTAL_SETTINGS,
     },
   };
 
@@ -553,7 +527,7 @@ function sqlJsonb(val: unknown): string {
   return `${sqlText(raw)}::jsonb`;
 }
 
-export function exportHostingerSqlDump(payload: FirebaseExportPayload): {
+export function exportHostingerSqlDump(payload: DatabaseBackupPayload): {
   filename: string;
   bytes: number;
   totalStatements: number;
@@ -562,7 +536,7 @@ export function exportHostingerSqlDump(payload: FirebaseExportPayload): {
   const stamp = makeTimestampSlug();
   const lines: string[] = [
     '-- ============================================================================',
-    '-- Undian Pacu - Dump Migrasi PostgreSQL untuk Hostinger',
+    '-- Undian Pacu - Dump Backup PostgreSQL (Mandiri / Hostinger)',
     `-- Diekspor pada: ${new Date().toISOString()}`,
     '-- Catatan: Aman dijalankan berulang kali (idempotent ON CONFLICT DO UPDATE).',
     '-- ============================================================================',

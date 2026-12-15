@@ -3,7 +3,6 @@ import {
   GoogleAuthProvider,
   signInWithPopup,
   signOut,
-  type User as FirebaseUser,
 } from 'firebase/auth';
 import {
   AdminStatusResponse,
@@ -30,13 +29,13 @@ import {
   setAuthToken,
 } from '../lib/apiService';
 import {
-  auth,
-  firebaseEnabled,
   getSheetsAccessToken,
-  mapFirebaseAuthError,
+  googleSheetsAuth,
+  mapGoogleSheetsAuthError,
   setSheetsAccessToken,
   sheetsGoogleProvider,
-} from '../lib/firebase';
+  sheetsOAuthConfigReady,
+} from '../lib/googleSheetsOAuth';
 import { BOOTSTRAPPED_ADMIN_EMAIL, UserProfile } from '../types/models';
 import { useTheme } from './ThemeContext';
 
@@ -44,7 +43,6 @@ export type AuthMethod = 'password' | null;
 
 interface AuthContextValue {
   user: UserProfile | null;
-  firebaseUser: FirebaseUser | null;
   authMethod: AuthMethod;
   emailVerified: boolean;
   profile: UserProfile | null;
@@ -52,8 +50,6 @@ interface AuthContextValue {
   isAdmin: boolean;
   isApproved: boolean;
   hasPasswordProvider: boolean;
-  googleSignInEnabled: boolean;
-  firebaseClientEnabled: boolean;
   sheetsOAuthEnabled: boolean;
   syncVersion: number;
   adminStatus: AdminStatusResponse | null;
@@ -67,7 +63,6 @@ interface AuthContextValue {
   sheetsAccessToken: string | null;
   connectGoogleSheets: () => Promise<string>;
   clearSheetsAccessToken: () => void;
-  signInWithGoogle: () => Promise<void>;
   signInWithPassword: (displayName: string, password: string) => Promise<void>;
   registerWithPassword: (displayName: string, password: string, phone: string) => Promise<void>;
   bootstrapAdminWithPassword: (displayName: string, password: string) => Promise<void>;
@@ -97,7 +92,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     getSheetsAccessToken()
   );
 
-  const firebaseUser: FirebaseUser | null = null;
   const emailVerified = Boolean(authMethod === 'password');
   const isBootstrapped = Boolean(
     profile?.email &&
@@ -116,9 +110,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       (isAdmin || profile.approvalStatus === 'approved')
   );
   const hasPasswordProvider = true;
-  const googleSignInEnabled = false;
-  const firebaseClientEnabled = false;
-  const sheetsOAuthEnabled = Boolean(firebaseEnabled && auth && sheetsGoogleProvider);
+  const sheetsOAuthEnabled = Boolean(sheetsOAuthConfigReady && googleSheetsAuth && sheetsGoogleProvider);
 
   const clearNotice = useCallback(() => {
     setAuthNotice(null);
@@ -157,10 +149,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [applyThemeSelection, applyJalurTypography, setDefaultJalurPhotoUrl]);
 
-  // Clear any residual client-side Firebase Auth session on startup; login uses DB password only
+  // Ensure any residual OAuth popup session is signed out on startup; portal login uses DB password only
   useEffect(() => {
-    if (auth) {
-      void signOut(auth).catch(() => {});
+    if (googleSheetsAuth) {
+      void signOut(googleSheetsAuth).catch(() => {});
     }
     setAuthReady(true);
   }, []);
@@ -235,8 +227,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const applyPasswordAuthResult = useCallback(
     async (res: PasswordAuthResponse, noticeText?: string) => {
-      if (auth) {
-        await signOut(auth).catch(() => {});
+      if (googleSheetsAuth) {
+        await signOut(googleSheetsAuth).catch(() => {});
       }
       setStaticFallbackMode(isLocalFallbackToken(res.token));
       setAuthToken(res.token);
@@ -368,11 +360,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!isAdmin) {
       throw new Error('Koneksi Google Sheets hanya diaktifkan untuk Administrator.');
     }
-    if (!firebaseEnabled || !auth || !sheetsGoogleProvider) {
+    if (!sheetsOAuthConfigReady || !googleSheetsAuth || !sheetsGoogleProvider) {
       throw new Error('Koneksi Google Sheets tidak aktif pada konfigurasi client saat ini.');
     }
     try {
-      const result = await signInWithPopup(auth, sheetsGoogleProvider);
+      const result = await signInWithPopup(googleSheetsAuth, sheetsGoogleProvider);
       const oauthCred = GoogleAuthProvider.credentialFromResult(result);
       const token = oauthCred?.accessToken || '';
       if (!token) {
@@ -390,17 +382,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (err instanceof Error && !('code' in err)) {
         throw err;
       }
-      throw new Error(mapFirebaseAuthError(err));
+      throw new Error(mapGoogleSheetsAuthError(err));
     } finally {
-      await signOut(auth).catch(() => {});
+      await signOut(googleSheetsAuth).catch(() => {});
     }
   }, [isAdmin, staticFallbackMode]);
-
-  const signInWithGoogle = useCallback(async () => {
-    setAuthError(
-      'Login menggunakan akun Google/Firebase dinonaktifkan. Silakan masuk memakai Nama dan Kata Sandi yang terdaftar di database.'
-    );
-  }, []);
 
   const retryAuthSync = useCallback(async () => {
     const token = getAuthToken();
@@ -441,8 +427,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthToken(null);
     setAuthMethod(null);
     setProfile(null);
-    if (auth) {
-      await signOut(auth).catch(() => {});
+    if (googleSheetsAuth) {
+      await signOut(googleSheetsAuth).catch(() => {});
     }
     await refreshAdminStatus();
   }, [isAdmin, refreshAdminStatus]);
@@ -451,7 +437,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     <AuthContext.Provider
       value={{
         user: profile,
-        firebaseUser,
         authMethod,
         emailVerified,
         profile,
@@ -459,8 +444,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isAdmin,
         isApproved,
         hasPasswordProvider,
-        googleSignInEnabled,
-        firebaseClientEnabled,
         sheetsOAuthEnabled,
         syncVersion,
         adminStatus,
@@ -474,7 +457,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         sheetsAccessToken,
         connectGoogleSheets,
         clearSheetsAccessToken,
-        signInWithGoogle,
         signInWithPassword,
         registerWithPassword,
         bootstrapAdminWithPassword,

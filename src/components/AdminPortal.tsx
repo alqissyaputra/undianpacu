@@ -6,7 +6,6 @@ import {
   Camera,
   Check,
   CheckCircle2,
-  CloudUpload,
   Database,
   Eye,
   EyeOff,
@@ -69,13 +68,6 @@ import {
   updateJalur,
   updatePacuEvent,
 } from '../lib/apiService';
-import { formatReadableFirebaseError } from '../lib/firebase';
-import {
-  checkFirebaseSyncHealth,
-  type FirebaseHealthReport,
-  type FirebaseSyncSummary,
-  syncAllDataToFirebase,
-} from '../lib/firebaseSync';
 import { formatDateTime, formatEventDateRange } from '../lib/format';
 import { extractLatestWinnersPodium } from '../lib/podiumUtils';
 import {
@@ -170,7 +162,6 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     isAdmin,
     syncVersion,
     refreshPublicPortal,
-    firebaseClientEnabled,
   } = useAuth();
   const { jalurUseAlphabetOnly, jalurTextTransform, setDefaultJalurPhotoUrl } = useTheme();
   const uid = user?.uid;
@@ -315,14 +306,6 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
   const [annBusy, setAnnBusy] = useState(false);
   const [deleteAnnTarget, setDeleteAnnTarget] = useState<Announcement | null>(null);
 
-  // Firebase Sync Health & Manual Trigger
-  const [fbHealth, setFbHealth] = useState<FirebaseHealthReport | null>(null);
-  const [fbHealthLoading, setFbHealthLoading] = useState(false);
-  const [fbSyncBusy, setFbSyncBusy] = useState(false);
-  const [fbSyncStage, setFbSyncStage] = useState<string | null>(null);
-  const [fbSyncResult, setFbSyncResult] = useState<FirebaseSyncSummary | null>(null);
-  const [fbSyncError, setFbSyncError] = useState<string | null>(null);
-
   useEffect(() => {
     if (!authReady || !uid || !isAdmin) return;
     let cancelled = false;
@@ -349,24 +332,6 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
         if (res.themeConfig) setThemeConfig(res.themeConfig);
         if (res.portalSettings) setPortalSettings(res.portalSettings);
         setLoadingOverview(false);
-        if (firebaseClientEnabled) {
-          setFbHealthLoading(true);
-          void checkFirebaseSyncHealth({
-            jalur: res.jalur.length,
-            events: res.events.length,
-            users: res.users.length,
-          })
-            .then((report) => {
-              if (!cancelled) setFbHealth(report);
-            })
-            .catch(() => {})
-            .finally(() => {
-              if (!cancelled) setFbHealthLoading(false);
-            });
-        } else {
-          setFbHealth(null);
-          setFbHealthLoading(false);
-        }
       })
       .catch(() => {
         if (cancelled) return;
@@ -376,7 +341,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, uid, isAdmin, syncVersion, firebaseClientEnabled]);
+  }, [authReady, uid, isAdmin, syncVersion]);
 
   const photosByJalur = useMemo(() => {
     const map = new Map<string, JalurPhoto[]>();
@@ -1336,56 +1301,6 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     }
   };
 
-  const handleRefreshFirebaseHealth = async () => {
-    if (!firebaseClientEnabled) {
-      setFbHealth(null);
-      setFbHealthLoading(false);
-      return;
-    }
-    setFbHealthLoading(true);
-    setFbSyncError(null);
-    try {
-      const report = await checkFirebaseSyncHealth({
-        jalur: jalurList.length,
-        events: events.length,
-        users: users.length,
-      });
-      setFbHealth(report);
-    } catch (err) {
-      setFbSyncError(formatReadableFirebaseError(err, 'Gagal memeriksa status Firebase.'));
-    } finally {
-      setFbHealthLoading(false);
-    }
-  };
-
-  const handleSyncAllToFirebase = async () => {
-    if (!firebaseClientEnabled) {
-      setFbSyncError('Mode database mandiri aktif. Seluruh data tersimpan di database server.');
-      return;
-    }
-    setFbSyncBusy(true);
-    setFbSyncError(null);
-    setFbSyncStage('Mempersiapkan sinkronisasi...');
-    try {
-      const result = await syncAllDataToFirebase((stage) => {
-        setFbSyncStage(stage);
-      });
-      setFbSyncResult(result);
-      const report = await checkFirebaseSyncHealth({
-        jalur: jalurList.length,
-        events: events.length,
-        users: users.length,
-      });
-      setFbHealth(report);
-      await refreshPublicPortal();
-    } catch (err) {
-      setFbSyncError(formatReadableFirebaseError(err, 'Gagal menyinkronkan data ke Firebase.'));
-    } finally {
-      setFbSyncBusy(false);
-      setFbSyncStage(null);
-    }
-  };
-
   return (
     <div className="space-y-6">
       {/* OVERVIEW TAB */}
@@ -1462,143 +1377,30 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
             </div>
           </div>
 
-          {/* Database / Google Sheet Apps Script & Hostinger Migration Card */}
-          {!firebaseClientEnabled ? (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-800/60 dark:text-emerald-300 flex items-center justify-center shrink-0">
-                  <Database className="w-5 h-5" />
-                </div>
-                <div>
-                  <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-                    Database Google Sheet &amp; Hostinger Standalone
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
-                    Hubungkan sinkronisasi otomatis Google Sheet via Apps Script atau ekspor backup SQL &amp; JSON lengkap.
-                  </p>
-                </div>
+          {/* Database PostgreSQL & Google Sheet Apps Script Card */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-800/60 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                <Database className="w-5 h-5" />
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveTab('database')}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-theme-primary rounded-lg cursor-pointer shrink-0 self-start sm:self-auto"
-              >
-                <Database className="w-4 h-4" />
-                <span>Kelola Google Sheet &amp; Backup</span>
-              </button>
-            </div>
-          ) : (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="flex items-start gap-3">
-                  <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-800/60 dark:text-emerald-300 flex items-center justify-center shrink-0">
-                    <Database className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-                      Database Google Sheet (Apps Script) &amp; Sinkronisasi
-                    </h2>
-                    <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
-                      Buat Google Sheet database otomatis, ambil kode &amp; alamat Apps Script, dan sinkronkan seluruh perubahan data secara otomatis.
-                    </p>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('database')}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 dark:text-emerald-200 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 dark:border-emerald-800/60 rounded-lg transition-colors cursor-pointer"
-                  >
-                    <Database className="w-3.5 h-3.5" />
-                    <span>Atur Google Sheet &amp; Apps Script</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleRefreshFirebaseHealth()}
-                    disabled={fbHealthLoading || fbSyncBusy}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 dark:text-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:border-slate-700 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${fbHealthLoading ? 'animate-spin' : ''}`} />
-                    <span>Cek Status</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleSyncAllToFirebase()}
-                    disabled={fbSyncBusy}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-theme-primary rounded-lg transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    <CloudUpload className={`w-4 h-4 ${fbSyncBusy ? 'animate-pulse' : ''}`} />
-                    <span>{fbSyncBusy ? 'Menyinkronkan...' : 'Sinkronkan Semua Data ke Firebase'}</span>
-                  </button>
-                </div>
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                  Database PostgreSQL &amp; Google Sheet (Apps Script)
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                  Seluruh data tersimpan di database PostgreSQL dengan sinkronisasi otomatis ke Google Sheet serta backup SQL, JSON, dan Excel.
+                </p>
               </div>
-
-              {fbHealth && (
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-1">
-                  <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 px-3 py-2">
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Konfigurasi Portal</p>
-                    <p className={`mt-0.5 text-xs font-semibold ${fbHealth.portalSettingsExists && fbHealth.adminDocExists ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
-                      {fbHealth.portalSettingsExists && fbHealth.adminDocExists ? 'Tersedia' : 'Perlu Sinkronisasi'}
-                    </p>
-                  </div>
-                  <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 px-3 py-2">
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Jalur di Firebase</p>
-                    <p className="mt-0.5 font-mono text-sm font-bold text-slate-900 dark:text-slate-100">
-                      {fbHealth.firestoreCounts.jalur} <span className="text-[11px] font-normal text-slate-500">/ {jalurList.length}</span>
-                    </p>
-                  </div>
-                  <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 px-3 py-2">
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Iven di Firebase</p>
-                    <p className="mt-0.5 font-mono text-sm font-bold text-slate-900 dark:text-slate-100">
-                      {fbHealth.firestoreCounts.events} <span className="text-[11px] font-normal text-slate-500">/ {events.length}</span>
-                    </p>
-                  </div>
-                  <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 px-3 py-2">
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Hilir di Firebase</p>
-                    <p className="mt-0.5 font-mono text-sm font-bold text-slate-900 dark:text-slate-100">
-                      {fbHealth.firestoreCounts.matches}
-                    </p>
-                  </div>
-                  <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 px-3 py-2">
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Pengguna di Firebase</p>
-                    <p className="mt-0.5 font-mono text-sm font-bold text-slate-900 dark:text-slate-100">
-                      {fbHealth.firestoreCounts.users} <span className="text-[11px] font-normal text-slate-500">/ {users.length}</span>
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {fbHealth?.needsSync && !fbSyncBusy && !fbSyncResult && (
-                <div className="rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300">
-                  {fbHealth.reason || 'Data Firebase terdeteksi belum lengkap. Klik "Sinkronkan Semua Data ke Firebase" untuk memulihkan seluruh data.'}
-                </div>
-              )}
-
-              {fbSyncStage && (
-                <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-300">
-                  {fbSyncStage}
-                </div>
-              )}
-
-              {fbSyncResult && !fbSyncBusy && (
-                <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-300">
-                  Sinkronisasi selesai ({formatDateTime(fbSyncResult.syncedAt)}): {fbSyncResult.totalWritten} dokumen diperbarui/dipulihkan ({fbSyncResult.counts.jalur} jalur, {fbSyncResult.counts.events} iven, {fbSyncResult.counts.rounds} putaran, {fbSyncResult.counts.matches} hilir, {fbSyncResult.counts.articles} artikel, {fbSyncResult.counts.users} akun, {fbSyncResult.counts.appSettings} pengaturan).
-                </div>
-              )}
-
-              {!fbSyncError && (
-                <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-300">
-                  Masuk dengan Nama &amp; Kata Sandi menyimpan seluruh data langsung ke database utama server.
-                </div>
-              )}
-
-              {fbSyncError && (
-                <div className="rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300">
-                  {fbSyncError}
-                </div>
-              )}
             </div>
-          )}
+            <button
+              type="button"
+              onClick={() => setActiveTab('database')}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-theme-primary rounded-lg cursor-pointer shrink-0 self-start sm:self-auto"
+            >
+              <Database className="w-4 h-4" />
+              <span>Kelola Google Sheet &amp; Backup</span>
+            </button>
+          </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Pending Login ACC Queue */}
@@ -3169,16 +2971,6 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
       {/* DATABASE QUOTA & BACKUP TAB */}
       {activeTab === 'database' && (
         <DatabaseQuotaBackupPanel
-          firebaseEnabled={firebaseClientEnabled}
-          firebaseSignedIn={false}
-          fbHealth={fbHealth}
-          fbHealthLoading={fbHealthLoading}
-          fbSyncBusy={fbSyncBusy}
-          fbSyncStage={fbSyncStage}
-          fbSyncResult={fbSyncResult}
-          fbSyncError={fbSyncError}
-          onRefreshFirebaseHealth={handleRefreshFirebaseHealth}
-          onSyncAllToFirebase={handleSyncAllToFirebase}
           onRestoredData={async () => {
             await refreshPublicPortal();
           }}

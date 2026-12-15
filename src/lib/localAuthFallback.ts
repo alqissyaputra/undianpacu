@@ -1,10 +1,13 @@
 import {
+  DatabaseBackupPayload,
+  DatabaseQuotaReport,
   DEFAULT_LANDING_CONFIG,
   DEFAULT_PDF_WATERMARK_CONFIG,
   DEFAULT_PORTAL_SETTINGS,
   DEFAULT_REWARD_CATALOG,
   DEFAULT_SPONSOR_CONFIG,
   DEFAULT_THEME_CONFIG,
+  Jalur,
   PacuMatch,
   PacuRound,
   UserProfile,
@@ -167,7 +170,6 @@ export function localGetAdminStatus(): {
   adminName: string;
   needsBootstrap: boolean;
   envOverrideActive: boolean;
-  firebaseAuthEnabled: boolean;
 } {
   const adminCfg = readOfflineAdmin();
   return {
@@ -175,7 +177,6 @@ export function localGetAdminStatus(): {
     adminName: adminCfg?.adminName || 'Administrator Utama',
     needsBootstrap: !adminCfg?.claimed,
     envOverrideActive: false,
-    firebaseAuthEnabled: false,
   };
 }
 
@@ -503,3 +504,145 @@ export function buildSeededEventDrawFallback(
     pdfWatermarkConfig: DEFAULT_PDF_WATERMARK_CONFIG,
   };
 }
+
+export function buildSeededJalurMatchesFallback(jalurId: string): PacuMatch[] {
+  const { matches } = buildSeedEventsAndDraws(Date.now());
+  return matches.filter((m) => m.jalurKiriId === jalurId || m.jalurKananId === jalurId);
+}
+
+export function buildSeededHeadToHeadFallback(jalurAId: string, jalurBId: string) {
+  const now = Date.now();
+  const jalurList: Jalur[] = buildSeedJalur(now).map((j) => ({
+    ...j,
+    createdBy: 'system_seed',
+    createdAt: now,
+    updatedAt: now,
+  }));
+  const { events, rounds, matches } = buildSeedEventsAndDraws(now);
+  const jalurA = jalurList.find((j) => j.id === jalurAId);
+  const jalurB = jalurList.find((j) => j.id === jalurBId);
+  if (!jalurA || !jalurB) {
+    throw new Error('Salah satu jalur tidak ditemukan pada data lokal.');
+  }
+
+  const eventMap = new Map(events.map((e) => [e.id, e]));
+  const roundMap = new Map(rounds.map((r) => [r.id, r]));
+  const h2hMatches = matches
+    .filter(
+      (m) =>
+        (m.jalurKiriId === jalurAId && m.jalurKananId === jalurBId) ||
+        (m.jalurKiriId === jalurBId && m.jalurKananId === jalurAId)
+    )
+    .map((m) => {
+      const ev = eventMap.get(m.eventId);
+      const rd = roundMap.get(m.roundId);
+      return {
+        ...m,
+        eventName: ev?.namaIven || 'Iven Pacu Jalur',
+        eventStatus: ev?.status || ('Selesai' as const),
+        eventLokasi: ev?.lokasi || '-',
+        eventTanggal: ev?.tanggalMulai || '-',
+        winPoints: ev?.winPoints ?? 10,
+        dayNumber: rd?.dayNumber ?? 1,
+        roundName: rd?.roundName || `Putaran ${m.roundNumber}`,
+      };
+    });
+
+  const aWins = h2hMatches.filter((m) => m.winnerJalurId === jalurAId).length;
+  const bWins = h2hMatches.filter((m) => m.winnerJalurId === jalurBId).length;
+  const pendingCount = h2hMatches.filter((m) => m.winnerSide === 'none').length;
+
+  return {
+    jalurA,
+    jalurB,
+    summary: {
+      totalMeetings: h2hMatches.length,
+      aWins,
+      bWins,
+      pendingCount,
+    },
+    matches: h2hMatches,
+  };
+}
+
+export function buildLocalAdminOverviewFallback(localVersion: number) {
+  const portal = buildSeededPortalFallback(localVersion);
+  const accounts = readOfflineAccounts().map(toUserProfile);
+  return {
+    version: localVersion,
+    users: accounts,
+    events: portal.events,
+    jalur: portal.jalur,
+    jalurPhotos: portal.jalurPhotos,
+    announcements: portal.announcements,
+    auditLogs: [],
+    suggestions: [],
+    articles: portal.articles,
+    landingConfig: portal.landingConfig,
+    pdfWatermarkConfig: DEFAULT_PDF_WATERMARK_CONFIG,
+    sponsorConfig: portal.sponsorConfig,
+    themeConfig: portal.themeConfig,
+    portalSettings: portal.portalSettings,
+  };
+}
+
+export function buildLocalBackupPayloadFallback(localVersion: number): DatabaseBackupPayload {
+  const now = Date.now();
+  const portal = buildSeededPortalFallback(localVersion);
+  const { rounds, matches } = buildSeedEventsAndDraws(now);
+  const accounts = readOfflineAccounts().map(toUserProfile);
+  return {
+    version: localVersion,
+    users: accounts,
+    jalur: portal.jalur,
+    jalurPhotos: portal.jalurPhotos,
+    events: portal.events,
+    rounds,
+    matches,
+    announcements: portal.announcements,
+    suggestions: [],
+    articles: portal.articles,
+    predictions: [],
+    rewardRedemptions: [],
+    auditLogs: [],
+    appSettings: {
+      landing: DEFAULT_LANDING_CONFIG,
+      watermark: DEFAULT_PDF_WATERMARK_CONFIG,
+      sponsor: DEFAULT_SPONSOR_CONFIG,
+      theme: DEFAULT_THEME_CONFIG,
+      portal: DEFAULT_PORTAL_SETTINGS,
+    },
+  };
+}
+
+export function buildLocalDatabaseStatsFallback(localVersion: number): DatabaseQuotaReport {
+  const payload = buildLocalBackupPayloadFallback(localVersion);
+  const estBytes = new Blob([JSON.stringify(payload)]).size;
+  const tables = [
+    { table: 'users', label: 'Akun Pengguna', rowCount: payload.users.length, sizeBytes: new Blob([JSON.stringify(payload.users)]).size },
+    { table: 'jalur', label: 'Master Jalur & Tukang', rowCount: payload.jalur.length, sizeBytes: new Blob([JSON.stringify(payload.jalur)]).size },
+    { table: 'jalur_photos', label: 'Galeri Foto Jalur', rowCount: payload.jalurPhotos.length, sizeBytes: new Blob([JSON.stringify(payload.jalurPhotos)]).size },
+    { table: 'events', label: 'Data Iven & Juara', rowCount: payload.events.length, sizeBytes: new Blob([JSON.stringify(payload.events)]).size },
+    { table: 'rounds', label: 'Putaran Undian', rowCount: payload.rounds.length, sizeBytes: new Blob([JSON.stringify(payload.rounds)]).size },
+    { table: 'matches', label: 'Bagan Hilir Pacu', rowCount: payload.matches.length, sizeBytes: new Blob([JSON.stringify(payload.matches)]).size },
+    { table: 'articles', label: 'Artikel Media', rowCount: payload.articles.length, sizeBytes: new Blob([JSON.stringify(payload.articles)]).size },
+    { table: 'announcements', label: 'Pengumuman Panitia', rowCount: payload.announcements.length, sizeBytes: new Blob([JSON.stringify(payload.announcements)]).size },
+    { table: 'suggestions', label: 'Saran Masuk', rowCount: payload.suggestions.length, sizeBytes: new Blob([JSON.stringify(payload.suggestions)]).size },
+    { table: 'audit_logs', label: 'Log Aktivitas Admin', rowCount: payload.auditLogs.length, sizeBytes: new Blob([JSON.stringify(payload.auditLogs)]).size },
+    { table: 'app_settings', label: 'Pengaturan Portal & Tema', rowCount: 5, sizeBytes: new Blob([JSON.stringify(payload.appSettings)]).size },
+  ];
+  return {
+    engine: 'Mode Statis Browser (Tanpa Server Aktif)',
+    databaseName: 'local_browser_fallback',
+    totalBytes: estBytes,
+    userTablesBytes: tables.reduce((s, t) => s + t.sizeBytes, 0),
+    totalRows: tables.reduce((s, t) => s + t.rowCount, 0),
+    estimatedBackupBytes: estBytes,
+    largestDoc: null,
+    largeDocsCount: 0,
+    largeDocs: [],
+    tables,
+    checkedAt: Date.now(),
+  };
+}
+

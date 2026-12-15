@@ -907,3 +907,27 @@ export interface DatabaseRestoreResult {
   };
 }
 
+export interface DatabaseBackupPayload {
+  version: number;
+  users: UserProfile[];
+  jalur: Jalur[];
+  jalurPhotos: JalurPhoto[];
+  events: PacuEvent[];
+  rounds: PacuRound[];
+  matches: PacuMatch[];
+  announcements: Announcement[];
+  suggestions: Suggestion[];
+  articles: Article[];
+  predictions: Prediction[];
+  rewardRedemptions: RewardRedemption[];
+  auditLogs: AuditLog[];
+  appSettings: {
+    landing: LandingConfig;
+    watermark: PdfWatermarkConfig;
+    sponsor: SponsorConfig;
+    theme: ThemeConfig;
+    portal: PortalSettingsConfig;
+  };
+}
+
+
