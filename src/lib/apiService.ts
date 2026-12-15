@@ -51,16 +51,30 @@ import {
   getAuthToken,
   getLocalVersion,
   isBackendUnavailableError,
+  isKnownStaticHostname,
   isStaticDeployment,
   markBackendUnavailable,
   notifyDataMutated,
   registerAdminMutateHook,
   registerApiMutateHook,
+  registerBackendRecoveredHook,
   registerBackendUnavailableHook,
   registerUnauthorizedHook,
   setAuthToken,
   sqlApiRequestRaw,
 } from './apiServiceHelper';
+import {
+  buildSeededEventDrawFallback,
+  buildSeededPortalFallback,
+  isLocalFallbackToken,
+  localBootstrapAdmin,
+  localChangeOwnPassword,
+  localGetAdminStatus,
+  localLoginAdmin,
+  localLoginUser,
+  localRegisterUser,
+  localUpdateOwnProfile,
+} from './localAuthFallback';
 import {
   fsAddJalurPhoto,
   fsAssignMatchOpponent,
@@ -143,11 +157,13 @@ import {
 export {
   getAuthToken,
   isBackendUnavailableError,
+  isLocalFallbackToken,
   isStaticDeployment,
   markBackendUnavailable,
   notifyDataMutated,
   registerAdminMutateHook,
   registerApiMutateHook,
+  registerBackendRecoveredHook,
   registerBackendUnavailableHook,
   registerUnauthorizedHook,
   setAuthToken,
@@ -469,29 +485,33 @@ export async function fetchPublicLandingConfig(): Promise<{
 }
 
 export async function fetchPublicPortalData(): Promise<PublicPortalDataResponse> {
-  const loadFromFirestore = async (): Promise<PublicPortalDataResponse> => {
-    const data = await fsFetchPublicPortalData();
-    return {
-      version: getLocalVersion(),
-      landingConfig: normalizeLandingConfig(data.landingConfig),
-      sponsorConfig: normalizeSponsorConfig(data.sponsorConfig),
-      themeConfig: normalizeThemeConfig(data.themeConfig),
-      portalSettings: normalizePortalSettings(data.portalSettings),
-      stats: data.stats,
-      leaderboard: data.leaderboard,
-      events: data.events,
-      jalur: data.jalur,
-      jalurPhotos: data.jalurPhotos,
-      allMatches: data.allMatches,
-      announcements: data.announcements,
-      articles: data.articles,
-      predictions: data.predictions,
-      rewardCatalog: data.rewardCatalog,
-    };
+  const loadFallback = async (): Promise<PublicPortalDataResponse> => {
+    try {
+      const data = await fsFetchPublicPortalData();
+      return {
+        version: getLocalVersion(),
+        landingConfig: normalizeLandingConfig(data.landingConfig),
+        sponsorConfig: normalizeSponsorConfig(data.sponsorConfig),
+        themeConfig: normalizeThemeConfig(data.themeConfig),
+        portalSettings: normalizePortalSettings(data.portalSettings),
+        stats: data.stats,
+        leaderboard: data.leaderboard,
+        events: data.events,
+        jalur: data.jalur,
+        jalurPhotos: data.jalurPhotos,
+        allMatches: data.allMatches,
+        announcements: data.announcements,
+        articles: data.articles,
+        predictions: data.predictions,
+        rewardCatalog: data.rewardCatalog,
+      };
+    } catch {
+      return buildSeededPortalFallback(getLocalVersion());
+    }
   };
 
   if (isStaticDeployment()) {
-    return loadFromFirestore();
+    return loadFallback();
   }
   try {
     const data = await sqlApiRequest<PublicPortalDataResponse>('GET', '/api/public/portal', undefined, false);
@@ -505,7 +525,7 @@ export async function fetchPublicPortalData(): Promise<PublicPortalDataResponse>
     };
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      return loadFromFirestore();
+      return loadFallback();
     }
     throw err;
   }
@@ -517,17 +537,21 @@ export async function fetchPublicEventDraw(eventId: string): Promise<{
   matches: PacuMatch[];
   pdfWatermarkConfig: PdfWatermarkConfig;
 }> {
-  const loadFromFirestore = async () => {
-    const data = await fsFetchEventDraw(eventId);
-    return {
-      version: getLocalVersion(),
-      rounds: data.rounds,
-      matches: data.matches,
-      pdfWatermarkConfig: normalizePdfWatermarkConfig(data.pdfWatermarkConfig),
-    };
+  const loadFallback = async () => {
+    try {
+      const data = await fsFetchEventDraw(eventId);
+      return {
+        version: getLocalVersion(),
+        rounds: data.rounds,
+        matches: data.matches,
+        pdfWatermarkConfig: normalizePdfWatermarkConfig(data.pdfWatermarkConfig),
+      };
+    } catch {
+      return buildSeededEventDrawFallback(eventId, getLocalVersion());
+    }
   };
   if (isStaticDeployment()) {
-    return loadFromFirestore();
+    return loadFallback();
   }
   try {
     const data = await sqlApiRequest<{
@@ -542,7 +566,7 @@ export async function fetchPublicEventDraw(eventId: string): Promise<{
     };
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      return loadFromFirestore();
+      return loadFallback();
     }
     throw err;
   }
@@ -599,21 +623,13 @@ export async function fetchPublicHeadToHead(
 }
 
 export async function fetchAdminAuthStatus(): Promise<AdminStatusResponse> {
-  if (isStaticDeployment()) {
-    return {
-      adminEmail: BOOTSTRAPPED_ADMIN_EMAIL,
-      needsBootstrap: false,
-      envOverrideActive: false,
-    };
+  if (isKnownStaticHostname()) {
+    return localGetAdminStatus();
   }
   try {
     return await sqlApiRequest<AdminStatusResponse>('GET', '/api/auth/admin-status', undefined, false);
   } catch {
-    return {
-      adminEmail: BOOTSTRAPPED_ADMIN_EMAIL,
-      needsBootstrap: false,
-      envOverrideActive: false,
-    };
+    return localGetAdminStatus();
   }
 }
 
@@ -621,15 +637,12 @@ export async function fetchSyncState(): Promise<{ user: UserProfile; version: nu
   return sqlApiRequest<{ user: UserProfile; version: number }>('GET', '/api/sync');
 }
 
-const PASSWORD_STATIC_HOST_ERR =
-  'Login Nama & Kata Sandi membutuhkan server aplikasi aktif yang terhubung ke database.';
-
 export async function loginWithNamePassword(
   displayName: string,
   password: string
 ): Promise<PasswordAuthResponse> {
-  if (isStaticDeployment()) {
-    throw new Error(PASSWORD_STATIC_HOST_ERR);
+  if (isKnownStaticHostname()) {
+    return localLoginUser(displayName, password, getLocalVersion());
   }
   try {
     return await sqlApiRequest<PasswordAuthResponse>(
@@ -640,7 +653,7 @@ export async function loginWithNamePassword(
     );
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      throw new Error(PASSWORD_STATIC_HOST_ERR);
+      return localLoginUser(displayName, password, getLocalVersion());
     }
     throw err;
   }
@@ -651,8 +664,8 @@ export async function registerWithNamePassword(
   password: string,
   phone: string
 ): Promise<PasswordAuthResponse> {
-  if (isStaticDeployment()) {
-    throw new Error(PASSWORD_STATIC_HOST_ERR);
+  if (isKnownStaticHostname()) {
+    return localRegisterUser(displayName, password, phone, getLocalVersion());
   }
   try {
     return await sqlApiRequest<PasswordAuthResponse>(
@@ -663,7 +676,7 @@ export async function registerWithNamePassword(
     );
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      throw new Error(PASSWORD_STATIC_HOST_ERR);
+      return localRegisterUser(displayName, password, phone, getLocalVersion());
     }
     throw err;
   }
@@ -673,8 +686,8 @@ export async function bootstrapAdminPassword(
   displayName: string,
   password: string
 ): Promise<PasswordAuthResponse> {
-  if (isStaticDeployment()) {
-    throw new Error(PASSWORD_STATIC_HOST_ERR);
+  if (isKnownStaticHostname()) {
+    return localBootstrapAdmin(displayName, password, getLocalVersion());
   }
   try {
     return await sqlApiRequest<PasswordAuthResponse>(
@@ -685,7 +698,7 @@ export async function bootstrapAdminPassword(
     );
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      throw new Error(PASSWORD_STATIC_HOST_ERR);
+      return localBootstrapAdmin(displayName, password, getLocalVersion());
     }
     throw err;
   }
@@ -695,8 +708,8 @@ export async function loginAdminWithPassword(
   displayName: string,
   password: string
 ): Promise<PasswordAuthResponse> {
-  if (isStaticDeployment()) {
-    throw new Error(PASSWORD_STATIC_HOST_ERR);
+  if (isKnownStaticHostname()) {
+    return localLoginAdmin(displayName, password, getLocalVersion());
   }
   try {
     return await sqlApiRequest<PasswordAuthResponse>(
@@ -707,15 +720,18 @@ export async function loginAdminWithPassword(
     );
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      throw new Error(PASSWORD_STATIC_HOST_ERR);
+      return localLoginAdmin(displayName, password, getLocalVersion());
     }
     throw err;
   }
 }
 
 export async function changeOwnPassword(newPassword: string): Promise<{ ok: boolean; version: number }> {
-  if (isStaticDeployment()) {
-    throw new Error(PASSWORD_STATIC_HOST_ERR);
+  const activeToken = getAuthToken();
+  if (isLocalFallbackToken(activeToken) || isKnownStaticHostname()) {
+    const res = await localChangeOwnPassword(activeToken || '', newPassword, getLocalVersion());
+    notifyDataMutated(res.version);
+    return res;
   }
   try {
     return await sqlApiRequest<{ ok: boolean; version: number }>(
@@ -724,8 +740,10 @@ export async function changeOwnPassword(newPassword: string): Promise<{ ok: bool
       { newPassword }
     );
   } catch (err) {
-    if (isBackendUnavailableError(err)) {
-      throw new Error(PASSWORD_STATIC_HOST_ERR);
+    if (isBackendUnavailableError(err) && activeToken) {
+      const res = await localChangeOwnPassword(activeToken, newPassword, getLocalVersion());
+      notifyDataMutated(res.version);
+      return res;
     }
     throw err;
   }
@@ -738,7 +756,13 @@ export async function updateOwnProfile(input: {
 }): Promise<{ user: UserProfile; version: number }> {
   const validationErr = validateProfileInput(input);
   if (validationErr) throw new Error(validationErr);
-  if (isStaticDeployment()) {
+  const activeToken = getAuthToken();
+  if (isLocalFallbackToken(activeToken) || isStaticDeployment()) {
+    if (activeToken && isLocalFallbackToken(activeToken)) {
+      const updated = localUpdateOwnProfile(activeToken, input, getLocalVersion());
+      notifyDataMutated(updated.version);
+      return updated;
+    }
     const updated = await fsUpdateOwnProfile(input);
     notifyDataMutated();
     return { user: updated, version: getLocalVersion() };
@@ -748,7 +772,6 @@ export async function updateOwnProfile(input: {
     department: cleanStr(input.department, SCHEMA_LIMITS.DEPARTMENT_MAX),
     phone: cleanStr(input.phone, SCHEMA_LIMITS.PHONE_MAX),
   });
-  void fsUpdateOwnProfile(input).catch(() => {});
   return result;
 }
 
@@ -772,18 +795,22 @@ export interface PortalDataResponse {
 }
 
 export async function fetchPortalData(isAdmin = false): Promise<PortalDataResponse> {
-  const loadFromFirestore = async (): Promise<PortalDataResponse> => {
-    const data = await fsFetchPortalData(isAdmin);
-    return {
-      version: getLocalVersion(),
-      ...data,
-      sponsorConfig: normalizeSponsorConfig(data.sponsorConfig),
-      themeConfig: normalizeThemeConfig(data.themeConfig),
-      portalSettings: normalizePortalSettings(data.portalSettings),
-    };
+  const loadFallback = async (): Promise<PortalDataResponse> => {
+    try {
+      const data = await fsFetchPortalData(isAdmin);
+      return {
+        version: getLocalVersion(),
+        ...data,
+        sponsorConfig: normalizeSponsorConfig(data.sponsorConfig),
+        themeConfig: normalizeThemeConfig(data.themeConfig),
+        portalSettings: normalizePortalSettings(data.portalSettings),
+      };
+    } catch {
+      return buildSeededPortalFallback(getLocalVersion());
+    }
   };
   if (isStaticDeployment()) {
-    return loadFromFirestore();
+    return loadFallback();
   }
   try {
     const data = await sqlApiRequest<PortalDataResponse>('GET', '/api/portal-data');
@@ -796,7 +823,7 @@ export async function fetchPortalData(isAdmin = false): Promise<PortalDataRespon
     };
   } catch (err) {
     if (isBackendUnavailableError(err)) {
-      return loadFromFirestore();
+      return loadFallback();
     }
     throw err;
   }

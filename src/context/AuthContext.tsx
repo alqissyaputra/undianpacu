@@ -15,12 +15,14 @@ import {
   fetchSyncState,
   getAuthToken,
   isBackendUnavailableError,
+  isLocalFallbackToken,
   isStaticDeployment,
   loginAdminWithPassword,
   loginWithNamePassword,
   PasswordAuthResponse,
   PublicPortalDataResponse,
   registerApiMutateHook,
+  registerBackendRecoveredHook,
   registerBackendUnavailableHook,
   registerUnauthorizedHook,
   registerWithNamePassword,
@@ -183,10 +185,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     registerBackendUnavailableHook(() => {
       setStaticFallbackMode(true);
     });
+    registerBackendRecoveredHook(() => {
+      setStaticFallbackMode(false);
+    });
     return () => {
       registerApiMutateHook(null);
       registerUnauthorizedHook(null);
       registerBackendUnavailableHook(null);
+      registerBackendRecoveredHook(null);
     };
   }, []);
 
@@ -232,6 +238,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (auth) {
         await signOut(auth).catch(() => {});
       }
+      setStaticFallbackMode(isLocalFallbackToken(res.token));
       setAuthToken(res.token);
       setAuthMethod('password');
       setProfile(res.user);
@@ -396,7 +403,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const retryAuthSync = useCallback(async () => {
-    if (authMethod === 'password' && getAuthToken()) {
+    const token = getAuthToken();
+    if (authMethod === 'password' && token) {
+      if (isLocalFallbackToken(token)) {
+        setAuthError(null);
+        return;
+      }
       setAuthError(null);
       try {
         const latest = await fetchSyncState();
@@ -404,7 +416,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setSyncVersion(latest.version);
       } catch (err) {
         if (isBackendUnavailableError(err)) {
-          setAuthError('Server backend tidak tersedia pada host statis ini.');
+          setAuthError(null);
         } else {
           setAuthError(err instanceof Error ? err.message : 'Gagal menyinkronkan profil pengguna.');
         }

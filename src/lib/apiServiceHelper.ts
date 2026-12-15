@@ -5,6 +5,7 @@ let onMutateHook: ((version?: number) => void) | null = null;
 let onUnauthorizedHook: (() => void) | null = null;
 let onAdminMutateHook: (() => void) | null = null;
 let onBackendUnavailableHook: (() => void) | null = null;
+let onBackendRecoveredHook: (() => void) | null = null;
 
 const STATIC_HOST_SUFFIXES = [
   '.github.io',
@@ -37,15 +38,30 @@ export function markBackendUnavailable(): void {
   }
 }
 
+export function markBackendRecovered(): void {
+  if (runtimeBackendUnavailable) {
+    runtimeBackendUnavailable = false;
+    onBackendRecoveredHook?.();
+  }
+}
+
 export function registerBackendUnavailableHook(hook: (() => void) | null): void {
   onBackendUnavailableHook = hook;
 }
 
-export function isStaticDeployment(): boolean {
-  if (runtimeBackendUnavailable) return true;
+export function registerBackendRecoveredHook(hook: (() => void) | null): void {
+  onBackendRecoveredHook = hook;
+}
+
+export function isKnownStaticHostname(): boolean {
   if (typeof window === 'undefined') return false;
   const hostname = window.location.hostname.toLowerCase();
   return STATIC_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix));
+}
+
+export function isStaticDeployment(): boolean {
+  if (runtimeBackendUnavailable) return true;
+  return isKnownStaticHostname();
 }
 
 export function setAuthToken(token: string | null): void {
@@ -139,27 +155,11 @@ export async function sqlApiRequestRaw<T>(
         | null)
     : null;
 
-  const CORE_STATIC_MISSING_PREFIXES = [
-    '/api/sync',
-    '/api/auth/',
-    '/api/public/portal',
-    '/api/portal-data',
-    '/api/watermark',
-    '/api/head-to-head',
-    '/api/suggestions/',
-    '/api/predictions',
-    '/api/rewards/',
-    '/api/admin/overview',
-  ];
-
-  const isCoreRoute404 =
-    res.status === 404 &&
-    (!isJson || CORE_STATIC_MISSING_PREFIXES.some((prefix) => path.startsWith(prefix)));
-
+  const isNonJson404 = res.status === 404 && !isJson;
   const staticHostMissingApi =
     res.status === 405 ||
     res.status === 501 ||
-    isCoreRoute404 ||
+    isNonJson404 ||
     (res.ok && !isJson);
 
   if (staticHostMissingApi) {
@@ -173,6 +173,11 @@ export async function sqlApiRequestRaw<T>(
     throw new BackendUnavailableError(
       `Server API sedang memulai ulang (${res.status}).`
     );
+  }
+
+  // Valid JSON response from backend: ensure transient static fallback flag recovers
+  if (isJson) {
+    markBackendRecovered();
   }
 
   if (res.status === 401 && withAuth && onUnauthorizedHook) {
