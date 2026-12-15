@@ -1,5 +1,3 @@
-import { auth } from './firebase';
-
 let localVersion = 1;
 let sessionToken: string | null = null;
 let runtimeBackendUnavailable = false;
@@ -89,18 +87,7 @@ export async function resolveBearerToken(): Promise<string | null> {
   if (sessionToken && sessionToken.startsWith('pwd.')) {
     return sessionToken;
   }
-  if (auth?.currentUser) {
-    try {
-      const fresh = await auth.currentUser.getIdToken();
-      if (fresh) {
-        sessionToken = fresh;
-        return fresh;
-      }
-    } catch {
-      // Fall back to cached token if getIdToken temporarily fails
-    }
-  }
-  return sessionToken;
+  return null;
 }
 
 export async function sqlApiRequestRaw<T>(

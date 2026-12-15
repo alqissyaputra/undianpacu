@@ -166,7 +166,6 @@ function fromDateTimeLocalValue(val: string): number | null {
 export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
   const {
     user,
-    firebaseUser,
     authReady,
     isAdmin,
     syncVersion,
@@ -1361,13 +1360,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
 
   const handleSyncAllToFirebase = async () => {
     if (!firebaseClientEnabled) {
-      setFbSyncError('Mode Hostinger Standalone aktif. Seluruh data tersimpan di PostgreSQL.');
-      return;
-    }
-    if (!firebaseUser || !firebaseUser.emailVerified) {
-      setFbSyncError(
-        'Anda sedang masuk menggunakan Nama & Kata Sandi. Semua perubahan tetap tersimpan aman di database utama server. Untuk menulis langsung ke Firestore dari browser, masuk dengan akun Google Administrator terverifikasi.'
-      );
+      setFbSyncError('Mode database mandiri aktif. Seluruh data tersimpan di database server.');
       return;
     }
     setFbSyncBusy(true);
@@ -1593,9 +1586,9 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                 </div>
               )}
 
-              {!firebaseUser && !fbSyncError && (
+              {!fbSyncError && (
                 <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-300">
-                  Masuk dengan Nama &amp; Kata Sandi menyimpan seluruh data langsung ke database utama server. Penulisan manual ke Firestore dari browser hanya aktif saat masuk memakai akun Google Administrator.
+                  Masuk dengan Nama &amp; Kata Sandi menyimpan seluruh data langsung ke database utama server.
                 </div>
               )}
 
@@ -3177,7 +3170,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
       {activeTab === 'database' && (
         <DatabaseQuotaBackupPanel
           firebaseEnabled={firebaseClientEnabled}
-          firebaseSignedIn={Boolean(firebaseUser?.emailVerified)}
+          firebaseSignedIn={false}
           fbHealth={fbHealth}
           fbHealthLoading={fbHealthLoading}
           fbSyncBusy={fbSyncBusy}
@@ -4201,7 +4194,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
               </button>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Tetapkan kata sandi baru agar <strong>{passwordEditTarget.displayName}</strong> dapat masuk memakai Nama &amp; Kata Sandi tanpa akun Google.
+              Tetapkan kata sandi baru di database agar <strong>{passwordEditTarget.displayName}</strong> dapat masuk memakai Nama &amp; Kata Sandi.
             </p>
             <form onSubmit={handleSaveUserPassword} className="space-y-4">
               <div>

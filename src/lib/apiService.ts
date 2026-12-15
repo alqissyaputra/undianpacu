@@ -622,7 +622,7 @@ export async function fetchSyncState(): Promise<{ user: UserProfile; version: nu
 }
 
 const PASSWORD_STATIC_HOST_ERR =
-  'Login Nama & Kata Sandi membutuhkan server aplikasi aktif. Pada alamat pratinjau statis ini, silakan klik "Masuk dengan Akun Google" di bawah.';
+  'Login Nama & Kata Sandi membutuhkan server aplikasi aktif yang terhubung ke database.';
 
 export async function loginWithNamePassword(
   displayName: string,

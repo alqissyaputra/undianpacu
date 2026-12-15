@@ -2241,7 +2241,7 @@ export function UserPortal({
               <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
                 {profile && !isApproved
                   ? `Akun "${profile.displayName}" sedang menunggu ACC Administrator sebelum dapat mengirim saran.`
-                  : 'Masuk dengan Nama & Kata Sandi atau akun Google untuk mengirim saran dan memantau tanggapan Admin.'}
+                  : 'Masuk dengan Nama & Kata Sandi akun Anda untuk mengirim saran dan memantau tanggapan Admin.'}
               </p>
               {!profile ? (
                 <button
@@ -2384,7 +2384,7 @@ export function UserPortal({
             <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-4">
               <Users className="w-9 h-9 text-theme-accent mx-auto" />
               <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
-                Silakan masuk menggunakan Nama &amp; Kata Sandi atau akun Google untuk melihat &amp; mengatur profil Anda.
+                Silakan masuk menggunakan Nama &amp; Kata Sandi untuk melihat &amp; mengatur profil Anda.
               </p>
               <button
                 type="button"
@@ -2544,10 +2544,10 @@ export function UserPortal({
                   <KeyRound className="w-5 h-5 text-theme-accent shrink-0 mt-0.5" />
                   <div>
                     <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                      Kata Sandi Login Lokal
+                      Kata Sandi Login
                     </h2>
                     <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
-                      Atur atau perbarui kata sandi agar Anda dapat masuk kapan saja cukup menggunakan Nama Pengguna &amp; Kata Sandi tanpa akun Google.
+                      Atur atau perbarui kata sandi yang tersimpan di database untuk masuk menggunakan Nama Pengguna &amp; Kata Sandi.
                     </p>
                   </div>
                 </div>

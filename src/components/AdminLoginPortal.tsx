@@ -1,15 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Eye, EyeOff, KeyRound, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { BOOTSTRAPPED_ADMIN_EMAIL } from '../types/models';
 import { ThemeToggleButton } from './ThemeToggleButton';
 
 export function AdminLoginPortal() {
   const {
-    signInWithGoogle,
     bootstrapAdminWithPassword,
     signInAdminWithPassword,
-    googleSignInEnabled,
     adminStatus,
     signingIn,
     authError,
@@ -18,18 +15,18 @@ export function AdminLoginPortal() {
   } = useAuth();
 
   const needsBootstrap = Boolean(adminStatus?.needsBootstrap);
-  const adminEmail = adminStatus?.adminEmail || BOOTSTRAPPED_ADMIN_EMAIL;
 
   const [adminName, setAdminName] = useState(adminStatus?.adminName || 'Administrator Utama');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const nameTouchedRef = useRef(false);
 
-  const handleGoogleAdminSignIn = () => {
-    setLocalError(null);
-    clearNotice();
-    void signInWithGoogle();
-  };
+  useEffect(() => {
+    if (!nameTouchedRef.current && adminStatus?.adminName) {
+      setAdminName(adminStatus.adminName);
+    }
+  }, [adminStatus?.adminName]);
 
   const handlePasswordSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,10 +80,8 @@ export function AdminLoginPortal() {
 
           <p className="mb-5 text-xs text-stone-600 dark:text-stone-400 leading-relaxed">
             {needsBootstrap
-              ? 'Aktivasi pertama kali: tetapkan Nama dan Kata Sandi Administrator agar Anda dapat masuk kapan saja tanpa memerlukan layanan eksternal.'
-              : googleSignInEnabled
-              ? 'Masuk menggunakan Nama & Kata Sandi Administrator, atau gunakan akun Google admin.'
-              : 'Masuk menggunakan Nama & Kata Sandi Administrator yang terdaftar di server.'}
+              ? 'Aktivasi pertama kali: tetapkan Nama dan Kata Sandi Administrator yang disimpan langsung di database agar Anda dapat masuk kapan saja.'
+              : 'Masuk menggunakan Nama & Kata Sandi Administrator yang tersimpan di database server.'}
           </p>
 
           <form onSubmit={handlePasswordSubmit} className="space-y-3.5">
@@ -105,7 +100,10 @@ export function AdminLoginPortal() {
                 maxLength={80}
                 autoComplete="username"
                 value={adminName}
-                onChange={(e) => setAdminName(e.target.value)}
+                onChange={(e) => {
+                  nameTouchedRef.current = true;
+                  setAdminName(e.target.value);
+                }}
                 placeholder="Administrator Utama"
                 className="w-full min-h-[44px] px-3.5 py-2.5 text-sm bg-stone-50 dark:bg-[#1B1414] border border-stone-300 dark:border-[#362727] rounded-lg text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
               />
@@ -158,33 +156,6 @@ export function AdminLoginPortal() {
               <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
           </form>
-
-          {googleSignInEnabled && (
-            <>
-              <div className="relative my-4 flex items-center">
-                <div className="flex-1 border-t border-stone-200 dark:border-[#2A1D1D]" />
-                <span className="px-3 text-[11px] font-medium text-stone-500 dark:text-stone-400">
-                  atau akun Google ({adminEmail})
-                </span>
-                <div className="flex-1 border-t border-stone-200 dark:border-[#2A1D1D]" />
-              </div>
-
-              <button
-                type="button"
-                onClick={handleGoogleAdminSignIn}
-                disabled={signingIn}
-                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-xs sm:text-sm font-semibold text-stone-800 dark:text-stone-200 bg-stone-100 hover:bg-stone-200 dark:bg-[#1F1717] dark:hover:bg-[#2A1E1E] border border-stone-300 dark:border-[#362727] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
-              >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="currentColor"
-                    d="M21.35 11.1h-9.17v2.98h5.33c-.23 1.47-1.69 4.31-5.33 4.31-3.21 0-5.83-2.66-5.83-5.94s2.62-5.94 5.83-5.94c1.83 0 3.05.78 3.75 1.45l2.55-2.46C16.84 3.97 14.71 3 12.18 3 7.2 3 3.18 7.03 3.18 12s4.02 9 9 9c5.19 0 8.64-3.65 8.64-8.79 0-.59-.06-1.05-.15-1.11z"
-                  />
-                </svg>
-                <span>Masuk dengan Google (Admin)</span>
-              </button>
-            </>
-          )}
 
           {displayedError && (
             <div

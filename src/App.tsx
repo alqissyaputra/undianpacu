@@ -150,7 +150,6 @@ function ProfileLoadingCard({
 
 function PortalRouter() {
   const {
-    firebaseUser,
     authMethod,
     emailVerified,
     profile,
@@ -164,7 +163,7 @@ function PortalRouter() {
     logout,
   } = useAuth();
 
-  const hasSession = Boolean(firebaseUser || profile || authMethod === 'password');
+  const hasSession = Boolean(profile || authMethod === 'password');
 
   const initialDeepLink = parseDeepLinkFromLocation();
   const [userTab, setUserTab] = useState<UserTab>(initialDeepLink.userTab);

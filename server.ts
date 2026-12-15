@@ -96,7 +96,6 @@ import {
   requireAuth,
   type AuthRequest,
 } from './src/middleware/auth.ts';
-import { isFirebaseAdminEnabled } from './src/lib/firebase-admin.ts';
 import {
   clearAdminSheetsOAuthTokenDb,
   getAdminSheetsOAuthTokenDb,
@@ -568,7 +567,7 @@ async function startServer(): Promise<void> {
         adminName: storedAdminAuth.adminName,
         needsBootstrap: !envOverrideActive && !storedAdminAuth.claimed,
         envOverrideActive,
-        firebaseAuthEnabled: isFirebaseAdminEnabled(),
+        firebaseAuthEnabled: false,
       });
     } catch (err) {
       sendRouteError(res, err, 'Gagal memeriksa status administrator.');
@@ -665,7 +664,13 @@ async function startServer(): Promise<void> {
       );
 
       if (!matched) {
-        res.status(401).json({ error: 'Nama pengguna atau kata sandi salah.' });
+        const missingPasswordOnly =
+          candidates.length > 0 && candidates.every((u) => !u.passwordHash);
+        res.status(401).json({
+          error: missingPasswordOnly
+            ? 'Akun ini belum memiliki kata sandi di database. Hubungi Administrator untuk mengatur kata sandi Anda, atau daftar akun baru.'
+            : 'Nama pengguna atau kata sandi salah.',
+        });
         return;
       }
 
