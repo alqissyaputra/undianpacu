@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import * as XLSX from 'xlsx';
 import {
   ApiError,
   appSettings,
@@ -7,6 +8,7 @@ import {
   restoreDatabaseBackupDb,
 } from '../db/repository.ts';
 import {
+  DEFAULT_APPS_SCRIPT_WEBHOOK_URL,
   DEFAULT_DATABASE_SPREADSHEET_ID,
   DEFAULT_DATABASE_SPREADSHEET_URL,
   GoogleSheetsAuthExpiredError,
@@ -61,7 +63,7 @@ export interface AppsScriptPublicStatus {
 
 const DEFAULT_STORED_CONFIG: AppsScriptStoredConfig = {
   enabled: true,
-  scriptUrl: '',
+  scriptUrl: DEFAULT_APPS_SCRIPT_WEBHOOK_URL,
   secretToken: '',
   spreadsheetId: DEFAULT_DATABASE_SPREADSHEET_ID,
   spreadsheetUrl: DEFAULT_DATABASE_SPREADSHEET_URL,
@@ -223,10 +225,14 @@ async function readStoredConfigRaw(): Promise<AppsScriptStoredConfig> {
     const spreadsheetUrl =
       typeof raw.spreadsheetUrl === 'string' && raw.spreadsheetUrl.trim()
         ? raw.spreadsheetUrl.trim()
-        : `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
+        : DEFAULT_DATABASE_SPREADSHEET_URL;
+    const scriptUrl =
+      typeof raw.scriptUrl === 'string' && raw.scriptUrl.trim()
+        ? raw.scriptUrl.trim()
+        : DEFAULT_APPS_SCRIPT_WEBHOOK_URL;
     return {
       enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
-      scriptUrl: typeof raw.scriptUrl === 'string' ? raw.scriptUrl.trim() : '',
+      scriptUrl,
       secretToken: typeof raw.secretToken === 'string' ? raw.secretToken : '',
       spreadsheetId,
       spreadsheetUrl,
@@ -511,11 +517,14 @@ export async function syncAllDataToAppsScriptNow(): Promise<{
       counts,
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Gagal menyinkronkan ke Google Sheet.';
+    const rawMsg = err instanceof Error ? err.message : 'Gagal menyinkronkan ke Google Sheet.';
+    const friendlyMsg = /Token rahasia Apps Script tidak cocok/i.test(rawMsg)
+      ? 'Token rahasia Apps Script tidak cocok dengan SYNC_SECRET di Code.gs. Masukkan SYNC_SECRET Anda di Kelola Sheet -> Token Rahasia (atau Hubungkan Google Sheet 1x).'
+      : rawMsg;
     await writeStoredConfigRaw({
       ...stored,
       lastSyncStatus: 'error',
-      lastSyncMessage: msg,
+      lastSyncMessage: friendlyMsg,
       updatedAt: Date.now(),
     }).catch(() => {});
     throw err;
@@ -567,6 +576,40 @@ async function runBackgroundSyncCycle(): Promise<void> {
   }
 }
 
+async function readDatabaseFromPublicSpreadsheetExport(
+  spreadsheetId: string
+): Promise<SheetDatabasePayload> {
+  const safeId = spreadsheetId.trim();
+  if (!/^[a-zA-Z0-9_-]{10,128}$/.test(safeId)) {
+    throw new ApiError(400, 'ID Google Spreadsheet tidak valid.');
+  }
+  const exportUrl = `https://docs.google.com/spreadsheets/d/${safeId}/export?format=xlsx`;
+  const res = await fetch(exportUrl, {
+    method: 'GET',
+    redirect: 'follow',
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!res.ok) {
+    throw new ApiError(
+      502,
+      `Google Sheet mengembalikan HTTP ${res.status}. Pastikan akses berbagi Sheet aktif ("Siapa saja yang memiliki link") atau hubungkan akun Google Admin.`
+    );
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length < 4 || buf.subarray(0, 2).toString('utf8') !== 'PK') {
+    throw new ApiError(
+      502,
+      'Google Sheet tidak mengembalikan file spreadsheet valid (mungkin masih bersifat privat). Buka akses berbagi atau hubungkan Google Admin.'
+    );
+  }
+  const wb = XLSX.read(buf, { type: 'buffer' });
+  const tables: Record<string, unknown[][]> = {};
+  for (const name of wb.SheetNames) {
+    tables[name] = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: '' }) as unknown[][];
+  }
+  return parsePayloadFromSheetTables(tables);
+}
+
 export async function pullAllDataFromAppsScriptDb(): Promise<SheetDatabasePayload> {
   const [stored, tokenEntry] = await Promise.all([
     readStoredConfigRaw(),
@@ -574,41 +617,53 @@ export async function pullAllDataFromAppsScriptDb(): Promise<SheetDatabasePayloa
   ]);
   const eff = resolveEffectiveCredentials(stored);
 
+  // Priority 1: Direct Google Sheets API v4 (Admin OAuth token)
   if (stored.spreadsheetId && tokenEntry?.accessToken) {
     try {
       return await readDatabaseFromSpreadsheet(tokenEntry.accessToken, stored.spreadsheetId);
     } catch (err) {
       if (err instanceof GoogleSheetsAuthExpiredError) {
         await clearAdminSheetsOAuthTokenDb();
-        if (!eff.effectiveUrl) {
-          throw new ApiError(
-            401,
-            'Sesi koneksi Google Sheets Admin sudah berakhir. Klik Hubungkan Google sekali lagi untuk menarik data.'
-          );
-        }
-      } else if (!eff.effectiveUrl) {
+      } else if (!eff.effectiveUrl && !stored.spreadsheetId) {
         throw err;
       }
     }
   }
 
-  if (!eff.effectiveUrl) {
-    throw new ApiError(
-      400,
-      'Klik "Hubungkan Google & Aktifkan Auto-Sync" terlebih dahulu untuk membaca data dari Google Sheet.'
-    );
+  // Priority 2: Apps Script Web App pullAll
+  let appsScriptError: unknown = null;
+  if (eff.effectiveUrl) {
+    try {
+      const response = await postToAppsScript(eff.effectiveUrl, {
+        action: 'pullAll',
+        secret: eff.effectiveSecret,
+      });
+      if (response.sheets && typeof response.sheets === 'object') {
+        return parsePayloadFromSheetTables(response.sheets as Record<string, unknown[][]>);
+      }
+    } catch (err) {
+      appsScriptError = err;
+    }
   }
 
-  const response = await postToAppsScript(eff.effectiveUrl, {
-    action: 'pullAll',
-    secret: eff.effectiveSecret,
-  });
-
-  if (!response.sheets || typeof response.sheets !== 'object') {
-    throw new ApiError(502, 'Respons Apps Script tidak berisi objek sheets yang valid.');
+  // Priority 3: Shared Google Spreadsheet XLSX Export fallback
+  if (stored.spreadsheetId) {
+    try {
+      return await readDatabaseFromPublicSpreadsheetExport(stored.spreadsheetId);
+    } catch (exportErr) {
+      if (appsScriptError) throw appsScriptError;
+      throw exportErr;
+    }
   }
 
-  return parsePayloadFromSheetTables(response.sheets as Record<string, unknown[][]>);
+  if (appsScriptError) {
+    throw appsScriptError;
+  }
+
+  throw new ApiError(
+    400,
+    'Klik "Hubungkan Google & Aktifkan Auto-Sync" atau atur Google Spreadsheet terlebih dahulu.'
+  );
 }
 
 export async function pullAndRestoreFromAppsScriptDb(actor: {
@@ -641,8 +696,8 @@ export async function tryAutoHydrateFromAppsScriptIfEmptyDb(): Promise<boolean> 
       getLatestValidAdminSheetsOAuthTokenDb(),
     ]);
     const eff = resolveEffectiveCredentials(stored);
-    const hasDirectSheets = Boolean(stored.spreadsheetId && tokenEntry?.accessToken);
-    if ((!hasDirectSheets && !eff.effectiveUrl) || !stored.autoHydrateOnEmpty) {
+    const hasSource = Boolean(stored.spreadsheetId || eff.effectiveUrl || tokenEntry?.accessToken);
+    if (!hasSource || !stored.autoHydrateOnEmpty) {
       return false;
     }
     const pulled = await pullAllDataFromAppsScriptDb();

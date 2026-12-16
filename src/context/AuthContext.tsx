@@ -137,7 +137,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         );
         setDefaultJalurPhotoUrl(data.portalSettings.defaultJalurPhotoUrl || '');
       }
-    } catch {
+    } catch (err) {
+      if (
+        err instanceof Error &&
+        /file statis tanpa backend|tidak merespons dengan format JSON/i.test(err.message)
+      ) {
+        setAuthError((prev) => prev || err.message);
+      }
       // Keep prior public portal snapshot
     } finally {
       setPublicLoading(false);

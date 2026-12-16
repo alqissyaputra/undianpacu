@@ -462,6 +462,57 @@ async function startServer(): Promise<void> {
 
   const app = express();
   app.set('trust proxy', true);
+
+  const extraCorsOrigins = (process.env.ALLOWED_CORS_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const configuredAppOrigin = (() => {
+    try {
+      return process.env.APP_URL ? new URL(process.env.APP_URL).origin.toLowerCase() : '';
+    } catch {
+      return '';
+    }
+  })();
+
+  const isAllowedCorsOrigin = (originHeader: string): boolean => {
+    try {
+      const parsed = new URL(originHeader);
+      const originLower = parsed.origin.toLowerCase();
+      if (configuredAppOrigin && originLower === configuredAppOrigin) return true;
+      if (extraCorsOrigins.includes(originLower)) return true;
+      const host = parsed.hostname.toLowerCase();
+      if (parsed.protocol === 'https:') {
+        if (host.endsWith('.github.io') || host.endsWith('.run.app')) return true;
+      }
+      if (
+        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+        (host === 'localhost' || host === '127.0.0.1')
+      ) {
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
+  app.use('/api', (req, res, next) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    if (origin && isAllowedCorsOrigin(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Max-Age', '86400');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   const defaultJsonParser = express.json({ limit: '2mb' });
   const largeBackupJsonParser = express.json({ limit: '25mb' });
   app.use((req, res, next) => {

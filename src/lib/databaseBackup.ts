@@ -6,7 +6,7 @@ import {
   DEFAULT_PORTAL_SETTINGS,
   DEFAULT_SPONSOR_CONFIG,
   DEFAULT_THEME_CONFIG,
-} from '../types/models';
+} from '../types/models.ts';
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';

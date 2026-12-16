@@ -39,6 +39,7 @@ import {
 import { formatDateTime } from '../lib/format';
 import {
   createAndPopulateDatabaseSpreadsheet,
+  DEFAULT_APPS_SCRIPT_WEBHOOK_URL,
   DEFAULT_DATABASE_SPREADSHEET_ID,
   DEFAULT_DATABASE_SPREADSHEET_URL,
   extractSpreadsheetIdFromInput,
@@ -83,7 +84,7 @@ export function AppsScriptSheetsPanel({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [scriptUrlInput, setScriptUrlInput] = useState('');
+  const [scriptUrlInput, setScriptUrlInput] = useState(DEFAULT_APPS_SCRIPT_WEBHOOK_URL);
   const [secretInput, setSecretInput] = useState('');
   const [generatedInitialSecret] = useState(() => generateRandomSyncSecretHex(20));
   const [showSecret, setShowSecret] = useState(false);
@@ -110,7 +111,7 @@ export function AppsScriptSheetsPanel({
   const applyServerStatus = useCallback((next: AppsScriptPublicStatus, preserveDraftInputs = false) => {
     setStatus(next);
     if (!preserveDraftInputs) {
-      setScriptUrlInput(next.scriptUrl || '');
+      setScriptUrlInput(next.scriptUrl || DEFAULT_APPS_SCRIPT_WEBHOOK_URL);
       setEnabledInput(next.enabled);
       setAutoHydrateInput(next.autoHydrateOnEmpty);
       if (next.spreadsheetUrl) {

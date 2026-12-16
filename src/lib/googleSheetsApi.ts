@@ -6,10 +6,12 @@ import {
   parsePayloadFromSheetTables,
   type SheetDatabasePayload,
   type SheetTableData,
-} from './sheetsPayloadMapper';
+} from './sheetsPayloadMapper.ts';
 
 export const DEFAULT_DATABASE_SPREADSHEET_ID = '1o02Vjnx8K1-5VEMj8BFCWIft-iNpVWexNg2nwQjEbkY';
-export const DEFAULT_DATABASE_SPREADSHEET_URL = `https://docs.google.com/spreadsheets/d/${DEFAULT_DATABASE_SPREADSHEET_ID}/edit`;
+export const DEFAULT_DATABASE_SPREADSHEET_URL = `https://docs.google.com/spreadsheets/d/${DEFAULT_DATABASE_SPREADSHEET_ID}/edit?usp=sharing`;
+export const DEFAULT_APPS_SCRIPT_WEBHOOK_URL =
+  'https://script.google.com/macros/s/AKfycbw3YLUeyiTRcE1Ge4JNr_Me43h89JAfpD8p9WHv6wTd4rgPws-8fR7uBtIitE8GkWPFlQ/exec';
 
 export interface CreatedSpreadsheetResult {
   spreadsheetId: string;

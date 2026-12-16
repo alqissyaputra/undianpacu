@@ -50,6 +50,22 @@ export async function resolveBearerToken(): Promise<string | null> {
   return null;
 }
 
+function getConfiguredApiBaseUrl(): string {
+  const raw =
+    (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+      ?.VITE_API_BASE_URL || '';
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return '';
+}
+
+export function resolveApiUrl(path: string): string {
+  if (!path.startsWith('/')) return path;
+  const base = getConfiguredApiBaseUrl();
+  return base ? `${base}${path}` : path;
+}
+
 export async function sqlApiRequestRaw<T>(
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
@@ -69,8 +85,9 @@ export async function sqlApiRequestRaw<T>(
     headers.Authorization = `Bearer ${token}`;
   }
 
+  const targetUrl = resolveApiUrl(path);
   const doFetch = async (): Promise<Response> =>
-    fetch(path, {
+    fetch(targetUrl, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -101,6 +118,14 @@ export async function sqlApiRequestRaw<T>(
     : null;
 
   if (!isJson && (res.status === 404 || res.status === 405 || res.status === 501 || res.ok)) {
+    const base = getConfiguredApiBaseUrl();
+    if (res.status === 405 || res.status === 404) {
+      throw new Error(
+        base
+          ? `Server API di ${base} tidak merespons endpoint ini (${res.status}). Pastikan server backend Node.js sedang berjalan.`
+          : `Alamat web ini hanya menyajikan file statis tanpa backend API Node.js (HTTP ${res.status}). Buka aplikasi melalui URL server Node.js/Cloud Run aktif atau atur VITE_API_BASE_URL ke URL backend online.`
+      );
+    }
     throw new Error(`Endpoint server online tidak merespons dengan format JSON (${res.status}).`);
   }
 

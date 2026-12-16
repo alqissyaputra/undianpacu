@@ -31,7 +31,7 @@ import {
   type TukangMember,
   type UserProfile,
   type WinnerSide,
-} from '../types/models';
+} from '../types/models.ts';
 
 export interface SheetDatabasePayload {
   version: number;
