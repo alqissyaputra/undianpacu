@@ -1,4 +1,3 @@
-import 'dotenv/config';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import * as schema from './schema.ts';
@@ -28,53 +27,20 @@ function isTransientConnectionError(err: unknown): boolean {
   return TRANSIENT_PG_MESSAGES.some((pattern) => message.includes(pattern));
 }
 
-function resolveSslConfig(connectionString?: string): false | { rejectUnauthorized: boolean } | undefined {
-  const envSsl = (process.env.SQL_SSL || '').trim().toLowerCase();
-  if (envSsl === 'true' || envSsl === '1' || envSsl === 'require') {
-    return { rejectUnauthorized: false };
-  }
-  if (envSsl === 'false' || envSsl === '0' || envSsl === 'disable') {
-    return false;
-  }
-  if (connectionString && /[?&]sslmode=(require|verify-ca|verify-full)/i.test(connectionString)) {
-    return { rejectUnauthorized: false };
-  }
-  return undefined;
-}
-
 export const createPool = (): Pool => {
   if (!global._postgresPool) {
-    const databaseUrl = (process.env.DATABASE_URL || '').trim();
-    const parsedPort = Number(process.env.SQL_PORT);
-    const ssl = resolveSslConfig(databaseUrl);
-
-    const pool = new Pool(
-      databaseUrl
-        ? {
-            connectionString: databaseUrl,
-            ...(ssl !== undefined ? { ssl } : {}),
-            max: 10,
-            idleTimeoutMillis: 10000,
-            connectionTimeoutMillis: 20000,
-            keepAlive: true,
-            keepAliveInitialDelayMillis: 10000,
-            allowExitOnIdle: true,
-          }
-        : {
-            host: process.env.SQL_HOST,
-            ...(Number.isInteger(parsedPort) && parsedPort > 0 ? { port: parsedPort } : {}),
-            user: process.env.SQL_USER,
-            password: process.env.SQL_PASSWORD,
-            database: process.env.SQL_DB_NAME,
-            ...(ssl !== undefined ? { ssl } : {}),
-            max: 10,
-            idleTimeoutMillis: 10000,
-            connectionTimeoutMillis: 20000,
-            keepAlive: true,
-            keepAliveInitialDelayMillis: 10000,
-            allowExitOnIdle: true,
-          }
-    );
+    const pool = new Pool({
+      host: process.env.SQL_HOST,
+      user: process.env.SQL_USER,
+      password: process.env.SQL_PASSWORD,
+      database: process.env.SQL_DB_NAME,
+      max: 10,
+      idleTimeoutMillis: 10000,
+      connectionTimeoutMillis: 20000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10000,
+      allowExitOnIdle: true,
+    });
 
     pool.on('error', (err) => {
       if (isTransientConnectionError(err)) {

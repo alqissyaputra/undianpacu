@@ -150,6 +150,7 @@ function ProfileLoadingCard({
 
 function PortalRouter() {
   const {
+    firebaseUser,
     authMethod,
     emailVerified,
     profile,
@@ -157,12 +158,13 @@ function PortalRouter() {
     isAdmin,
     isApproved,
     publicPortal,
+    publicLoading,
     authError,
     retryAuthSync,
     logout,
   } = useAuth();
 
-  const hasSession = Boolean(profile || authMethod === 'password');
+  const hasSession = Boolean(firebaseUser || profile || authMethod === 'password');
 
   const initialDeepLink = parseDeepLinkFromLocation();
   const [userTab, setUserTab] = useState<UserTab>(initialDeepLink.userTab);
@@ -380,8 +382,8 @@ function PortalRouter() {
     );
   }
 
-  // Public & Live Collaborative Portal (/) — always accessible for viewing & live editing
-  const canBrowsePublic = true;
+  // Public / User Portal (/)
+  const canBrowsePublic = publicPortal?.portalSettings?.publicEventsEnabled ?? true;
 
   if (showLoginPage && !isApproved) {
     if (hasSession && !emailVerified) {
@@ -415,6 +417,11 @@ function PortalRouter() {
         onBackToPortal={canBrowsePublic ? () => setShowLoginPage(false) : undefined}
       />
     );
+  }
+
+  // When Admin disables public guest access (#9), require approved login
+  if (!hasSession && !canBrowsePublic && !publicLoading) {
+    return <LoginPortal />;
   }
 
   if (hasSession && !emailVerified && !canBrowsePublic) {

@@ -91,7 +91,7 @@ const ADMIN_NAV_ITEMS: { id: AdminTab; label: string; icon: React.ComponentType<
   { id: 'community_inbox', label: 'Artikel & Kotak Saran', icon: MessageSquarePlus },
   { id: 'announcements', label: 'Pengumuman', icon: Bell },
   { id: 'appearance', label: 'Tema, Sponsor & Beranda', icon: LayoutTemplate },
-  { id: 'database', label: 'Database Sheet & Backup', icon: Database },
+  { id: 'database', label: 'Kuota & Backup DB', icon: Database },
   { id: 'audit', label: 'Log Aktivitas', icon: History },
 ];
 

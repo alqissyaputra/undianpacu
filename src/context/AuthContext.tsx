@@ -1,44 +1,52 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import {
-  GoogleAuthProvider,
-  signInWithPopup,
-  signOut,
-} from 'firebase/auth';
+import { onAuthStateChanged, signInWithPopup, signOut, type User as FirebaseUser } from 'firebase/auth';
+import { collection, doc, limit, onSnapshot, query } from 'firebase/firestore';
 import {
   AdminStatusResponse,
   bootstrapAdminPassword,
-  clearAdminSheetsOAuthToken,
   fetchAdminAuthStatus,
-  fetchAdminSheetsOAuthToken,
   fetchPublicPortalData,
-  fetchPublicSyncVersion,
   fetchSyncState,
   getAuthToken,
+  isBackendUnavailableError,
+  isStaticDeployment,
   loginAdminWithPassword,
   loginWithNamePassword,
+  markBackendUnavailable,
   PasswordAuthResponse,
   PublicPortalDataResponse,
+  registerAdminMutateHook,
   registerApiMutateHook,
+  registerBackendUnavailableHook,
   registerUnauthorizedHook,
   registerWithNamePassword,
-  saveAdminSheetsOAuthToken,
   setAuthToken,
 } from '../lib/apiService';
 import {
-  getSheetsAccessToken,
-  googleSheetsAuth,
-  mapGoogleSheetsAuthError,
-  setSheetsAccessToken,
-  sheetsGoogleProvider,
-  sheetsOAuthConfigReady,
-} from '../lib/googleSheetsOAuth';
+  auth,
+  db,
+  formatReadableFirebaseError,
+  googleProvider,
+  handleFirestoreError,
+  mapFirebaseAuthError,
+  OperationType,
+  toMillis,
+} from '../lib/firebase';
+import { ensureFirestoreUserDoc } from '../lib/firestoreFallback';
+import {
+  autoSyncMissingFirebaseDataIfNeeded,
+  resetAutoSyncGuard,
+  scheduleAdminBackgroundFirebaseSync,
+} from '../lib/firebaseSync';
+import { trackFirestoreRealtimeUnits } from '../lib/firestoreUsageTracker';
 import { BOOTSTRAPPED_ADMIN_EMAIL, UserProfile } from '../types/models';
 import { useTheme } from './ThemeContext';
 
-export type AuthMethod = 'password' | null;
+export type AuthMethod = 'google' | 'password' | null;
 
 interface AuthContextValue {
   user: UserProfile | null;
+  firebaseUser: FirebaseUser | null;
   authMethod: AuthMethod;
   emailVerified: boolean;
   profile: UserProfile | null;
@@ -46,7 +54,6 @@ interface AuthContextValue {
   isAdmin: boolean;
   isApproved: boolean;
   hasPasswordProvider: boolean;
-  sheetsOAuthEnabled: boolean;
   syncVersion: number;
   adminStatus: AdminStatusResponse | null;
   publicPortal: PublicPortalDataResponse | null;
@@ -56,9 +63,7 @@ interface AuthContextValue {
   authNotice: string | null;
   clearNotice: () => void;
   signingIn: boolean;
-  sheetsAccessToken: string | null;
-  connectGoogleSheets: () => Promise<string>;
-  clearSheetsAccessToken: () => void;
+  signInWithGoogle: () => Promise<void>;
   signInWithPassword: (displayName: string, password: string) => Promise<void>;
   registerWithPassword: (displayName: string, password: string, phone: string) => Promise<void>;
   bootstrapAdminWithPassword: (displayName: string, password: string) => Promise<void>;
@@ -73,9 +78,11 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const { applyThemeSelection, applyJalurTypography, setDefaultJalurPhotoUrl } = useTheme();
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [authMethod, setAuthMethod] = useState<AuthMethod>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [authReady, setAuthReady] = useState(true);
+  const [authReady, setAuthReady] = useState(false);
+  const [staticFallbackMode, setStaticFallbackMode] = useState(() => isStaticDeployment());
   const [syncVersion, setSyncVersion] = useState(1);
   const [adminStatus, setAdminStatus] = useState<AdminStatusResponse | null>(null);
   const [publicPortal, setPublicPortal] = useState<PublicPortalDataResponse | null>(null);
@@ -83,11 +90,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
-  const [sheetsAccessToken, setSheetsAccessTokenState] = useState<string | null>(() =>
-    getSheetsAccessToken()
-  );
 
-  const emailVerified = Boolean(authMethod === 'password');
+  const emailVerified = Boolean(authMethod === 'password' || firebaseUser?.emailVerified);
   const isBootstrapped = Boolean(
     profile?.email &&
       profile.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
@@ -105,7 +109,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       (isAdmin || profile.approvalStatus === 'approved')
   );
   const hasPasswordProvider = true;
-  const sheetsOAuthEnabled = Boolean(sheetsOAuthConfigReady && googleSheetsAuth && sheetsGoogleProvider);
 
   const clearNotice = useCallback(() => {
     setAuthNotice(null);
@@ -137,26 +140,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         );
         setDefaultJalurPhotoUrl(data.portalSettings.defaultJalurPhotoUrl || '');
       }
-    } catch (err) {
-      if (
-        err instanceof Error &&
-        /file statis tanpa backend|tidak merespons dengan format JSON/i.test(err.message)
-      ) {
-        setAuthError((prev) => prev || err.message);
-      }
+    } catch {
       // Keep prior public portal snapshot
     } finally {
       setPublicLoading(false);
     }
   }, [applyThemeSelection, applyJalurTypography, setDefaultJalurPhotoUrl]);
-
-  // Ensure any residual OAuth popup session is signed out on startup; portal login uses DB password only
-  useEffect(() => {
-    if (googleSheetsAuth) {
-      void signOut(googleSheetsAuth).catch(() => {});
-    }
-    setAuthReady(true);
-  }, []);
 
   useEffect(() => {
     void refreshAdminStatus();
@@ -175,15 +164,227 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setProfile(null);
       setAuthError('Sesi login berakhir atau tidak valid. Silakan masuk kembali.');
     });
+    registerAdminMutateHook(() => {
+      scheduleAdminBackgroundFirebaseSync(1200);
+    });
+    registerBackendUnavailableHook(() => {
+      setStaticFallbackMode(true);
+    });
     return () => {
       registerApiMutateHook(null);
       registerUnauthorizedHook(null);
+      registerAdminMutateHook(null);
+      registerBackendUnavailableHook(null);
     };
   }, []);
 
-  // Poll /api/sync while authenticated with database password session
+  const synchronizeAuthenticatedUser = useCallback(
+    async (fbUser: FirebaseUser, forceRefreshToken = false): Promise<void> => {
+      const idToken = await fbUser.getIdToken(forceRefreshToken);
+      setAuthToken(idToken);
+      setAuthMethod('google');
+
+      if (isStaticDeployment()) {
+        setStaticFallbackMode(true);
+        const fsUser = await ensureFirestoreUserDoc();
+        setProfile(fsUser);
+        setAuthError(null);
+        return;
+      }
+
+      const isUnavailable = (err: unknown): boolean =>
+        isBackendUnavailableError(err) ||
+        (err instanceof Error && /\((404|405|502|503)\)/.test(err.message));
+
+      let synced: { user: UserProfile; version: number };
+      try {
+        synced = await fetchSyncState();
+      } catch (firstErr) {
+        if (isStaticDeployment()) {
+          setStaticFallbackMode(true);
+          const fsUser = await ensureFirestoreUserDoc();
+          setProfile(fsUser);
+          setAuthError(null);
+          return;
+        }
+        const freshToken = await fbUser.getIdToken(true);
+        setAuthToken(freshToken);
+        try {
+          synced = await fetchSyncState();
+        } catch (secondErr) {
+          if (isUnavailable(secondErr) || isUnavailable(firstErr)) {
+            setStaticFallbackMode(true);
+            const fsUser = await ensureFirestoreUserDoc();
+            setProfile(fsUser);
+            setAuthError(null);
+            return;
+          }
+          throw secondErr;
+        }
+      }
+
+      setProfile(synced.user);
+      if (typeof synced.version === 'number') {
+        setSyncVersion(synced.version);
+      }
+      setAuthError(null);
+
+      const isAdminAccount =
+        synced.user.role === 'admin' ||
+        synced.user.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+
+      if (isAdminAccount) {
+        try {
+          await ensureFirestoreUserDoc(synced.user);
+          void autoSyncMissingFirebaseDataIfNeeded();
+        } catch {
+          // Ignore temporary client Firestore failure
+        }
+      } else {
+        void ensureFirestoreUserDoc(synced.user).catch(() => {});
+      }
+    },
+    []
+  );
+
+  // Subscribe to Firebase Auth state (Google login)
   useEffect(() => {
-    if (!profile) return;
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (!active) return;
+      setFirebaseUser(fbUser);
+
+      // Do not clobber an active local Name+Password session when Firebase Auth has no user
+      const activeToken = getAuthToken();
+      if (!fbUser && activeToken && activeToken.startsWith('pwd.')) {
+        setAuthReady(true);
+        return;
+      }
+
+      if (!fbUser) {
+        setAuthToken(null);
+        setAuthMethod(null);
+        setProfile(null);
+        setAuthError(null);
+        setAuthReady(true);
+        return;
+      }
+
+      if (!fbUser.emailVerified) {
+        setAuthToken(null);
+        setAuthMethod('google');
+        setProfile(null);
+        setAuthReady(true);
+        return;
+      }
+
+      try {
+        await synchronizeAuthenticatedUser(fbUser, false);
+      } catch (err) {
+        if (!active) return;
+        setAuthError(formatReadableFirebaseError(err, 'Gagal memuat profil pengguna.'));
+      } finally {
+        if (active) {
+          setAuthReady(true);
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [synchronizeAuthenticatedUser]);
+
+  // Static deployment: Firestore realtime listeners for Google user doc & live bracket updates
+  useEffect(() => {
+    const isStatic = staticFallbackMode || isStaticDeployment();
+    if (!authReady || !firebaseUser?.uid || authMethod !== 'google' || !firebaseUser.emailVerified || !isStatic) {
+      return;
+    }
+
+    const userPath = `users/${firebaseUser.uid}`;
+    const unsubUser = onSnapshot(
+      doc(db, 'users', firebaseUser.uid),
+      (snap) => {
+        trackFirestoreRealtimeUnits(1);
+        if (!snap.exists()) return;
+        const d = snap.data() as Record<string, unknown>;
+        setProfile({
+          uid: typeof d.uid === 'string' ? d.uid : snap.id,
+          displayName: typeof d.displayName === 'string' ? d.displayName : 'Pengguna',
+          email: typeof d.email === 'string' ? d.email : '',
+          photoURL: typeof d.photoURL === 'string' ? d.photoURL : '',
+          department: typeof d.department === 'string' ? d.department : '',
+          phone: typeof d.phone === 'string' ? d.phone : '',
+          role: d.role === 'admin' ? 'admin' : 'user',
+          status: d.status === 'suspended' ? 'suspended' : 'active',
+          approvalStatus:
+            d.approvalStatus === 'approved' || d.approvalStatus === 'rejected'
+              ? d.approvalStatus
+              : 'pending',
+          points: typeof d.points === 'number' ? d.points : 0,
+          badges: Array.isArray(d.badges)
+            ? d.badges.filter((b): b is string => typeof b === 'string')
+            : [],
+          passwordResetRequestedAt: null,
+          createdAt: toMillis(d.createdAt),
+          updatedAt: toMillis(d.updatedAt),
+        });
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, userPath);
+      }
+    );
+
+    if (!isApproved) {
+      return () => {
+        unsubUser();
+      };
+    }
+
+    let firstEventsSnap = true;
+    const unsubEvents = onSnapshot(
+      query(collection(db, 'events'), limit(100)),
+      (snap) => {
+        trackFirestoreRealtimeUnits(Math.max(1, snap.docChanges().length));
+        if (firstEventsSnap) {
+          firstEventsSnap = false;
+          return;
+        }
+        setSyncVersion((v) => v + 1);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'events');
+      }
+    );
+
+    let firstMatchesSnap = true;
+    const unsubMatches = onSnapshot(
+      query(collection(db, 'matches'), limit(300)),
+      (snap) => {
+        trackFirestoreRealtimeUnits(Math.max(1, snap.docChanges().length));
+        if (firstMatchesSnap) {
+          firstMatchesSnap = false;
+          return;
+        }
+        setSyncVersion((v) => v + 1);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'matches');
+      }
+    );
+
+    return () => {
+      unsubUser();
+      unsubEvents();
+      unsubMatches();
+    };
+  }, [authReady, authMethod, firebaseUser?.uid, firebaseUser?.emailVerified, isApproved, staticFallbackMode]);
+
+  // Server mode: poll /api/sync while authenticated (works for BOTH Google & Name+Password sessions)
+  useEffect(() => {
+    if (staticFallbackMode || isStaticDeployment() || !profile) return;
 
     let cancelled = false;
     const profileSignature = (u: UserProfile): string =>
@@ -193,7 +394,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let lastVer = syncVersion;
 
     const timer = setInterval(() => {
-      if (!getAuthToken()) return;
+      if (!auth.currentUser && !getAuthToken()) return;
       void fetchSyncState()
         .then((latest) => {
           if (cancelled) return;
@@ -216,40 +417,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [profile?.uid, authMethod]);
-
-  // Poll /api/public/sync every 3s for public visitors so live races & edits refresh immediately
-  useEffect(() => {
-    if (profile) return;
-
-    let cancelled = false;
-    let lastVer = syncVersion;
-
-    const timer = setInterval(() => {
-      void fetchPublicSyncVersion()
-        .then((latest) => {
-          if (cancelled) return;
-          if (typeof latest.version === 'number' && latest.version !== lastVer) {
-            lastVer = latest.version;
-            setSyncVersion((prev) => (latest.version !== prev ? latest.version : prev));
-          }
-        })
-        .catch(() => {
-          // Ignore transient polling errors
-        });
-    }, 3000);
-
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [profile?.uid]);
+  }, [profile?.uid, authMethod, staticFallbackMode]);
 
   const applyPasswordAuthResult = useCallback(
     async (res: PasswordAuthResponse, noticeText?: string) => {
-      if (googleSheetsAuth) {
-        await signOut(googleSheetsAuth).catch(() => {});
-      }
+      await signOut(auth).catch(() => {});
+      setFirebaseUser(null);
       setAuthToken(res.token);
       setAuthMethod('password');
       setProfile(res.user);
@@ -339,112 +512,74 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [applyPasswordAuthResult]
   );
 
-  // Hydrate or clear Admin-only Google Sheets token from server (never stored in browser localStorage/sessionStorage)
-  useEffect(() => {
-    if (!authReady) return;
-    if (!isAdmin) {
-      setSheetsAccessToken(null);
-      setSheetsAccessTokenState(null);
-      return;
-    }
-
-    let cancelled = false;
-    void fetchAdminSheetsOAuthToken()
-      .then((res) => {
-        if (cancelled) return;
-        if (res.accessToken) {
-          setSheetsAccessToken(res.accessToken);
-          setSheetsAccessTokenState(res.accessToken);
-        }
-      })
-      .catch(() => {
-        // Ignore transient errors
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [authReady, isAdmin, profile?.uid]);
-
-  const clearSheetsAccessToken = useCallback(() => {
-    setSheetsAccessToken(null);
-    setSheetsAccessTokenState(null);
-    if (isAdmin && getAuthToken()) {
-      void clearAdminSheetsOAuthToken();
-    }
-  }, [isAdmin]);
-
-  // Admin-only helper for creating/updating the Google Sheets database via OAuth without affecting portal login
-  const connectGoogleSheets = useCallback(async (): Promise<string> => {
-    if (!isAdmin) {
-      throw new Error('Koneksi Google Sheets hanya diaktifkan untuk Administrator.');
-    }
-    if (!sheetsOAuthConfigReady || !googleSheetsAuth || !sheetsGoogleProvider) {
-      throw new Error('Koneksi Google Sheets tidak aktif pada konfigurasi client saat ini.');
-    }
+  const signInWithGoogle = useCallback(async () => {
+    setAuthError(null);
+    setAuthNotice(null);
+    setSigningIn(true);
     try {
-      const result = await signInWithPopup(googleSheetsAuth, sheetsGoogleProvider);
-      const oauthCred = GoogleAuthProvider.credentialFromResult(result);
-      const token = oauthCred?.accessToken || '';
-      if (!token) {
-        throw new Error(
-          'Token akses Google Sheets tidak diperoleh dari jendela Google. Pastikan izin Google Sheets dicentang lalu coba lagi.'
-        );
+      const credential = await signInWithPopup(auth, googleProvider);
+      if (credential.user && credential.user.emailVerified) {
+        await synchronizeAuthenticatedUser(credential.user, true);
       }
-      setSheetsAccessToken(token);
-      setSheetsAccessTokenState(token);
-      await saveAdminSheetsOAuthToken(token).catch(() => {});
-      return token;
     } catch (err) {
-      if (err instanceof Error && !('code' in err)) {
-        throw err;
-      }
-      throw new Error(mapGoogleSheetsAuthError(err));
+      const mapped = mapFirebaseAuthError(err);
+      setAuthError(`${mapped} Anda juga dapat langsung masuk menggunakan Nama dan Kata Sandi.`);
     } finally {
-      await signOut(googleSheetsAuth).catch(() => {});
+      setSigningIn(false);
     }
-  }, [isAdmin]);
+  }, [synchronizeAuthenticatedUser]);
 
   const retryAuthSync = useCallback(async () => {
-    const token = getAuthToken();
-    if (authMethod === 'password' && token) {
+    if (authMethod === 'password' && getAuthToken()) {
       setAuthError(null);
       try {
         const latest = await fetchSyncState();
         setProfile(latest.user);
         setSyncVersion(latest.version);
       } catch (err) {
-        setAuthError(err instanceof Error ? err.message : 'Gagal menyinkronkan profil pengguna.');
+        if (isBackendUnavailableError(err)) {
+          setAuthError('Server backend tidak tersedia pada host statis ini. Silakan masuk dengan Akun Google.');
+        } else {
+          setAuthError(err instanceof Error ? err.message : 'Gagal menyinkronkan profil pengguna.');
+        }
       }
       return;
     }
+
+    const cur = auth.currentUser;
+    if (!cur) {
+      setAuthError(null);
+      return;
+    }
     setAuthError(null);
-  }, [authMethod]);
+    try {
+      await cur.reload().catch(() => {});
+      await synchronizeAuthenticatedUser(cur, true);
+    } catch (err) {
+      setAuthError(formatReadableFirebaseError(err, 'Gagal menyinkronkan profil pengguna.'));
+    }
+  }, [authMethod, synchronizeAuthenticatedUser]);
 
   const syncProfile = useCallback((updated: UserProfile) => {
     setProfile(updated);
   }, []);
 
   const logout = useCallback(async () => {
-    if (isAdmin && getAuthToken()) {
-      await clearAdminSheetsOAuthToken();
-    }
-    setSheetsAccessToken(null);
-    setSheetsAccessTokenState(null);
+    resetAutoSyncGuard();
     setAuthNotice(null);
     setAuthError(null);
     setAuthToken(null);
     setAuthMethod(null);
     setProfile(null);
-    if (googleSheetsAuth) {
-      await signOut(googleSheetsAuth).catch(() => {});
-    }
+    await signOut(auth).catch(() => {});
     await refreshAdminStatus();
-  }, [isAdmin, refreshAdminStatus]);
+  }, [refreshAdminStatus]);
 
   return (
     <AuthContext.Provider
       value={{
         user: profile,
+        firebaseUser,
         authMethod,
         emailVerified,
         profile,
@@ -452,7 +587,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isAdmin,
         isApproved,
         hasPasswordProvider,
-        sheetsOAuthEnabled,
         syncVersion,
         adminStatus,
         publicPortal,
@@ -462,9 +596,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         authNotice,
         clearNotice,
         signingIn,
-        sheetsAccessToken,
-        connectGoogleSheets,
-        clearSheetsAccessToken,
+        signInWithGoogle,
         signInWithPassword,
         registerWithPassword,
         bootstrapAdminWithPassword,

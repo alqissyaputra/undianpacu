@@ -3,6 +3,7 @@
   "appId": "1:1005118575350:web:f9c9899c163dfc1e8692d7",
   "apiKey": "AIzaSyDrZuSZIvftWCSRG9mIDl8q6L2HDcZNxYU",
   "authDomain": "striking-shuttle-v6vp2.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-155c2f1f-65bb-4b17-8b5b-1a1b91c75067",
   "storageBucket": "striking-shuttle-v6vp2.firebasestorage.app",
   "messagingSenderId": "1005118575350",
   "measurementId": "",

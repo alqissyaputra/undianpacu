@@ -1,12 +1,37 @@
 import * as XLSX from 'xlsx';
+import firebaseConfig from '../../firebase-applet-config.json';
+import type { FirebaseExportPayload } from './firebaseSync';
 import {
-  type DatabaseBackupPayload,
   DEFAULT_LANDING_CONFIG,
   DEFAULT_PDF_WATERMARK_CONFIG,
   DEFAULT_PORTAL_SETTINGS,
   DEFAULT_SPONSOR_CONFIG,
   DEFAULT_THEME_CONFIG,
-} from '../types/models.ts';
+} from '../types/models';
+
+export const FIRESTORE_FREE_TIER_QUOTA = {
+  freeStorageBytes: 1073741824, // 1 GiB Spark Free Tier
+  dailyReads: 50000,
+  dailyWrites: 40000,
+  dailyRealtimeUpdates: 50000,
+  maxDocBytes: 1048576,
+  warningDocBytes: 180000,
+} as const;
+
+export function getFirebaseConsoleUrls() {
+  const projectId = firebaseConfig.projectId || '';
+  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+  const base = `https://console.firebase.google.com/project/${encodeURIComponent(
+    projectId
+  )}/firestore/databases/${encodeURIComponent(databaseId)}`;
+  return {
+    projectId,
+    databaseId,
+    dataUrl: `${base}/data`,
+    usageUrl: `${base}/usage`,
+    upgradeUrl: `${base}/data?openUpgradeDialog=true`,
+  };
+}
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -49,14 +74,15 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
 }
 
 export function exportBackupJson(
-  payload: DatabaseBackupPayload,
+  payload: FirebaseExportPayload,
   scope: BackupScope = 'all'
 ): { filename: string; bytes: number } {
   const stamp = makeTimestampSlug();
   const baseMeta = {
     app: 'Undian Pacu',
-    engine: 'PostgreSQL + Google Sheets',
     exportedAt: new Date().toISOString(),
+    projectId: firebaseConfig.projectId || '',
+    firestoreDatabaseId: firebaseConfig.firestoreDatabaseId || '',
     scope,
     version: payload.version,
   };
@@ -107,7 +133,7 @@ export function exportBackupJson(
   return { filename, bytes: blob.size };
 }
 
-export function exportBackupExcel(payload: DatabaseBackupPayload): { filename: string } {
+export function exportBackupExcel(payload: FirebaseExportPayload): { filename: string } {
   const wb = XLSX.utils.book_new();
   const stamp = makeTimestampSlug();
 
@@ -280,7 +306,7 @@ function escapeCsvCell(val: unknown): string {
 }
 
 export function exportBackupCsv(
-  payload: DatabaseBackupPayload,
+  payload: FirebaseExportPayload,
   table: CsvBackupTable
 ): { filename: string; rowCount: number } {
   const stamp = makeTimestampSlug();
@@ -408,7 +434,7 @@ export interface BackupPreviewInfo {
     rewardRedemptions: number;
   };
   totalRecords: number;
-  payload: DatabaseBackupPayload;
+  payload: FirebaseExportPayload;
 }
 
 export function inspectJsonBackupText(rawText: string): BackupPreviewInfo {
@@ -437,7 +463,7 @@ export function inspectJsonBackupText(rawText: string): BackupPreviewInfo {
     (k) => appSettingsObj[k] && typeof appSettingsObj[k] === 'object'
   ).length;
 
-  const normalizedPayload: DatabaseBackupPayload = {
+  const normalizedPayload: FirebaseExportPayload = {
     version: typeof root.version === 'number' ? root.version : 1,
     users: arr(root.users),
     jalur: arr(root.jalur),
@@ -452,13 +478,13 @@ export function inspectJsonBackupText(rawText: string): BackupPreviewInfo {
     rewardRedemptions: arr(root.rewardRedemptions),
     auditLogs: arr(root.auditLogs),
     appSettings: {
-      landing: (appSettingsObj.landing as DatabaseBackupPayload['appSettings']['landing']) || DEFAULT_LANDING_CONFIG,
+      landing: (appSettingsObj.landing as FirebaseExportPayload['appSettings']['landing']) || DEFAULT_LANDING_CONFIG,
       watermark:
-        (appSettingsObj.watermark as DatabaseBackupPayload['appSettings']['watermark']) ||
+        (appSettingsObj.watermark as FirebaseExportPayload['appSettings']['watermark']) ||
         DEFAULT_PDF_WATERMARK_CONFIG,
-      sponsor: (appSettingsObj.sponsor as DatabaseBackupPayload['appSettings']['sponsor']) || DEFAULT_SPONSOR_CONFIG,
-      theme: (appSettingsObj.theme as DatabaseBackupPayload['appSettings']['theme']) || DEFAULT_THEME_CONFIG,
-      portal: (appSettingsObj.portal as DatabaseBackupPayload['appSettings']['portal']) || DEFAULT_PORTAL_SETTINGS,
+      sponsor: (appSettingsObj.sponsor as FirebaseExportPayload['appSettings']['sponsor']) || DEFAULT_SPONSOR_CONFIG,
+      theme: (appSettingsObj.theme as FirebaseExportPayload['appSettings']['theme']) || DEFAULT_THEME_CONFIG,
+      portal: (appSettingsObj.portal as FirebaseExportPayload['appSettings']['portal']) || DEFAULT_PORTAL_SETTINGS,
     },
   };
 
@@ -490,193 +516,4 @@ export function inspectJsonBackupText(rawText: string): BackupPreviewInfo {
     totalRecords,
     payload: normalizedPayload,
   };
-}
-
-function sqlText(val: unknown): string {
-  const s = String(val ?? '').replace(/\0/g, '');
-  return `'${s.replace(/'/g, "''")}'`;
-}
-
-function sqlNullableBigint(val: number | null | undefined): string {
-  if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
-    return String(Math.round(val));
-  }
-  return 'NULL';
-}
-
-function sqlBigint(val: number | null | undefined, fallback = Date.now()): string {
-  if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
-    return String(Math.round(val));
-  }
-  return String(Math.round(fallback));
-}
-
-function sqlInt(val: number | null | undefined, fallback = 0): string {
-  if (typeof val === 'number' && Number.isFinite(val)) {
-    return String(Math.round(val));
-  }
-  return String(fallback);
-}
-
-function sqlBool(val: unknown): string {
-  return val ? 'TRUE' : 'FALSE';
-}
-
-function sqlJsonb(val: unknown): string {
-  const raw = JSON.stringify(val ?? null);
-  return `${sqlText(raw)}::jsonb`;
-}
-
-export function exportHostingerSqlDump(payload: DatabaseBackupPayload): {
-  filename: string;
-  bytes: number;
-  totalStatements: number;
-} {
-  const now = Date.now();
-  const stamp = makeTimestampSlug();
-  const lines: string[] = [
-    '-- ============================================================================',
-    '-- Undian Pacu - Dump Backup PostgreSQL (Mandiri / Hostinger)',
-    `-- Diekspor pada: ${new Date().toISOString()}`,
-    '-- Catatan: Aman dijalankan berulang kali (idempotent ON CONFLICT DO UPDATE).',
-    '-- ============================================================================',
-    '',
-    'BEGIN;',
-    '',
-  ];
-
-  let statements = 0;
-
-  // 1. app_settings
-  const settingsEntries: Array<[string, unknown]> = [
-    ['landing', payload.appSettings.landing || DEFAULT_LANDING_CONFIG],
-    ['watermark', payload.appSettings.watermark || DEFAULT_PDF_WATERMARK_CONFIG],
-    ['sponsor', payload.appSettings.sponsor || DEFAULT_SPONSOR_CONFIG],
-    ['theme', payload.appSettings.theme || DEFAULT_THEME_CONFIG],
-    ['portal', payload.appSettings.portal || DEFAULT_PORTAL_SETTINGS],
-  ];
-  for (const [key, value] of settingsEntries) {
-    lines.push(
-      `INSERT INTO app_settings (setting_key, payload, version, updated_at) VALUES (${sqlText(key)}, ${sqlJsonb(value)}, ${sqlInt(payload.version, 1)}, ${sqlBigint(now)}) ON CONFLICT (setting_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at;`
-    );
-    statements += 1;
-  }
-  lines.push('');
-
-  // 2. users
-  for (const u of payload.users) {
-    lines.push(
-      `INSERT INTO users (uid, display_name, email, photo_url, department, phone, role, status, approval_status, points, badges, password_hash, password_reset_requested_at, created_at, updated_at) VALUES (${sqlText(u.uid)}, ${sqlText(u.displayName)}, ${sqlText(u.email)}, ${sqlText(u.photoURL || '')}, ${sqlText(u.department || '')}, ${sqlText(u.phone || '')}, ${sqlText(u.role)}, ${sqlText(u.status)}, ${sqlText(u.approvalStatus)}, ${sqlInt(u.points, 0)}, ${sqlJsonb(u.badges || [])}, '', ${sqlNullableBigint(u.passwordResetRequestedAt)}, ${sqlBigint(u.createdAt, now)}, ${sqlBigint(u.updatedAt, now)}) ON CONFLICT (uid) DO UPDATE SET display_name = EXCLUDED.display_name, email = EXCLUDED.email, photo_url = EXCLUDED.photo_url, department = EXCLUDED.department, phone = EXCLUDED.phone, role = EXCLUDED.role, status = EXCLUDED.status, approval_status = EXCLUDED.approval_status, points = EXCLUDED.points, badges = EXCLUDED.badges, updated_at = EXCLUDED.updated_at;`
-    );
-    statements += 1;
-  }
-  if (payload.users.length > 0) lines.push('');
-
-  // 3. jalur
-  for (const j of payload.jalur) {
-    lines.push(
-      `INSERT INTO jalur (id, nama_jalur, desa_asal, kecamatan_asal, kabupaten_asal, alamat_singkat, foto_url, daftar_tukang, total_points, total_wins, total_events, created_by, created_at, updated_at) VALUES (${sqlText(j.id)}, ${sqlText(j.namaJalur)}, ${sqlText(j.desaAsal)}, ${sqlText(j.kecamatanAsal)}, ${sqlText(j.kabupatenAsal || '')}, ${sqlText(j.alamatSingkat || '')}, ${sqlText(j.fotoUrl || '')}, ${sqlJsonb(j.daftarTukang || [])}, ${sqlInt(j.totalPoints, 0)}, ${sqlInt(j.totalWins, 0)}, ${sqlInt(j.totalEvents, 0)}, ${sqlText(j.createdBy || '')}, ${sqlBigint(j.createdAt, now)}, ${sqlBigint(j.updatedAt, now)}) ON CONFLICT (id) DO UPDATE SET nama_jalur = EXCLUDED.nama_jalur, desa_asal = EXCLUDED.desa_asal, kecamatan_asal = EXCLUDED.kecamatan_asal, kabupaten_asal = EXCLUDED.kabupaten_asal, alamat_singkat = EXCLUDED.alamat_singkat, foto_url = EXCLUDED.foto_url, daftar_tukang = EXCLUDED.daftar_tukang, total_points = EXCLUDED.total_points, total_wins = EXCLUDED.total_wins, total_events = EXCLUDED.total_events, updated_at = EXCLUDED.updated_at;`
-    );
-    statements += 1;
-  }
-  if (payload.jalur.length > 0) lines.push('');
-
-  // 4. jalur_photos
-  for (const p of payload.jalurPhotos) {
-    lines.push(
-      `INSERT INTO jalur_photos (id, jalur_id, image_url, caption, uploaded_by, uploaded_by_name, approval_status, created_at) VALUES (${sqlText(p.id)}, ${sqlText(p.jalurId)}, ${sqlText(p.imageUrl)}, ${sqlText(p.caption || '')}, ${sqlText(p.uploadedBy || '')}, ${sqlText(p.uploadedByName || '')}, ${sqlText(p.approvalStatus || 'approved')}, ${sqlBigint(p.createdAt, now)}) ON CONFLICT (id) DO UPDATE SET image_url = EXCLUDED.image_url, caption = EXCLUDED.caption, approval_status = EXCLUDED.approval_status;`
-    );
-    statements += 1;
-  }
-  if (payload.jalurPhotos.length > 0) lines.push('');
-
-  // 5. events
-  for (const ev of payload.events) {
-    lines.push(
-      `INSERT INTO events (id, nama_iven, lokasi, tanggal_mulai, tanggal_selesai, foto_url, description, estimated_jalur_count, booking_slots, event_gallery, champions, stream_url, win_points, status, current_round, participant_ids, champion_jalur_id, champion_jalur_name, predictions_closed, predictions_close_at, created_by, created_at, updated_at) VALUES (${sqlText(ev.id)}, ${sqlText(ev.namaIven)}, ${sqlText(ev.lokasi)}, ${sqlText(ev.tanggalMulai)}, ${sqlText(ev.tanggalSelesai || ev.tanggalMulai)}, ${sqlText(ev.fotoUrl || '')}, ${sqlText(ev.description || '')}, ${sqlInt(ev.estimatedJalurCount, 0)}, ${sqlJsonb(ev.bookingSlots || [])}, ${sqlJsonb(ev.eventGallery || [])}, ${sqlJsonb(ev.champions || [])}, ${sqlText(ev.streamUrl || '')}, ${sqlInt(ev.winPoints, 10)}, ${sqlText(ev.status || 'Akan Datang')}, ${sqlInt(ev.currentRound, 1)}, ${sqlJsonb(ev.participantIds || [])}, ${sqlText(ev.championJalurId || '')}, ${sqlText(ev.championJalurName || '')}, ${sqlBool(ev.predictionsClosed)}, ${sqlNullableBigint(ev.predictionsCloseAt)}, ${sqlText(ev.createdBy || '')}, ${sqlBigint(ev.createdAt, now)}, ${sqlBigint(ev.updatedAt, now)}) ON CONFLICT (id) DO UPDATE SET nama_iven = EXCLUDED.nama_iven, lokasi = EXCLUDED.lokasi, tanggal_mulai = EXCLUDED.tanggal_mulai, tanggal_selesai = EXCLUDED.tanggal_selesai, foto_url = EXCLUDED.foto_url, description = EXCLUDED.description, estimated_jalur_count = EXCLUDED.estimated_jalur_count, booking_slots = EXCLUDED.booking_slots, event_gallery = EXCLUDED.event_gallery, champions = EXCLUDED.champions, stream_url = EXCLUDED.stream_url, win_points = EXCLUDED.win_points, status = EXCLUDED.status, current_round = EXCLUDED.current_round, participant_ids = EXCLUDED.participant_ids, champion_jalur_id = EXCLUDED.champion_jalur_id, champion_jalur_name = EXCLUDED.champion_jalur_name, predictions_closed = EXCLUDED.predictions_closed, predictions_close_at = EXCLUDED.predictions_close_at, updated_at = EXCLUDED.updated_at;`
-    );
-    statements += 1;
-  }
-  if (payload.events.length > 0) lines.push('');
-
-  // 6. rounds
-  for (const r of payload.rounds) {
-    lines.push(
-      `INSERT INTO rounds (id, event_id, day_number, round_number, round_name, target_jalur_count, created_at, updated_at) VALUES (${sqlText(r.id)}, ${sqlText(r.eventId)}, ${sqlInt(r.dayNumber, 1)}, ${sqlInt(r.roundNumber, 1)}, ${sqlText(r.roundName)}, ${sqlInt(r.targetJalurCount, 0)}, ${sqlBigint(r.createdAt, now)}, ${sqlBigint(r.updatedAt, now)}) ON CONFLICT (id) DO UPDATE SET day_number = EXCLUDED.day_number, round_number = EXCLUDED.round_number, round_name = EXCLUDED.round_name, target_jalur_count = EXCLUDED.target_jalur_count, updated_at = EXCLUDED.updated_at;`
-    );
-    statements += 1;
-  }
-  if (payload.rounds.length > 0) lines.push('');
-
-  // 7. matches
-  for (const m of payload.matches) {
-    lines.push(
-      `INSERT INTO matches (id, event_id, round_id, round_number, match_order, jalur_kiri_id, jalur_kiri_name, jalur_kiri_asal, jalur_kanan_id, jalur_kanan_name, jalur_kanan_asal, is_bay, is_racing, match_type, winner_side, winner_jalur_id, winner_jalur_name, keterangan, created_at, updated_at) VALUES (${sqlText(m.id)}, ${sqlText(m.eventId)}, ${sqlText(m.roundId)}, ${sqlInt(m.roundNumber, 1)}, ${sqlInt(m.matchOrder, 1)}, ${sqlText(m.jalurKiriId || '')}, ${sqlText(m.jalurKiriName || '')}, ${sqlText(m.jalurKiriAsal || '')}, ${sqlText(m.jalurKananId || '')}, ${sqlText(m.jalurKananName || '')}, ${sqlText(m.jalurKananAsal || '')}, ${sqlBool(m.isBay)}, ${sqlBool(m.isRacing)}, ${sqlText(m.matchType || 'regular')}, ${sqlText(m.winnerSide || 'none')}, ${sqlText(m.winnerJalurId || '')}, ${sqlText(m.winnerJalurName || '')}, ${sqlText(m.keterangan || '')}, ${sqlBigint(m.createdAt, now)}, ${sqlBigint(m.updatedAt, now)}) ON CONFLICT (id) DO UPDATE SET round_number = EXCLUDED.round_number, match_order = EXCLUDED.match_order, jalur_kiri_id = EXCLUDED.jalur_kiri_id, jalur_kiri_name = EXCLUDED.jalur_kiri_name, jalur_kiri_asal = EXCLUDED.jalur_kiri_asal, jalur_kanan_id = EXCLUDED.jalur_kanan_id, jalur_kanan_name = EXCLUDED.jalur_kanan_name, jalur_kanan_asal = EXCLUDED.jalur_kanan_asal, is_bay = EXCLUDED.is_bay, is_racing = EXCLUDED.is_racing, match_type = EXCLUDED.match_type, winner_side = EXCLUDED.winner_side, winner_jalur_id = EXCLUDED.winner_jalur_id, winner_jalur_name = EXCLUDED.winner_jalur_name, keterangan = EXCLUDED.keterangan, updated_at = EXCLUDED.updated_at;`
-    );
-    statements += 1;
-  }
-  if (payload.matches.length > 0) lines.push('');
-
-  // 8. announcements
-  for (const a of payload.announcements) {
-    lines.push(
-      `INSERT INTO announcements (id, title, content, category, author_id, author_name, published, created_at, updated_at) VALUES (${sqlText(a.id)}, ${sqlText(a.title)}, ${sqlText(a.content)}, ${sqlText(a.category || 'Umum')}, ${sqlText(a.authorId || '')}, ${sqlText(a.authorName || 'Panitia')}, ${sqlBool(a.published !== false)}, ${sqlBigint(a.createdAt, now)}, ${sqlBigint(a.updatedAt, now)}) ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, content = EXCLUDED.content, category = EXCLUDED.category, published = EXCLUDED.published, updated_at = EXCLUDED.updated_at;`
-    );
-    statements += 1;
-  }
-  if (payload.announcements.length > 0) lines.push('');
-
-  // 9. articles
-  for (const art of payload.articles) {
-    lines.push(
-      `INSERT INTO articles (id, title, category, summary, content, image_url, author_id, author_name, published, created_at, updated_at) VALUES (${sqlText(art.id)}, ${sqlText(art.title)}, ${sqlText(art.category || 'Berita')}, ${sqlText(art.summary || '')}, ${sqlText(art.content)}, ${sqlText(art.imageUrl || '')}, ${sqlText(art.authorId || '')}, ${sqlText(art.authorName || 'Redaksi Pacu')}, ${sqlBool(art.published !== false)}, ${sqlBigint(art.createdAt, now)}, ${sqlBigint(art.updatedAt, now)}) ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, category = EXCLUDED.category, summary = EXCLUDED.summary, content = EXCLUDED.content, image_url = EXCLUDED.image_url, published = EXCLUDED.published, updated_at = EXCLUDED.updated_at;`
-    );
-    statements += 1;
-  }
-  if (payload.articles.length > 0) lines.push('');
-
-  // 10. suggestions
-  for (const s of payload.suggestions) {
-    lines.push(
-      `INSERT INTO suggestions (id, user_id, user_name, user_email, subject, message, status, created_at, updated_at) VALUES (${sqlText(s.id)}, ${sqlText(s.userId || '')}, ${sqlText(s.userName || 'Pengguna')}, ${sqlText(s.userEmail || '')}, ${sqlText(s.subject)}, ${sqlText(s.message)}, ${sqlText(s.status || 'Baru')}, ${sqlBigint(s.createdAt, now)}, ${sqlBigint(s.updatedAt, now)}) ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, updated_at = EXCLUDED.updated_at;`
-    );
-    statements += 1;
-  }
-  if (payload.suggestions.length > 0) lines.push('');
-
-  // 11. predictions
-  for (const pr of payload.predictions) {
-    lines.push(
-      `INSERT INTO predictions (id, user_id, user_name, event_id, match_id, predicted_jalur_id, predicted_jalur_name, status, points_awarded, created_at, updated_at) VALUES (${sqlText(pr.id)}, ${sqlText(pr.userId)}, ${sqlText(pr.userName || 'Pengguna')}, ${sqlText(pr.eventId)}, ${sqlText(pr.matchId)}, ${sqlText(pr.predictedJalurId)}, ${sqlText(pr.predictedJalurName)}, ${sqlText(pr.status || 'pending')}, ${sqlInt(pr.pointsAwarded, 0)}, ${sqlBigint(pr.createdAt, now)}, ${sqlBigint(pr.updatedAt, now)}) ON CONFLICT (id) DO UPDATE SET predicted_jalur_id = EXCLUDED.predicted_jalur_id, predicted_jalur_name = EXCLUDED.predicted_jalur_name, status = EXCLUDED.status, points_awarded = EXCLUDED.points_awarded, updated_at = EXCLUDED.updated_at;`
-    );
-    statements += 1;
-  }
-  if (payload.predictions.length > 0) lines.push('');
-
-  // 12. reward_redemptions
-  for (const rr of payload.rewardRedemptions) {
-    lines.push(
-      `INSERT INTO reward_redemptions (id, user_id, user_name, reward_id, reward_title, cost_points, status, created_at) VALUES (${sqlText(rr.id)}, ${sqlText(rr.userId)}, ${sqlText(rr.userName || 'Pengguna')}, ${sqlText(rr.rewardId)}, ${sqlText(rr.rewardTitle)}, ${sqlInt(rr.costPoints, 0)}, ${sqlText(rr.status || 'Diproses')}, ${sqlBigint(rr.createdAt, now)}) ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status;`
-    );
-    statements += 1;
-  }
-  if (payload.rewardRedemptions.length > 0) lines.push('');
-
-  // 13. audit_logs
-  for (const l of payload.auditLogs) {
-    lines.push(
-      `INSERT INTO audit_logs (id, actor_id, actor_name, action, target_id, target_label, details, created_at) VALUES (${sqlText(l.id)}, ${sqlText(l.actorId || '')}, ${sqlText(l.actorName || 'Admin')}, ${sqlText(l.action)}, ${sqlText(l.targetId || '')}, ${sqlText(l.targetLabel || '')}, ${sqlText(l.details || '')}, ${sqlBigint(l.createdAt, now)}) ON CONFLICT (id) DO NOTHING;`
-    );
-    statements += 1;
-  }
-
-  lines.push('');
-  lines.push('COMMIT;');
-  lines.push('');
-
-  const sqlTextOut = lines.join('\n');
-  const blob = new Blob([sqlTextOut], { type: 'application/sql;charset=utf-8' });
-  const filename = `migrasi-hostinger-postgresql-${stamp}.sql`;
-  triggerBlobDownload(blob, filename);
-  return { filename, bytes: blob.size, totalStatements: statements };
 }

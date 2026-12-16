@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
+import { adminAuth } from '../lib/firebase-admin.ts';
 import { isPasswordSessionToken, verifyPasswordSessionToken } from '../lib/passwordAuth.ts';
-import { getUserByUidDb, type DbUserRecord } from '../db/users.ts';
+import { getOrCreateUserDb, getUserByUidDb, type DbUserRecord } from '../db/users.ts';
 
 export interface AuthRequest extends Request {
   dbUser?: DbUserRecord;
@@ -22,32 +23,6 @@ export function isUserApproved(
   return u.status === 'active' && (isUserAdmin(u) || u.approvalStatus === 'approved');
 }
 
-export async function resolveOptionalAuthUser(
-  req: AuthRequest
-): Promise<DbUserRecord | null> {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return null;
-  }
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token || !isPasswordSessionToken(token)) {
-    return null;
-  }
-  const payload = verifyPasswordSessionToken(token);
-  if (!payload) {
-    return null;
-  }
-  try {
-    const dbUser = await getUserByUidDb(payload.sub);
-    if (dbUser) {
-      req.dbUser = dbUser;
-    }
-    return dbUser;
-  } catch {
-    return null;
-  }
-}
-
 export const requireAuth = async (
   req: AuthRequest,
   res: Response,
@@ -55,40 +30,67 @@ export const requireAuth = async (
 ): Promise<void> => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Akses ditolak. Silakan masuk ke akun Anda terlebih dahulu.' });
+    res.status(401).json({ error: 'Sesi login diperlukan. Silakan masuk terlebih dahulu.' });
     return;
   }
 
   const token = authHeader.slice('Bearer '.length).trim();
   if (!token) {
-    res.status(401).json({ error: 'Token sesi kosong. Silakan masuk kembali.' });
+    res.status(401).json({ error: 'Sesi login diperlukan. Token kosong.' });
     return;
   }
 
-  if (!isPasswordSessionToken(token)) {
-    res.status(401).json({
-      error: 'Login hanya menggunakan Nama & Kata Sandi dari database. Silakan masuk kembali.',
+  // Support local password-based Bearer tokens (Nama + Password)
+  if (isPasswordSessionToken(token)) {
+    const payload = verifyPasswordSessionToken(token);
+    if (!payload) {
+      res.status(401).json({ error: 'Sesi login tidak valid atau telah berakhir. Silakan masuk kembali.' });
+      return;
+    }
+    try {
+      const dbUser = await getUserByUidDb(payload.sub);
+      if (!dbUser) {
+        res.status(401).json({ error: 'Akun tidak ditemukan atau telah dihapus. Silakan masuk kembali.' });
+        return;
+      }
+      req.dbUser = dbUser;
+      next();
+    } catch (error) {
+      console.error('Failed to verify password session user:', error);
+      res.status(500).json({ error: 'Gagal memverifikasi sesi pengguna.' });
+    }
+    return;
+  }
+
+  // Fallback to Firebase ID Token (Google login)
+  let decodedToken;
+  try {
+    decodedToken = await adminAuth.verifyIdToken(token);
+  } catch (error) {
+    console.error('Firebase ID token verification failed:', error);
+    res.status(401).json({ error: 'Token sesi Firebase tidak valid atau telah berakhir. Silakan masuk kembali.' });
+    return;
+  }
+
+  if (decodedToken.email_verified !== true) {
+    res.status(403).json({
+      error: 'Email akun Google Anda belum terverifikasi. Silakan verifikasi email sebelum mengakses portal.',
     });
     return;
   }
 
-  const payload = verifyPasswordSessionToken(token);
-  if (!payload) {
-    res.status(401).json({ error: 'Sesi telah berakhir. Silakan masuk kembali.' });
-    return;
-  }
-
   try {
-    const dbUser = await getUserByUidDb(payload.sub);
-    if (!dbUser) {
-      res.status(401).json({ error: 'Akun tidak ditemukan atau telah dihapus. Silakan masuk kembali.' });
-      return;
-    }
+    const email = typeof decodedToken.email === 'string' ? decodedToken.email : '';
+    const displayName =
+      typeof decodedToken.name === 'string' && decodedToken.name.trim()
+        ? decodedToken.name
+        : email.split('@')[0] || 'Pengguna';
+    const dbUser = await getOrCreateUserDb(decodedToken.uid, email, displayName, '');
     req.dbUser = dbUser;
     next();
   } catch (error) {
-    console.error('Failed to verify password session user:', error);
-    res.status(500).json({ error: 'Gagal memverifikasi sesi pengguna.' });
+    console.error('Failed to sync Firebase user with Cloud SQL:', error);
+    res.status(500).json({ error: 'Gagal menyinkronkan profil pengguna ke database.' });
   }
 };
 
@@ -125,5 +127,3 @@ export const requireAdmin = async (
     next();
   });
 };
-
-

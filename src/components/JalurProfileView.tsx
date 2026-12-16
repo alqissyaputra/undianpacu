@@ -73,7 +73,7 @@ export function JalurProfileView({
   const [sharePayload, setSharePayload] = useState<SharePayload | null>(null);
   const favorited = isFavorite(jalur.id);
 
-  // Gallery Upload Modal (Live)
+  // User Gallery Upload Modal (#2)
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [uploadImageUrl, setUploadImageUrl] = useState('');
   const [uploadCaption, setUploadCaption] = useState('');
@@ -237,7 +237,7 @@ export function JalurProfileView({
     setUploadError(null);
     setUploadSuccess(null);
     try {
-      const res = await submitUserJalurPhoto({
+      await submitUserJalurPhoto({
         jalurId: jalur.id,
         imageUrl: uploadImageUrl.trim(),
         caption: uploadCaption.trim(),
@@ -246,9 +246,7 @@ export function JalurProfileView({
       setUploadCaption('');
       setUploadModalOpen(false);
       setUploadSuccess(
-        res.approvalStatus === 'approved'
-          ? 'Foto berhasil ditambahkan ke galeri jalur.'
-          : 'Foto berhasil dikirim dan menunggu persetujuan (ACC) Administrator.'
+        'Foto berhasil dikirim ke Admin. Foto akan tampil di galeri publik setelah disetujui (ACC) Administrator.'
       );
       onPhotoUploaded?.();
     } catch (err) {
@@ -624,16 +622,19 @@ export function JalurProfileView({
 
         {/* Daftar Nama Tukang (#3): 5 cols */}
         <section className="lg:col-span-5 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
-          <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <Users className="w-5 h-5 text-theme-accent shrink-0" />
-            <span>
-              {portalSettings.tukangSectionTitle || 'Daftar Nama Tukang'} ({tukangList.length})
-            </span>
-          </h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Users className="w-5 h-5 text-theme-accent shrink-0" />
+              <span>
+                {portalSettings.tukangSectionTitle || 'Daftar Nama Tukang'} ({tukangList.length})
+              </span>
+            </h2>
+          </div>
 
           {tukangList.length === 0 ? (
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 py-4">
-              {portalSettings.tukangEmptyText || 'Daftar nama tukang belum ditambahkan oleh panitia/admin.'}
+              {portalSettings.tukangEmptyText ||
+                'Daftar nama tukang belum ditambahkan oleh Administrator.'}
             </p>
           ) : (
             <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
@@ -782,15 +783,15 @@ export function JalurProfileView({
               </span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Pengguna terdaftar yang telah di-ACC Admin dapat mengirim foto dokumentasi jalur untuk ditinjau.
+              Foto yang dikirim pengguna tampil setelah di-ACC oleh Administrator.
             </p>
           </div>
 
           <button
             type="button"
             onClick={() => {
-              if (!canUploadPhoto && onRequestLogin) {
-                onRequestLogin();
+              if (!canUploadPhoto) {
+                onRequestLogin?.();
               } else {
                 setUploadError(null);
                 setUploadModalOpen(true);
@@ -799,7 +800,7 @@ export function JalurProfileView({
             className="self-start sm:self-auto inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg bg-theme-primary transition-colors cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>Tambah Foto ke Galeri</span>
+            <span>{canUploadPhoto ? 'Tambah Foto ke Galeri' : 'Masuk untuk Kirim Foto'}</span>
           </button>
         </div>
 
@@ -887,7 +888,7 @@ export function JalurProfileView({
                   Kirim Foto ke Galeri <JalurName name={jalur.namaJalur} />
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Foto akan ditinjau oleh Administrator sebelum tampil di galeri publik.
+                  Foto akan muncul di galeri setelah disetujui (ACC) oleh Admin.
                 </p>
               </div>
               <button
@@ -939,7 +940,7 @@ export function JalurProfileView({
                   disabled={uploadBusy}
                   className="px-4 py-2 text-xs font-bold rounded-lg bg-theme-primary disabled:opacity-50 cursor-pointer"
                 >
-                  {uploadBusy ? 'Menyimpan...' : 'Simpan Foto ke Galeri'}
+                  {uploadBusy ? 'Mengirim...' : 'Kirim Foto (Menunggu ACC)'}
                 </button>
               </div>
             </form>

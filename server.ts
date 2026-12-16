@@ -19,7 +19,7 @@ import {
   getDataVersion,
   getDatabaseStatsDb,
   getEventDrawDb,
-  getFullDatabaseExportDb,
+  getFirebaseExportPayloadDb,
   getHeadToHeadDb,
   getJalurMatchesDb,
   getLandingConfigDb,
@@ -50,8 +50,6 @@ import {
   normalizeThemeConfig,
   predictions,
   recalculateAllJalurPointsDb,
-  registerEmptyDbHydrateHook,
-  registerPostMutationSyncHook,
   removeJalurFromSubsequentRoundsDb,
   resolveMatchPredictionsDb,
   restoreDatabaseBackupDb,
@@ -91,25 +89,11 @@ import {
 import {
   isBootstrappedAdminEmail,
   isUserAdmin,
-  isUserApproved,
   requireAdmin,
   requireApproved,
   requireAuth,
-  resolveOptionalAuthUser,
   type AuthRequest,
 } from './src/middleware/auth.ts';
-import {
-  clearAdminSheetsOAuthTokenDb,
-  getAdminSheetsOAuthTokenDb,
-  getAppsScriptPublicStatusDb,
-  pingAppsScriptDb,
-  pullAndRestoreFromAppsScriptDb,
-  saveAdminSheetsOAuthTokenDb,
-  saveAppsScriptConfigDb,
-  scheduleAppsScriptBackgroundSync,
-  syncAllDataToAppsScriptNow,
-  tryAutoHydrateFromAppsScriptIfEmptyDb,
-} from './src/lib/appsScriptSync.ts';
 import {
   DEFAULT_LANDING_CONFIG,
   DEFAULT_PDF_WATERMARK_CONFIG,
@@ -451,68 +435,12 @@ function parseTukangArray(raw: unknown): TukangMember[] {
 }
 
 async function startServer(): Promise<void> {
-  registerEmptyDbHydrateHook(() => tryAutoHydrateFromAppsScriptIfEmptyDb());
-  registerPostMutationSyncHook(() => {
-    scheduleAppsScriptBackgroundSync(900);
-  });
-
   const seedReady = seedInitialDataIfEmptyDb().catch((err) => {
     console.error('Initial database seed error:', err);
   });
 
   const app = express();
   app.set('trust proxy', true);
-
-  const extraCorsOrigins = (process.env.ALLOWED_CORS_ORIGINS || '')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
-  const configuredAppOrigin = (() => {
-    try {
-      return process.env.APP_URL ? new URL(process.env.APP_URL).origin.toLowerCase() : '';
-    } catch {
-      return '';
-    }
-  })();
-
-  const isAllowedCorsOrigin = (originHeader: string): boolean => {
-    try {
-      const parsed = new URL(originHeader);
-      const originLower = parsed.origin.toLowerCase();
-      if (configuredAppOrigin && originLower === configuredAppOrigin) return true;
-      if (extraCorsOrigins.includes(originLower)) return true;
-      const host = parsed.hostname.toLowerCase();
-      if (parsed.protocol === 'https:') {
-        if (host.endsWith('.github.io') || host.endsWith('.run.app')) return true;
-      }
-      if (
-        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-        (host === 'localhost' || host === '127.0.0.1')
-      ) {
-        return true;
-      }
-      return false;
-    } catch {
-      return false;
-    }
-  };
-
-  app.use('/api', (req, res, next) => {
-    const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
-    if (origin && isAllowedCorsOrigin(origin)) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-      res.setHeader('Access-Control-Max-Age', '86400');
-    }
-    if (req.method === 'OPTIONS') {
-      res.status(204).end();
-      return;
-    }
-    next();
-  });
-
   const defaultJsonParser = express.json({ limit: '2mb' });
   const largeBackupJsonParser = express.json({ limit: '25mb' });
   app.use((req, res, next) => {
@@ -552,15 +480,6 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.get('/api/public/sync', async (_req, res) => {
-    try {
-      const version = await getDataVersion();
-      res.json({ version });
-    } catch (err) {
-      sendRouteError(res, err, 'Gagal memeriksa pembaruan data live.');
-    }
-  });
-
   app.get('/api/public/events/:eventId/draw', async (req, res) => {
     const { eventId } = req.params;
     if (!isValidIdParam(eventId)) {
@@ -568,6 +487,11 @@ async function startServer(): Promise<void> {
       return;
     }
     try {
+      const portalSettings = await getPortalSettingsDb();
+      if (!portalSettings.publicEventsEnabled) {
+        res.status(403).json({ error: 'Akses iven publik sedang dinonaktifkan admin. Silakan login terlebih dahulu.' });
+        return;
+      }
       const data = await getEventDrawDb(eventId);
       res.json(data);
     } catch (err) {
@@ -582,6 +506,11 @@ async function startServer(): Promise<void> {
       return;
     }
     try {
+      const portalSettings = await getPortalSettingsDb();
+      if (!portalSettings.publicEventsEnabled) {
+        res.status(403).json({ error: 'Akses publik sedang dinonaktifkan admin.' });
+        return;
+      }
       const data = await getJalurMatchesDb(jalurId);
       res.json(data);
     } catch (err) {
@@ -597,6 +526,11 @@ async function startServer(): Promise<void> {
       return;
     }
     try {
+      const portalSettings = await getPortalSettingsDb();
+      if (!portalSettings.publicEventsEnabled) {
+        res.status(403).json({ error: 'Akses publik sedang dinonaktifkan admin.' });
+        return;
+      }
       const data = await getHeadToHeadDb(jalurAId, jalurBId);
       res.json(data);
     } catch (err) {
@@ -710,13 +644,7 @@ async function startServer(): Promise<void> {
       );
 
       if (!matched) {
-        const missingPasswordOnly =
-          candidates.length > 0 && candidates.every((u) => !u.passwordHash);
-        res.status(401).json({
-          error: missingPasswordOnly
-            ? 'Akun ini belum memiliki kata sandi di database. Hubungi Administrator untuk mengatur kata sandi Anda, atau daftar akun baru.'
-            : 'Nama pengguna atau kata sandi salah.',
-        });
+        res.status(401).json({ error: 'Nama pengguna atau kata sandi salah.' });
         return;
       }
 
@@ -968,24 +896,18 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // --- Portal Read Routes (Authenticated OR Public when publicEventsEnabled) ---
+  // --- Approved User Portal Read & Community Routes ---
 
-  app.get('/api/portal-data', async (req: AuthRequest, res) => {
+  app.get('/api/portal-data', requireApproved, async (req: AuthRequest, res) => {
     try {
-      const dbUser = await resolveOptionalAuthUser(req);
-      if (dbUser && isUserApproved(dbUser)) {
-        const data = await getPortalDataDb(isUserAdmin(dbUser));
-        res.json(data);
-        return;
-      }
-      const data = await getPublicPortalDataDb(false);
+      const data = await getPortalDataDb(isUserAdmin(req.dbUser!));
       res.json(data);
     } catch (err) {
       sendRouteError(res, err, 'Gagal memuat data portal utama.');
     }
   });
 
-  app.get('/api/events/:eventId/draw', async (req: AuthRequest, res) => {
+  app.get('/api/events/:eventId/draw', requireApproved, async (req, res) => {
     const { eventId } = req.params;
     if (!isValidIdParam(eventId)) {
       res.status(400).json({ error: 'ID iven tidak valid.' });
@@ -999,7 +921,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.get('/api/watermark', async (_req: AuthRequest, res) => {
+  app.get('/api/watermark', requireApproved, async (_req, res) => {
     try {
       const data = await getWatermarkConfigDb();
       res.json(data);
@@ -1008,7 +930,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.get('/api/jalur/:jalurId/matches', async (req: AuthRequest, res) => {
+  app.get('/api/jalur/:jalurId/matches', requireApproved, async (req, res) => {
     const { jalurId } = req.params;
     if (!isValidIdParam(jalurId)) {
       res.status(400).json({ error: 'ID jalur tidak valid.' });
@@ -1022,7 +944,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.get('/api/head-to-head', async (req: AuthRequest, res) => {
+  app.get('/api/head-to-head', requireApproved, async (req, res) => {
     const jalurAId = typeof req.query.jalurA === 'string' ? req.query.jalurA.trim() : '';
     const jalurBId = typeof req.query.jalurB === 'string' ? req.query.jalurB.trim() : '';
 
@@ -1231,17 +1153,14 @@ async function startServer(): Promise<void> {
     }
   });
 
-  const handleDatabaseExport = async (_req: AuthRequest, res: express.Response) => {
+  app.get('/api/admin/firebase-export', requireAdmin, async (_req, res) => {
     try {
-      const data = await getFullDatabaseExportDb();
+      const data = await getFirebaseExportPayloadDb();
       res.json(data);
     } catch (err) {
-      sendRouteError(res, err, 'Gagal mengekspor data database.');
+      sendRouteError(res, err, 'Gagal mengekspor data untuk sinkronisasi Firebase.');
     }
-  };
-
-  app.get('/api/admin/database-export', requireAdmin, handleDatabaseExport);
-  app.get('/api/admin/firebase-export', requireAdmin, handleDatabaseExport);
+  });
 
   app.get('/api/admin/database-stats', requireAdmin, async (_req, res) => {
     try {
@@ -1735,7 +1654,7 @@ async function startServer(): Promise<void> {
         'Atur Kata Sandi Pengguna',
         target.uid,
         target.displayName,
-        `Admin menetapkan ulang kata sandi akun untuk ${target.displayName}.`
+        `Admin menetapkan ulang kata sandi lokal untuk ${target.displayName}.`
       );
       res.json({ ok: true, version });
     } catch (err) {
@@ -1809,7 +1728,6 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/admin/jalur/bulk', requireAdmin, async (req: AuthRequest, res) => {
-    const actor = req.dbUser!;
     const rawItems: unknown[] = Array.isArray(req.body?.items) ? (req.body.items as unknown[]) : [];
     if (rawItems.length === 0 || rawItems.length > 200) {
       res.status(400).json({ error: 'Jumlah data jalur yang diimpor harus antara 1 hingga 200.' });
@@ -1852,7 +1770,7 @@ async function startServer(): Promise<void> {
         totalPoints: 0,
         totalWins: 0,
         totalEvents: 0,
-        createdBy: actor.uid,
+        createdBy: req.dbUser!.uid,
         createdAt: now,
         updatedAt: now,
       });
@@ -1861,8 +1779,8 @@ async function startServer(): Promise<void> {
     try {
       await db.insert(jalur).values(validated);
       await appendAuditLogDb(
-        actor.uid,
-        actor.displayName,
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
         'Import Massal Jalur (AI)',
         'bulk_import',
         `${validated.length} Jalur`,
@@ -1876,7 +1794,6 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/admin/jalur', requireAdmin, async (req: AuthRequest, res) => {
-    const actor = req.dbUser!;
     const namaJalur = cleanStr(req.body?.namaJalur, LIMITS.JALUR_NAME_MAX);
     const desaAsal = cleanStr(req.body?.desaAsal, LIMITS.DESA_MAX);
     const kecamatanAsal = cleanStr(req.body?.kecamatanAsal, LIMITS.KECAMATAN_MAX);
@@ -1916,13 +1833,13 @@ async function startServer(): Promise<void> {
         totalPoints: 0,
         totalWins: 0,
         totalEvents: 0,
-        createdBy: actor.uid,
+        createdBy: req.dbUser!.uid,
         createdAt: now,
         updatedAt: now,
       });
       await appendAuditLogDb(
-        actor.uid,
-        actor.displayName,
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
         'Tambah Jalur',
         id,
         namaJalur,
@@ -1936,7 +1853,6 @@ async function startServer(): Promise<void> {
   });
 
   app.patch('/api/admin/jalur/:jalurId', requireAdmin, async (req: AuthRequest, res) => {
-    const actor = req.dbUser!;
     const { jalurId } = req.params;
     if (!isValidIdParam(jalurId)) {
       res.status(400).json({ error: 'ID jalur tidak valid.' });
@@ -1992,8 +1908,8 @@ async function startServer(): Promise<void> {
         .where(eq(jalur.id, jalurId));
 
       await appendAuditLogDb(
-        actor.uid,
-        actor.displayName,
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
         'Perbarui Profil Jalur',
         jalurId,
         namaJalur,
@@ -2006,9 +1922,8 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Requirement #3: Update daftarTukang roster
+  // Requirement #3: Admin updates daftarTukang roster
   app.patch('/api/admin/jalur/:jalurId/tukang', requireAdmin, async (req: AuthRequest, res) => {
-    const actor = req.dbUser!;
     const { jalurId } = req.params;
     if (!isValidIdParam(jalurId)) {
       res.status(400).json({ error: 'ID jalur tidak valid.' });
@@ -2026,8 +1941,8 @@ async function startServer(): Promise<void> {
         .set({ daftarTukang, updatedAt: Date.now() })
         .where(eq(jalur.id, jalurId));
       await appendAuditLogDb(
-        actor.uid,
-        actor.displayName,
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
         'Perbarui Daftar Nama Tukang',
         jalurId,
         existing[0].namaJalur,
@@ -2041,7 +1956,6 @@ async function startServer(): Promise<void> {
   });
 
   app.delete('/api/admin/jalur/:jalurId', requireAdmin, async (req: AuthRequest, res) => {
-    const actor = req.dbUser!;
     const { jalurId } = req.params;
     if (!isValidIdParam(jalurId)) {
       res.status(400).json({ error: 'ID jalur tidak valid.' });
@@ -2055,8 +1969,8 @@ async function startServer(): Promise<void> {
       }
       await db.delete(jalur).where(eq(jalur.id, jalurId));
       await appendAuditLogDb(
-        actor.uid,
-        actor.displayName,
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
         'Hapus Jalur',
         jalurId,
         existing[0].namaJalur,
@@ -2070,7 +1984,6 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/admin/jalur/:jalurId/photos', requireAdmin, async (req: AuthRequest, res) => {
-    const actor = req.dbUser!;
     const { jalurId } = req.params;
     if (!isValidIdParam(jalurId)) {
       res.status(400).json({ error: 'ID jalur tidak valid.' });
@@ -2096,14 +2009,14 @@ async function startServer(): Promise<void> {
         jalurId,
         imageUrl,
         caption,
-        uploadedBy: actor.uid,
-        uploadedByName: actor.displayName,
+        uploadedBy: req.dbUser!.uid,
+        uploadedByName: req.dbUser!.displayName,
         approvalStatus: 'approved',
         createdAt: Date.now(),
       });
       await appendAuditLogDb(
-        actor.uid,
-        actor.displayName,
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
         'Tambah Foto Galeri Jalur',
         jalurId,
         jRows[0].namaJalur,
@@ -2172,7 +2085,6 @@ async function startServer(): Promise<void> {
   // --- Events, Rounds, Matches, Champions & Import Admin Routes ---
 
   app.post('/api/admin/events', requireAdmin, async (req: AuthRequest, res) => {
-    const actor = req.dbUser!;
     const namaIven = cleanStr(req.body?.namaIven, LIMITS.EVENT_NAME_MAX);
     const lokasi = cleanStr(req.body?.lokasi, LIMITS.LOKASI_MAX);
     const tanggalMulai = cleanStr(req.body?.tanggalMulai, LIMITS.DATE_MAX);
@@ -2252,7 +2164,7 @@ async function startServer(): Promise<void> {
         championJalurName: '',
         predictionsClosed,
         predictionsCloseAt,
-        createdBy: actor.uid,
+        createdBy: req.dbUser!.uid,
         createdAt: now,
         updatedAt: now,
       });
@@ -2299,8 +2211,8 @@ async function startServer(): Promise<void> {
       }
 
       await appendAuditLogDb(
-        actor.uid,
-        actor.displayName,
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
         'Buat Iven Pacu',
         eventId,
         namaIven,
@@ -2505,7 +2417,6 @@ async function startServer(): Promise<void> {
 
   // Requirement #4: Menu Kelola Juara (multi-rank champions synced to Jalur profiles)
   app.put('/api/admin/events/:eventId/champions', requireAdmin, async (req: AuthRequest, res) => {
-    const actor = req.dbUser!;
     const { eventId } = req.params;
     if (!isValidIdParam(eventId)) {
       res.status(400).json({ error: 'ID iven tidak valid.' });
@@ -2545,8 +2456,8 @@ async function startServer(): Promise<void> {
         .where(eq(events.id, eventId));
 
       await appendAuditLogDb(
-        actor.uid,
-        actor.displayName,
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
         'Kelola Peringkat Juara Iven',
         eventId,
         evRows[0].namaIven,
@@ -2560,7 +2471,6 @@ async function startServer(): Promise<void> {
   });
 
   app.delete('/api/admin/events/:eventId', requireAdmin, async (req: AuthRequest, res) => {
-    const actor = req.dbUser!;
     const { eventId } = req.params;
     if (!isValidIdParam(eventId)) {
       res.status(400).json({ error: 'ID iven tidak valid.' });
@@ -2575,8 +2485,8 @@ async function startServer(): Promise<void> {
       await db.delete(events).where(eq(events.id, eventId));
       await recalculateAllJalurPointsDb();
       await appendAuditLogDb(
-        actor.uid,
-        actor.displayName,
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
         'Hapus Iven Pacu',
         eventId,
         evRows[0].namaIven,
@@ -2894,9 +2804,8 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Import Hasil Undian into a round (live editable)
+  // Requirement #21: Admin Import Hasil Undian into a round
   app.post('/api/admin/events/:eventId/import-draw', requireAdmin, async (req: AuthRequest, res) => {
-    const actor = req.dbUser!;
     const { eventId } = req.params;
     const roundId = cleanStr(req.body?.roundId, 128);
     const rows = Array.isArray(req.body?.rows) ? (req.body.rows as Record<string, unknown>[]) : [];
@@ -3006,8 +2915,8 @@ async function startServer(): Promise<void> {
       await recalculateAllJalurPointsDb();
       await syncEventAutoPodiumDb(eventId);
       await appendAuditLogDb(
-        actor.uid,
-        actor.displayName,
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
         'Import Hasil Undian Hilir',
         round.id,
         ev.namaIven,
@@ -3580,7 +3489,6 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/admin/events/:eventId/champion', requireAdmin, async (req: AuthRequest, res) => {
-    const actor = req.dbUser!;
     const { eventId } = req.params;
     if (!isValidIdParam(eventId)) {
       res.status(400).json({ error: 'ID iven tidak valid.' });
@@ -3670,8 +3578,8 @@ async function startServer(): Promise<void> {
         .where(eq(events.id, eventId));
 
       await appendAuditLogDb(
-        actor.uid,
-        actor.displayName,
+        req.dbUser!.uid,
+        req.dbUser!.displayName,
         'Tetapkan Juara Iven',
         eventId,
         ev.namaIven,
@@ -3946,104 +3854,6 @@ async function startServer(): Promise<void> {
       });
     } catch (err) {
       sendRouteError(res, err, 'Gagal membuat ringkasan berita otomatis.');
-    }
-  });
-
-  // --- Google Sheets & Apps Script Database Auto-Sync Routes ---
-
-  app.get('/api/admin/apps-script/status', requireAdmin, async (_req, res) => {
-    try {
-      const status = await getAppsScriptPublicStatusDb();
-      res.json(status);
-    } catch (err) {
-      sendRouteError(res, err, 'Gagal memuat status integrasi Google Apps Script.');
-    }
-  });
-
-  app.put('/api/admin/apps-script/config', requireAdmin, async (req: AuthRequest, res) => {
-    try {
-      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
-      const status = await saveAppsScriptConfigDb({
-        enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
-        scriptUrl: typeof body.scriptUrl === 'string' ? body.scriptUrl : undefined,
-        secretToken: typeof body.secretToken === 'string' ? body.secretToken : undefined,
-        clearSecret: body.clearSecret === true,
-        spreadsheetId: typeof body.spreadsheetId === 'string' ? body.spreadsheetId : undefined,
-        spreadsheetUrl: typeof body.spreadsheetUrl === 'string' ? body.spreadsheetUrl : undefined,
-        autoHydrateOnEmpty:
-          typeof body.autoHydrateOnEmpty === 'boolean' ? body.autoHydrateOnEmpty : undefined,
-      });
-      res.json(status);
-    } catch (err) {
-      sendRouteError(res, err, 'Gagal menyimpan konfigurasi Google Apps Script.');
-    }
-  });
-
-  app.post('/api/admin/apps-script/test', requireAdmin, async (req: AuthRequest, res) => {
-    try {
-      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
-      const ping = await pingAppsScriptDb({
-        scriptUrl: typeof body.scriptUrl === 'string' ? body.scriptUrl : undefined,
-        secretToken: typeof body.secretToken === 'string' ? body.secretToken : undefined,
-      });
-      const status = await getAppsScriptPublicStatusDb();
-      res.json({ ...ping, status });
-    } catch (err) {
-      sendRouteError(res, err, 'Gagal menguji koneksi ke Google Apps Script.');
-    }
-  });
-
-  app.post('/api/admin/apps-script/sync-now', requireAdmin, async (_req, res) => {
-    try {
-      const out = await syncAllDataToAppsScriptNow();
-      res.json({ ok: true, ...out });
-    } catch (err) {
-      sendRouteError(res, err, 'Gagal menyinkronkan seluruh database ke Google Sheet.');
-    }
-  });
-
-  app.post('/api/admin/apps-script/pull-restore', requireAdmin, async (req: AuthRequest, res) => {
-    try {
-      const result = await pullAndRestoreFromAppsScriptDb({
-        uid: req.dbUser!.uid,
-        displayName: req.dbUser!.displayName,
-      });
-      const status = await getAppsScriptPublicStatusDb();
-      res.json({ ok: true, result, status });
-    } catch (err) {
-      sendRouteError(res, err, 'Gagal menarik & memulihkan database dari Google Sheet.');
-    }
-  });
-
-  app.get('/api/admin/google-sheets/token', requireAdmin, async (req: AuthRequest, res) => {
-    try {
-      const entry = await getAdminSheetsOAuthTokenDb(req.dbUser!.uid);
-      res.json(entry ? { accessToken: entry.accessToken, expiresAt: entry.expiresAt } : { accessToken: null, expiresAt: null });
-    } catch (err) {
-      sendRouteError(res, err, 'Gagal memeriksa sesi koneksi Google Sheets Administrator.');
-    }
-  });
-
-  app.put('/api/admin/google-sheets/token', requireAdmin, async (req: AuthRequest, res) => {
-    try {
-      const accessToken = typeof req.body?.accessToken === 'string' ? req.body.accessToken : '';
-      const saved = await saveAdminSheetsOAuthTokenDb(req.dbUser!.uid, accessToken);
-      const status = await getAppsScriptPublicStatusDb();
-      if (status.enabled && status.spreadsheetId && status.lastSyncedAt) {
-        scheduleAppsScriptBackgroundSync(300);
-      }
-      res.json({ ok: true, expiresAt: saved.expiresAt });
-    } catch (err) {
-      sendRouteError(res, err, 'Gagal menyimpan sesi koneksi Google Sheets Administrator.');
-    }
-  });
-
-  app.delete('/api/admin/google-sheets/token', requireAdmin, async (_req, res) => {
-    try {
-      await clearAdminSheetsOAuthTokenDb();
-      res.json({ ok: true });
-    } catch (err) {
-      sendRouteError(res, err, 'Gagal menghapus sesi koneksi Google Sheets Administrator.');
     }
   });
 

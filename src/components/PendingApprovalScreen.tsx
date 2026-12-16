@@ -3,6 +3,7 @@ import {
   Ban,
   Clock,
   LogOut,
+  MailWarning,
   ShieldAlert,
   XCircle,
 } from 'lucide-react';
@@ -14,12 +15,15 @@ interface PendingApprovalScreenProps {
 }
 
 export function PendingApprovalScreen({ onBackToPortal }: PendingApprovalScreenProps = {}) {
-  const { profile, logout } = useAuth();
+  const { firebaseUser, authMethod, emailVerified, profile, logout } = useAuth();
 
+  const isUnverifiedEmail = Boolean(authMethod === 'google' && firebaseUser && !emailVerified);
   const isSuspended = profile?.status === 'suspended';
   const isRejected = profile?.approvalStatus === 'rejected';
 
-  const shownName = profile?.displayName || 'Pengguna';
+  const shownName = profile?.displayName || firebaseUser?.displayName || 'Pengguna';
+  const rawEmail = profile?.email || firebaseUser?.email || '';
+  const isLocalPasswordAccount = !rawEmail || rawEmail.endsWith('@akun.pacu');
 
   return (
     <div className="min-h-screen bg-[#FAF7F4] dark:bg-[#0B0909] flex flex-col items-center justify-center p-6">
@@ -29,12 +33,14 @@ export function PendingApprovalScreen({ onBackToPortal }: PendingApprovalScreenP
           <div className="flex items-start gap-4">
             <div
               className={`w-11 h-11 rounded-lg border flex items-center justify-center shrink-0 ${
-                isRejected || isSuspended
+                isRejected || isSuspended || isUnverifiedEmail
                   ? 'bg-red-50 border-red-200 text-red-700 dark:bg-red-950/70 dark:border-red-800/70 dark:text-red-400'
                   : 'bg-amber-50 border-amber-200 text-amber-700 dark:bg-amber-950/60 dark:border-amber-700/60 dark:text-amber-300'
               }`}
             >
-              {isSuspended ? (
+              {isUnverifiedEmail ? (
+                <MailWarning className="w-5 h-5" />
+              ) : isSuspended ? (
                 <Ban className="w-5 h-5" />
               ) : isRejected ? (
                 <XCircle className="w-5 h-5" />
@@ -47,18 +53,22 @@ export function PendingApprovalScreen({ onBackToPortal }: PendingApprovalScreenP
                 Undian Pacu · Verifikasi Akses Masuk
               </p>
               <h1 className="mt-1 font-display text-xl font-bold text-stone-900 dark:text-stone-100">
-                {isSuspended
+                {isUnverifiedEmail
+                  ? 'Email Google Belum Terverifikasi'
+                  : isSuspended
                   ? 'Akun Dinonaktifkan Admin'
                   : isRejected
                   ? 'Permohonan Login Ditolak Admin'
                   : 'Menunggu Persetujuan (ACC) Admin'}
               </h1>
               <p className="mt-2 text-sm text-stone-700 dark:text-stone-300 leading-relaxed">
-                {isSuspended
+                {isUnverifiedEmail
+                  ? 'Untuk keamanan data, silakan gunakan akun Google dengan alamat email yang sudah terverifikasi sebelum melanjutkan ke portal Undian Pacu.'
+                  : isSuspended
                   ? 'Akses akun Anda saat ini sedang dinonaktifkan oleh Administrator. Silakan hubungi panitia atau admin untuk mengaktifkan kembali akun Anda.'
                   : isRejected
                   ? 'Administrator belum dapat menyetujui akses akun Anda untuk masuk ke portal Undian Pacu. Silakan hubungi panitia atau admin untuk informasi lebih lanjut.'
-                  : 'Akun Anda telah berhasil terdaftar di database. Sesuai ketentuan Undian Pacu, setiap pengguna baru wajib di-ACC oleh Administrator terlebih dahulu sebelum dapat mengikuti fitur komunitas.'}
+                  : 'Akun Anda telah berhasil terdaftar dan terhubung. Sesuai ketentuan Undian Pacu, setiap pengguna baru wajib di-ACC oleh Administrator terlebih dahulu sebelum dapat mengikuti fitur komunitas.'}
               </p>
             </div>
           </div>
@@ -71,21 +81,25 @@ export function PendingApprovalScreen({ onBackToPortal }: PendingApprovalScreenP
               </span>
             </div>
             <div className="flex items-center justify-between gap-4">
-              <span className="text-stone-600 dark:text-stone-400">Metode Masuk</span>
+              <span className="text-stone-600 dark:text-stone-400">
+                {isLocalPasswordAccount ? 'Metode Masuk' : 'Email'}
+              </span>
               <span className="font-medium text-stone-800 dark:text-stone-200 truncate">
-                Nama &amp; Kata Sandi
+                {isLocalPasswordAccount ? 'Nama & Kata Sandi' : rawEmail}
               </span>
             </div>
             <div className="flex items-center justify-between gap-4">
               <span className="text-stone-600 dark:text-stone-400">Status Akses</span>
               <span
                 className={`font-semibold ${
-                  isRejected || isSuspended
+                  isRejected || isSuspended || isUnverifiedEmail
                     ? 'text-red-700 dark:text-red-400'
                     : 'text-amber-700 dark:text-amber-300'
                 }`}
               >
-                {isSuspended
+                {isUnverifiedEmail
+                  ? 'Email Belum Terverifikasi'
+                  : isSuspended
                   ? 'Dinonaktifkan'
                   : isRejected
                   ? 'Ditolak'
@@ -94,7 +108,7 @@ export function PendingApprovalScreen({ onBackToPortal }: PendingApprovalScreenP
             </div>
           </div>
 
-          {!isRejected && !isSuspended && (
+          {!isUnverifiedEmail && !isRejected && !isSuspended && (
             <div className="mt-4 flex items-center gap-2 text-xs text-stone-600 dark:text-stone-400">
               <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
               <span>Halaman ini akan terbuka otomatis segera setelah Admin menyetujui akun Anda.</span>

@@ -1,8 +1,54 @@
+import { auth } from './firebase';
+
 let localVersion = 1;
 let sessionToken: string | null = null;
+let runtimeBackendUnavailable = false;
 let onMutateHook: ((version?: number) => void) | null = null;
 let onUnauthorizedHook: (() => void) | null = null;
 let onAdminMutateHook: (() => void) | null = null;
+let onBackendUnavailableHook: (() => void) | null = null;
+
+const STATIC_HOST_SUFFIXES = [
+  '.github.io',
+  '.pages.dev',
+  '.web.app',
+  '.firebaseapp.com',
+  '.netlify.app',
+  '.vercel.app',
+];
+
+export class BackendUnavailableError extends Error {
+  readonly isBackendUnavailable = true;
+
+  constructor(message = 'Layanan server API tidak tersedia pada mode statis.') {
+    super(message);
+    this.name = 'BackendUnavailableError';
+  }
+}
+
+export function isBackendUnavailableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  if (err instanceof BackendUnavailableError) return true;
+  return (err as { isBackendUnavailable?: unknown }).isBackendUnavailable === true;
+}
+
+export function markBackendUnavailable(): void {
+  if (!runtimeBackendUnavailable) {
+    runtimeBackendUnavailable = true;
+    onBackendUnavailableHook?.();
+  }
+}
+
+export function registerBackendUnavailableHook(hook: (() => void) | null): void {
+  onBackendUnavailableHook = hook;
+}
+
+export function isStaticDeployment(): boolean {
+  if (runtimeBackendUnavailable) return true;
+  if (typeof window === 'undefined') return false;
+  const hostname = window.location.hostname.toLowerCase();
+  return STATIC_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix));
+}
 
 export function setAuthToken(token: string | null): void {
   sessionToken = token && token.trim() ? token.trim() : null;
@@ -39,31 +85,22 @@ export function notifyDataMutated(nextVersion?: number): void {
   }
 }
 
-export function hasLiveServerToken(): boolean {
-  return Boolean(sessionToken && sessionToken.startsWith('pwd.'));
-}
-
 export async function resolveBearerToken(): Promise<string | null> {
   if (sessionToken && sessionToken.startsWith('pwd.')) {
     return sessionToken;
   }
-  return null;
-}
-
-function getConfiguredApiBaseUrl(): string {
-  const raw =
-    (import.meta as unknown as { env?: Record<string, string | undefined> }).env
-      ?.VITE_API_BASE_URL || '';
-  const trimmed = raw.trim().replace(/\/+$/, '');
-  if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return '';
-}
-
-export function resolveApiUrl(path: string): string {
-  if (!path.startsWith('/')) return path;
-  const base = getConfiguredApiBaseUrl();
-  return base ? `${base}${path}` : path;
+  if (auth.currentUser) {
+    try {
+      const fresh = await auth.currentUser.getIdToken();
+      if (fresh) {
+        sessionToken = fresh;
+        return fresh;
+      }
+    } catch {
+      // Fall back to cached token if getIdToken temporarily fails
+    }
+  }
+  return sessionToken;
 }
 
 export async function sqlApiRequestRaw<T>(
@@ -79,58 +116,32 @@ export async function sqlApiRequestRaw<T>(
   if (withAuth) {
     const token = await resolveBearerToken();
     if (!token) {
-      onUnauthorizedHook?.();
-      throw new Error('Sesi akun belum aktif atau telah berakhir. Silakan masuk kembali.');
+      throw new Error('Sesi login Firebase diperlukan.');
     }
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const targetUrl = resolveApiUrl(path);
   const doFetch = async (): Promise<Response> =>
-    fetch(targetUrl, {
+    fetch(path, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
 
-  const retryDelays = [650, 1400, 2400];
-  let res: Response | null = null;
-  let lastNetworkErr: unknown = null;
-
-  for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
-    try {
+  let res: Response;
+  try {
+    res = await doFetch();
+    if (res.status === 502 || res.status === 503) {
+      await new Promise((r) => setTimeout(r, 450));
       res = await doFetch();
-      lastNetworkErr = null;
-      if (
-        (res.status === 502 || res.status === 503 || res.status === 504) &&
-        attempt < retryDelays.length
-      ) {
-        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
-        continue;
-      }
-      break;
-    } catch (err) {
-      lastNetworkErr = err;
-      if (attempt < retryDelays.length) {
-        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
-        continue;
-      }
     }
-  }
-
-  if (!res) {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      throw new Error(
-        'Koneksi internet perangkat Anda sedang terputus. Periksa Wi-Fi atau data seluler Anda lalu coba lagi.'
-      );
+  } catch {
+    try {
+      await new Promise((r) => setTimeout(r, 450));
+      res = await doFetch();
+    } catch {
+      throw new BackendUnavailableError('Tidak dapat terhubung ke server API.');
     }
-    const detail =
-      lastNetworkErr instanceof Error && lastNetworkErr.message
-        ? ` (${lastNetworkErr.message})`
-        : '';
-    throw new Error(
-      `Tidak dapat terhubung ke server online. Pastikan koneksi internet stabil dan tunggu beberapa detik jika server baru saja dimulai ulang${detail}.`
-    );
   }
 
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
@@ -141,23 +152,43 @@ export async function sqlApiRequestRaw<T>(
         | null)
     : null;
 
-  if (!isJson && (res.status === 404 || res.status === 405 || res.status === 501 || res.ok)) {
-    const base = getConfiguredApiBaseUrl();
-    if (res.status === 405 || res.status === 404) {
-      throw new Error(
-        base
-          ? `Server API di ${base} tidak merespons endpoint ini (${res.status}). Pastikan server backend Node.js sedang berjalan.`
-          : `Alamat web ini hanya menyajikan file statis tanpa backend API Node.js (HTTP ${res.status}). Buka aplikasi melalui URL server Node.js/Cloud Run aktif atau atur VITE_API_BASE_URL ke URL backend online.`
-      );
-    }
-    throw new Error(`Endpoint server online tidak merespons dengan format JSON (${res.status}).`);
+  const CORE_STATIC_MISSING_PREFIXES = [
+    '/api/sync',
+    '/api/auth/',
+    '/api/public/portal',
+    '/api/portal-data',
+    '/api/watermark',
+    '/api/head-to-head',
+    '/api/suggestions/',
+    '/api/predictions',
+    '/api/rewards/',
+    '/api/admin/overview',
+  ];
+
+  const isCoreRoute404 =
+    res.status === 404 &&
+    (!isJson || CORE_STATIC_MISSING_PREFIXES.some((prefix) => path.startsWith(prefix)));
+
+  const staticHostMissingApi =
+    res.status === 405 ||
+    res.status === 501 ||
+    isCoreRoute404 ||
+    (res.ok && !isJson);
+
+  if (staticHostMissingApi) {
+    markBackendUnavailable();
+    throw new BackendUnavailableError(
+      `Endpoint server API tidak tersedia pada host ini (${res.status}).`
+    );
   }
 
   if (res.status >= 502 && !isJson) {
-    throw new Error(`Server online sedang memulai ulang (${res.status}). Silakan coba sebentar lagi.`);
+    throw new BackendUnavailableError(
+      `Server API sedang memulai ulang (${res.status}).`
+    );
   }
 
-  if (res.status === 401 && withAuth === true && onUnauthorizedHook) {
+  if (res.status === 401 && withAuth && onUnauthorizedHook) {
     sessionToken = null;
     onUnauthorizedHook();
   }
@@ -168,11 +199,7 @@ export async function sqlApiRequestRaw<T>(
     );
   }
 
-  if (
-    method !== 'GET' &&
-    !path.startsWith('/api/admin/google-sheets/token') &&
-    !path.startsWith('/api/admin/apps-script/')
-  ) {
+  if (method !== 'GET') {
     notifyDataMutated(typeof payload?.version === 'number' ? payload.version : undefined);
     if (path.startsWith('/api/admin/') && onAdminMutateHook) {
       onAdminMutateHook();

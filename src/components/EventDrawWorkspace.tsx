@@ -1673,7 +1673,7 @@ export function EventDrawWorkspace({
                 <span>Kembali</span>
               </button>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() =>
@@ -1865,7 +1865,7 @@ export function EventDrawWorkspace({
             {isAdminMode && (
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 space-y-3">
                 <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  Tambah Foto Galeri Iven
+                  Tambah Foto Galeri Iven (Admin)
                 </p>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
                   <ImagePickerField
@@ -3792,7 +3792,7 @@ export function EventDrawWorkspace({
                               </button>
                             </td>
 
-                            {/* Live Editor Actions */}
+                            {/* Admin Actions */}
                             {isAdminMode && (
                               <td
                                 className={`${cellPad} align-middle text-right whitespace-nowrap ${
@@ -3804,7 +3804,7 @@ export function EventDrawWorkspace({
                             )}
                           </tr>
 
-                          {/* Mobile Actions Row when table size is Kecil */}
+                          {/* Mobile Admin Actions Row when table size is Kecil (keeps Kiri | Hilir | Kanan edge-to-edge on phone screens) */}
                           {isAdminMode && drawTableSize === 'kecil' && (
                             <tr className="md:hidden bg-slate-50/70 dark:bg-slate-900/50">
                               <td colSpan={3} className="px-2 py-1.5">
@@ -4473,14 +4473,14 @@ export function EventDrawWorkspace({
             </div>
           </div>
 
-          {/* Import Hasil Undian (#21) */}
+          {/* Admin Import Hasil Undian (#21) */}
           {isAdminMode && currentRoundObj && (
             <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <h3 className="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                     <FileSpreadsheet className="w-4 h-4 text-theme-accent" />
-                    <span>Import Hasil Undian ke Putaran {selectedRoundNum}</span>
+                    <span>Import Hasil Undian ke Putaran {selectedRoundNum} (Admin)</span>
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Tempel teks baris (misal: &ldquo;1. Tuah Keramat vs Siposan Rimbo | kiri&rdquo;) atau unggah file Excel (.xlsx/.xls), .csv, .txt, atau .json.
