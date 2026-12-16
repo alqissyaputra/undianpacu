@@ -11,18 +11,14 @@ import {
   fetchAdminAuthStatus,
   fetchAdminSheetsOAuthToken,
   fetchPublicPortalData,
+  fetchPublicSyncVersion,
   fetchSyncState,
   getAuthToken,
-  isBackendUnavailableError,
-  isLocalFallbackToken,
-  isStaticDeployment,
   loginAdminWithPassword,
   loginWithNamePassword,
   PasswordAuthResponse,
   PublicPortalDataResponse,
   registerApiMutateHook,
-  registerBackendRecoveredHook,
-  registerBackendUnavailableHook,
   registerUnauthorizedHook,
   registerWithNamePassword,
   saveAdminSheetsOAuthToken,
@@ -80,7 +76,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authMethod, setAuthMethod] = useState<AuthMethod>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(true);
-  const [staticFallbackMode, setStaticFallbackMode] = useState(() => isStaticDeployment());
   const [syncVersion, setSyncVersion] = useState(1);
   const [adminStatus, setAdminStatus] = useState<AdminStatusResponse | null>(null);
   const [publicPortal, setPublicPortal] = useState<PublicPortalDataResponse | null>(null);
@@ -174,23 +169,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setProfile(null);
       setAuthError('Sesi login berakhir atau tidak valid. Silakan masuk kembali.');
     });
-    registerBackendUnavailableHook(() => {
-      setStaticFallbackMode(true);
-    });
-    registerBackendRecoveredHook(() => {
-      setStaticFallbackMode(false);
-    });
     return () => {
       registerApiMutateHook(null);
       registerUnauthorizedHook(null);
-      registerBackendUnavailableHook(null);
-      registerBackendRecoveredHook(null);
     };
   }, []);
 
   // Poll /api/sync while authenticated with database password session
   useEffect(() => {
-    if (staticFallbackMode || isStaticDeployment() || !profile) return;
+    if (!profile) return;
 
     let cancelled = false;
     const profileSignature = (u: UserProfile): string =>
@@ -223,14 +210,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [profile?.uid, authMethod, staticFallbackMode]);
+  }, [profile?.uid, authMethod]);
+
+  // Poll /api/public/sync every 3s for public visitors so live races & edits refresh immediately
+  useEffect(() => {
+    if (profile) return;
+
+    let cancelled = false;
+    let lastVer = syncVersion;
+
+    const timer = setInterval(() => {
+      void fetchPublicSyncVersion()
+        .then((latest) => {
+          if (cancelled) return;
+          if (typeof latest.version === 'number' && latest.version !== lastVer) {
+            lastVer = latest.version;
+            setSyncVersion((prev) => (latest.version !== prev ? latest.version : prev));
+          }
+        })
+        .catch(() => {
+          // Ignore transient polling errors
+        });
+    }, 3000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [profile?.uid]);
 
   const applyPasswordAuthResult = useCallback(
     async (res: PasswordAuthResponse, noticeText?: string) => {
       if (googleSheetsAuth) {
         await signOut(googleSheetsAuth).catch(() => {});
       }
-      setStaticFallbackMode(isLocalFallbackToken(res.token));
       setAuthToken(res.token);
       setAuthMethod('password');
       setProfile(res.user);
@@ -328,7 +341,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setSheetsAccessTokenState(null);
       return;
     }
-    if (staticFallbackMode || isStaticDeployment()) return;
 
     let cancelled = false;
     void fetchAdminSheetsOAuthToken()
@@ -345,7 +357,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, isAdmin, profile?.uid, staticFallbackMode]);
+  }, [authReady, isAdmin, profile?.uid]);
 
   const clearSheetsAccessToken = useCallback(() => {
     setSheetsAccessToken(null);
@@ -374,9 +386,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       setSheetsAccessToken(token);
       setSheetsAccessTokenState(token);
-      if (!staticFallbackMode && !isStaticDeployment()) {
-        await saveAdminSheetsOAuthToken(token).catch(() => {});
-      }
+      await saveAdminSheetsOAuthToken(token).catch(() => {});
       return token;
     } catch (err) {
       if (err instanceof Error && !('code' in err)) {
@@ -386,26 +396,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       await signOut(googleSheetsAuth).catch(() => {});
     }
-  }, [isAdmin, staticFallbackMode]);
+  }, [isAdmin]);
 
   const retryAuthSync = useCallback(async () => {
     const token = getAuthToken();
     if (authMethod === 'password' && token) {
-      if (isLocalFallbackToken(token)) {
-        setAuthError(null);
-        return;
-      }
       setAuthError(null);
       try {
         const latest = await fetchSyncState();
         setProfile(latest.user);
         setSyncVersion(latest.version);
       } catch (err) {
-        if (isBackendUnavailableError(err)) {
-          setAuthError(null);
-        } else {
-          setAuthError(err instanceof Error ? err.message : 'Gagal menyinkronkan profil pengguna.');
-        }
+        setAuthError(err instanceof Error ? err.message : 'Gagal menyinkronkan profil pengguna.');
       }
       return;
     }

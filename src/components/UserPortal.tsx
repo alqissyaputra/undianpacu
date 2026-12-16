@@ -21,6 +21,7 @@ import {
   MessageSquarePlus,
   Newspaper,
   Radio,
+  RefreshCw,
   Search,
   Send,
   Share2,
@@ -230,6 +231,7 @@ export function UserPortal({
   const [redeemBusyId, setRedeemBusyId] = useState<string | null>(null);
   const [redeemFeedback, setRedeemFeedback] = useState<string | null>(null);
   const [dismissedLiveSignature, setDismissedLiveSignature] = useState<string | null>(null);
+  const [refreshingLive, setRefreshingLive] = useState(false);
 
   // Suggestions Form (#6)
   const [suggSubject, setSuggSubject] = useState('');
@@ -431,17 +433,6 @@ export function UserPortal({
     const timer = setInterval(() => setNowMs(Date.now()), 15_000);
     return () => clearInterval(timer);
   }, []);
-
-  // Periodic public refresh when live events are running or user monitors favorited Jalur as a guest
-  const hasLiveOrFav =
-    favoriteIds.length > 0 || events.some((e) => e.status === 'Berlangsung');
-  useEffect(() => {
-    if (uid || !hasLiveOrFav) return;
-    const timer = setInterval(() => {
-      void refreshPublicPortal();
-    }, 25_000);
-    return () => clearInterval(timer);
-  }, [uid, hasLiveOrFav, refreshPublicPortal]);
 
   // Open matches available for "Tebak Pemenang" (every paired undecided match)
   const openPredictableMatches = useMemo(() => {
@@ -681,12 +672,25 @@ export function UserPortal({
     setSelectedJalurId(jalurId);
   };
 
-  const openEventWorkspace = (eventId: string, roundNumber?: number, matchId?: string) => {
+  const openEventWorkspace = (
+    eventId: string,
+    roundNumber?: number,
+    matchId?: string
+  ) => {
     setSelectedJalurId(null);
     setSelectedEventId(eventId);
     setJumpRoundNum(roundNumber ?? null);
     setJumpMatchId(matchId ?? null);
     setActiveTab('events');
+  };
+
+  const handleRefreshLiveNow = async () => {
+    setRefreshingLive(true);
+    try {
+      await refreshPublicPortal();
+    } finally {
+      setTimeout(() => setRefreshingLive(false), 350);
+    }
   };
 
   if (publicLoading && events.length === 0 && jalurList.length === 0) {
@@ -712,7 +716,7 @@ export function UserPortal({
         events={events}
         allMatches={allMatches}
         photos={rawJalurPhotos}
-        canUploadPhoto={Boolean(user && isApproved && !isSuspended)}
+        canUploadPhoto={Boolean(user && isApproved)}
         onBack={() => setSelectedJalurId(null)}
         onOpenJalurProfile={openJalurDetailPage}
         onOpenEvent={(evId) => openEventWorkspace(evId)}
@@ -786,7 +790,7 @@ export function UserPortal({
               </h1>
               <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
                 {portalSettings.eventsPageSubtitle ||
-                  'Pilih iven untuk membuka halaman lengkap berisi Info Event, Peserta & Booking, Bagan Undian, Statistik Jalan, Prestasi, dan Cetak Undian.'}
+                  'Pilih iven untuk membuka Bagan Undian, Jalur Peserta, Status Live, dan Prestasi secara langsung.'}
               </p>
             </div>
 
@@ -907,13 +911,13 @@ export function UserPortal({
                       </div>
                     </div>
 
-                    <div className="p-5 pt-4 mt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end">
+                    <div className="p-5 pt-4 mt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2">
                       <button
                         type="button"
                         onClick={() => openEventWorkspace(ev.id)}
                         className="px-4 py-2 text-xs font-bold rounded-lg bg-theme-primary transition-colors whitespace-nowrap cursor-pointer"
                       >
-                        Buka Halaman Iven &amp; Undian
+                        Buka Undian
                       </button>
                     </div>
                   </div>
@@ -926,15 +930,34 @@ export function UserPortal({
       {/* 3. LIVE CENTER & TIMELINE */}
       {activeTab === 'live' && (
         <div className="space-y-6">
-          <div>
-            <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <Radio className="w-6 h-6 text-red-500 animate-pulse" />
-              <span>{portalSettings.livePageTitle || 'Live Center & Timeline Pertandingan'}</span>
-            </h1>
-            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-              {portalSettings.livePageSubtitle ||
-                'Pantau siaran langsung, hilir yang sedang berpacu di tepian sungai, dan lini masa hasil terbaru.'}
-            </p>
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+            <div>
+              <div className="flex flex-wrap items-center gap-2 mb-1">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-red-500/10 border border-red-500/30 text-[11px] font-bold text-red-600 dark:text-red-400">
+                  <span className="w-2 h-2 rounded-full bg-red-600 animate-racing-lamp" />
+                  <span>LIVE AUTO-SYNC · 3 DETIK</span>
+                </span>
+              </div>
+              <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Radio className="w-6 h-6 text-red-500 animate-pulse" />
+                <span>{portalSettings.livePageTitle || 'Live Center & Timeline Pertandingan'}</span>
+              </h1>
+              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                {portalSettings.livePageSubtitle ||
+                  'Pantau siaran langsung, hilir yang sedang berpacu real-time, dan hasil pertandingan terkini.'}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleRefreshLiveNow()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-theme-accent ${refreshingLive ? 'animate-spin' : ''}`} />
+                <span>Segarkan Live</span>
+              </button>
+            </div>
           </div>
 
           {/* Live Stream & Active Events */}
@@ -984,38 +1007,38 @@ export function UserPortal({
                         {ev.lokasi} · Putaran #{ev.currentRound}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSharePayload(
-                            buildEventSharePayload(ev, {
-                              roundNumber: ev.currentRound,
-                              typo: {
-                                useAlphabetOnly: jalurUseAlphabetOnly,
-                                textTransform: jalurTextTransform,
-                              },
-                            })
-                          )
-                        }
-                        title="Bagikan iven ke WhatsApp & Media Sosial"
-                        className="p-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        <Share2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openEventWorkspace(ev.id)}
-                        className="px-3.5 py-2 text-xs font-bold rounded-lg bg-theme-primary cursor-pointer"
-                      >
-                        Buka Undian
-                      </button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSharePayload(
+                              buildEventSharePayload(ev, {
+                                roundNumber: ev.currentRound,
+                                typo: {
+                                  useAlphabetOnly: jalurUseAlphabetOnly,
+                                  textTransform: jalurTextTransform,
+                                },
+                              })
+                            )
+                          }
+                          title="Bagikan iven ke WhatsApp & Media Sosial"
+                          className="p-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Share2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEventWorkspace(ev.id)}
+                          className="px-3.5 py-2 text-xs font-bold rounded-lg bg-theme-primary cursor-pointer"
+                        >
+                          Buka Undian
+                        </button>
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
+                ))}
+              </div>
+            )}
 
           {/* Sedang Berpacu Real-Time */}
           <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
@@ -1025,7 +1048,7 @@ export function UserPortal({
             </h2>
             {racingMatches.length === 0 ? (
               <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 py-4">
-                Belum ada hilir yang ditandai sedang berpacu detik ini. Pantau terus jadwal undian iven!
+                Belum ada hilir yang ditandai sedang berpacu detik ini. Daftar otomatis terbarui setiap 3 detik.
               </p>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2598,7 +2621,7 @@ export function UserPortal({
                   {pwdSaved && (
                     <p className="text-sm text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg p-3 flex items-center gap-2">
                       <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span>Kata sandi login lokal berhasil disimpan.</span>
+                      <span>Kata sandi akun berhasil disimpan.</span>
                     </p>
                   )}
 

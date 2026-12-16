@@ -7,13 +7,16 @@ import {
   Check,
   CheckCircle2,
   Database,
+  ExternalLink,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   History,
   Images,
   Inbox,
   KeyRound,
   LayoutTemplate,
+  Link2,
   Lock,
   Newspaper,
   Pencil,
@@ -38,6 +41,7 @@ import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { formatJalurDisplayName } from '../lib/themeUtils';
 import {
+  type AppsScriptPublicStatus,
   adminCreateAnnouncement,
   adminCreateArticle,
   adminDeleteAnnouncement,
@@ -62,13 +66,20 @@ import {
   deleteJalur,
   deletePacuEvent,
   fetchAdminOverview,
+  fetchAppsScriptStatus,
   fetchEventDraw,
   recalculateAllJalurPoints,
+  saveAppsScriptConfig,
+  triggerAppsScriptSyncNow,
   updateAdminPortalSettings,
   updateJalur,
   updatePacuEvent,
 } from '../lib/apiService';
 import { formatDateTime, formatEventDateRange } from '../lib/format';
+import {
+  DEFAULT_DATABASE_SPREADSHEET_ID,
+  DEFAULT_DATABASE_SPREADSHEET_URL,
+} from '../lib/googleSheetsApi';
 import { extractLatestWinnersPodium } from '../lib/podiumUtils';
 import {
   SCHEMA_LIMITS,
@@ -162,6 +173,9 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     isAdmin,
     syncVersion,
     refreshPublicPortal,
+    sheetsAccessToken,
+    connectGoogleSheets,
+    sheetsOAuthEnabled,
   } = useAuth();
   const { jalurUseAlphabetOnly, jalurTextTransform, setDefaultJalurPhotoUrl } = useTheme();
   const uid = user?.uid;
@@ -306,6 +320,11 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
   const [annBusy, setAnnBusy] = useState(false);
   const [deleteAnnTarget, setDeleteAnnTarget] = useState<Announcement | null>(null);
 
+  const [sheetSyncStatus, setSheetSyncStatus] = useState<AppsScriptPublicStatus | null>(null);
+  const [sheetSyncBusy, setSheetSyncBusy] = useState(false);
+  const [sheetSyncBannerError, setSheetSyncBannerError] = useState<string | null>(null);
+  const hasLoadedSheetStatusRef = useRef(false);
+
   useEffect(() => {
     if (!authReady || !uid || !isAdmin) return;
     let cancelled = false;
@@ -342,6 +361,46 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
       cancelled = true;
     };
   }, [authReady, uid, isAdmin, syncVersion]);
+
+  useEffect(() => {
+    if (!authReady || !uid || !isAdmin) return;
+    let cancelled = false;
+    const delay = hasLoadedSheetStatusRef.current ? 1200 : 0;
+    const timer = setTimeout(() => {
+      void fetchAppsScriptStatus()
+        .then((res) => {
+          if (cancelled) return;
+          hasLoadedSheetStatusRef.current = true;
+          setSheetSyncStatus(res);
+          setSheetSyncBannerError(null);
+        })
+        .catch(() => {
+          // Keep last known sheet status
+        });
+    }, delay);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [authReady, uid, isAdmin, syncVersion]);
+
+  useEffect(() => {
+    if (!sheetSyncStatus?.syncInFlight) return;
+    let cancelled = false;
+    const timer = setInterval(() => {
+      void fetchAppsScriptStatus()
+        .then((res) => {
+          if (cancelled) return;
+          setSheetSyncStatus(res);
+        })
+        .catch(() => {});
+    }, 1800);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [sheetSyncStatus?.syncInFlight]);
 
   const photosByJalur = useMemo(() => {
     const map = new Map<string, JalurPhoto[]>();
@@ -948,7 +1007,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     setPasswordModalError(null);
     try {
       await adminSetUserPassword(passwordEditTarget.uid, newUserPassword);
-      setUserNotice(`Kata sandi lokal untuk "${passwordEditTarget.displayName}" berhasil diperbarui.`);
+      setUserNotice(`Kata sandi akun untuk "${passwordEditTarget.displayName}" berhasil diperbarui.`);
       setPasswordEditTarget(null);
       setNewUserPassword('');
     } catch (err) {
@@ -1301,8 +1360,153 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
     }
   };
 
+  const sheetTargetId = sheetSyncStatus?.spreadsheetId || DEFAULT_DATABASE_SPREADSHEET_ID;
+  const sheetTargetUrl = sheetSyncStatus?.spreadsheetUrl || DEFAULT_DATABASE_SPREADSHEET_URL;
+  const sheetHasConnection = Boolean(
+    sheetSyncStatus?.hasGoogleSheetsToken || sheetsAccessToken || sheetSyncStatus?.scriptUrl
+  );
+  const sheetAutoSyncActive = Boolean(sheetSyncStatus?.enabled && sheetHasConnection);
+
+  const handleQuickConnectSheet = async () => {
+    setSheetSyncBusy(true);
+    setSheetSyncBannerError(null);
+    try {
+      await connectGoogleSheets();
+      const saved = await saveAppsScriptConfig({
+        enabled: true,
+        spreadsheetId: sheetTargetId,
+        spreadsheetUrl: sheetTargetUrl,
+        autoHydrateOnEmpty: true,
+      });
+      setSheetSyncStatus(saved);
+      const synced = await triggerAppsScriptSyncNow();
+      setSheetSyncStatus(synced.status);
+    } catch (err) {
+      setSheetSyncBannerError(
+        err instanceof Error ? err.message : 'Gagal menghubungkan Google Sheet.'
+      );
+    } finally {
+      setSheetSyncBusy(false);
+    }
+  };
+
+  const handleQuickSyncSheetNow = async () => {
+    setSheetSyncBusy(true);
+    setSheetSyncBannerError(null);
+    try {
+      const synced = await triggerAppsScriptSyncNow();
+      setSheetSyncStatus(synced.status);
+    } catch (err) {
+      setSheetSyncBannerError(
+        err instanceof Error ? err.message : 'Gagal menyinkronkan ke Google Sheet.'
+      );
+    } finally {
+      setSheetSyncBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {/* LIVE GOOGLE SHEET AUTO-SYNC STATUS BAR */}
+      <div
+        className={`rounded-xl border px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+          sheetSyncBannerError || sheetSyncStatus?.lastSyncStatus === 'error'
+            ? 'bg-red-50/90 border-red-200 dark:bg-red-950/35 dark:border-red-900/60'
+            : sheetAutoSyncActive
+            ? 'bg-emerald-50/80 border-emerald-200 dark:bg-emerald-950/30 dark:border-emerald-900/60'
+            : 'bg-amber-50/85 border-amber-200 dark:bg-amber-950/30 dark:border-amber-900/60'
+        }`}
+      >
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
+          <div
+            className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 border ${
+              sheetSyncBannerError || sheetSyncStatus?.lastSyncStatus === 'error'
+                ? 'bg-red-100 border-red-200 text-red-700 dark:bg-red-900/50 dark:border-red-800 dark:text-red-300'
+                : sheetAutoSyncActive
+                ? 'bg-emerald-100 border-emerald-200 text-emerald-700 dark:bg-emerald-900/50 dark:border-emerald-800 dark:text-emerald-300'
+                : 'bg-amber-100 border-amber-200 text-amber-700 dark:bg-amber-900/50 dark:border-amber-800 dark:text-amber-300'
+            }`}
+          >
+            {sheetSyncBusy || sheetSyncStatus?.syncInFlight ? (
+              <RefreshCw className="w-4 h-4 animate-spin" />
+            ) : (
+              <FileSpreadsheet className="w-4 h-4" />
+            )}
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {sheetSyncBusy || sheetSyncStatus?.syncInFlight
+                  ? 'Menyinkronkan otomatis ke Google Sheet...'
+                  : sheetAutoSyncActive
+                  ? 'Auto-Sync Google Sheet Aktif'
+                  : 'Google Sheet Belum Terhubung (Set 1x oleh Admin)'}
+              </span>
+              <a
+                href={sheetTargetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-theme-accent hover:underline"
+              >
+                <span>Buka Database Sheet</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 break-words">
+              {sheetSyncBannerError
+                ? sheetSyncBannerError
+                : sheetSyncStatus?.lastSyncStatus === 'error' && sheetSyncStatus.lastSyncMessage
+                ? sheetSyncStatus.lastSyncMessage
+                : sheetSyncStatus?.lastSyncedAt
+                ? `Sinkron terakhir: ${formatDateTime(sheetSyncStatus.lastSyncedAt)}${
+                    sheetSyncStatus.lastSyncMessage ? ` · ${sheetSyncStatus.lastSyncMessage}` : ''
+                  } · Perubahan Admin otomatis live ke semua pengunjung.`
+                : sheetAutoSyncActive
+                ? 'Setiap perubahan data oleh Admin otomatis tersinkron ke Google Sheet dan live ke semua pengunjung.'
+                : 'Klik Hubungkan Google Sheet sekali agar seluruh perubahan Admin otomatis tersimpan ke Google Sheet.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {(!sheetHasConnection || sheetSyncStatus?.lastSyncStatus === 'error') &&
+            sheetsOAuthEnabled && (
+              <button
+                type="button"
+                disabled={sheetSyncBusy}
+                onClick={() => void handleQuickConnectSheet()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-theme-primary rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span>Hubungkan Google Sheet</span>
+              </button>
+            )}
+          {sheetHasConnection && (
+            <button
+              type="button"
+              disabled={sheetSyncBusy || Boolean(sheetSyncStatus?.syncInFlight)}
+              onClick={() => void handleQuickSyncSheetNow()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 dark:text-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 dark:border-slate-700 rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-theme-accent ${
+                  sheetSyncBusy || sheetSyncStatus?.syncInFlight ? 'animate-spin' : ''
+                }`}
+              />
+              <span>Sinkron Sekarang</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setActiveTab('database')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 dark:text-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 dark:border-slate-700 rounded-lg cursor-pointer whitespace-nowrap"
+          >
+            <Database className="w-3.5 h-3.5 text-theme-accent" />
+            <span>Kelola Sheet</span>
+          </button>
+        </div>
+      </div>
+
       {/* OVERVIEW TAB */}
       {activeTab === 'overview' && (
         <>
@@ -2367,7 +2571,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
                                   setNewUserPassword('');
                                   setPasswordModalError(null);
                                 }}
-                                title="Atur atau reset kata sandi login lokal"
+                                title="Atur atau reset kata sandi akun pengguna"
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 dark:text-slate-200 dark:bg-slate-800 dark:border-slate-700 disabled:opacity-35 disabled:cursor-not-allowed rounded-md cursor-pointer"
                               >
                                 <KeyRound className="w-3.5 h-3.5 text-theme-accent" />

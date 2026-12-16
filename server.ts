@@ -501,6 +501,15 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.get('/api/public/sync', async (_req, res) => {
+    try {
+      const version = await getDataVersion();
+      res.json({ version });
+    } catch (err) {
+      sendRouteError(res, err, 'Gagal memeriksa pembaruan data live.');
+    }
+  });
+
   app.get('/api/public/events/:eventId/draw', async (req, res) => {
     const { eventId } = req.params;
     if (!isValidIdParam(eventId)) {
@@ -508,11 +517,6 @@ async function startServer(): Promise<void> {
       return;
     }
     try {
-      const portalSettings = await getPortalSettingsDb();
-      if (!portalSettings.publicEventsEnabled) {
-        res.status(403).json({ error: 'Akses iven publik sedang dinonaktifkan admin. Silakan login terlebih dahulu.' });
-        return;
-      }
       const data = await getEventDrawDb(eventId);
       res.json(data);
     } catch (err) {
@@ -527,11 +531,6 @@ async function startServer(): Promise<void> {
       return;
     }
     try {
-      const portalSettings = await getPortalSettingsDb();
-      if (!portalSettings.publicEventsEnabled) {
-        res.status(403).json({ error: 'Akses publik sedang dinonaktifkan admin.' });
-        return;
-      }
       const data = await getJalurMatchesDb(jalurId);
       res.json(data);
     } catch (err) {
@@ -547,11 +546,6 @@ async function startServer(): Promise<void> {
       return;
     }
     try {
-      const portalSettings = await getPortalSettingsDb();
-      if (!portalSettings.publicEventsEnabled) {
-        res.status(403).json({ error: 'Akses publik sedang dinonaktifkan admin.' });
-        return;
-      }
       const data = await getHeadToHeadDb(jalurAId, jalurBId);
       res.json(data);
     } catch (err) {
@@ -933,11 +927,6 @@ async function startServer(): Promise<void> {
         res.json(data);
         return;
       }
-      const portalSettings = await getPortalSettingsDb();
-      if (!portalSettings.publicEventsEnabled) {
-        res.status(403).json({ error: 'Akses publik sedang dinonaktifkan admin.' });
-        return;
-      }
       const data = await getPublicPortalDataDb(false);
       res.json(data);
     } catch (err) {
@@ -952,14 +941,6 @@ async function startServer(): Promise<void> {
       return;
     }
     try {
-      const dbUser = await resolveOptionalAuthUser(req);
-      if (!dbUser || !isUserApproved(dbUser)) {
-        const portalSettings = await getPortalSettingsDb();
-        if (!portalSettings.publicEventsEnabled) {
-          res.status(403).json({ error: 'Akses publik sedang dinonaktifkan admin.' });
-          return;
-        }
-      }
       const data = await getEventDrawDb(eventId);
       res.json(data);
     } catch (err) {
@@ -967,16 +948,8 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.get('/api/watermark', async (req: AuthRequest, res) => {
+  app.get('/api/watermark', async (_req: AuthRequest, res) => {
     try {
-      const dbUser = await resolveOptionalAuthUser(req);
-      if (!dbUser || !isUserApproved(dbUser)) {
-        const portalSettings = await getPortalSettingsDb();
-        if (!portalSettings.publicEventsEnabled) {
-          res.status(403).json({ error: 'Akses publik sedang dinonaktifkan admin.' });
-          return;
-        }
-      }
       const data = await getWatermarkConfigDb();
       res.json(data);
     } catch (err) {
@@ -991,14 +964,6 @@ async function startServer(): Promise<void> {
       return;
     }
     try {
-      const dbUser = await resolveOptionalAuthUser(req);
-      if (!dbUser || !isUserApproved(dbUser)) {
-        const portalSettings = await getPortalSettingsDb();
-        if (!portalSettings.publicEventsEnabled) {
-          res.status(403).json({ error: 'Akses publik sedang dinonaktifkan admin.' });
-          return;
-        }
-      }
       const data = await getJalurMatchesDb(jalurId);
       res.json(data);
     } catch (err) {
@@ -1019,14 +984,6 @@ async function startServer(): Promise<void> {
       return;
     }
     try {
-      const dbUser = await resolveOptionalAuthUser(req);
-      if (!dbUser || !isUserApproved(dbUser)) {
-        const portalSettings = await getPortalSettingsDb();
-        if (!portalSettings.publicEventsEnabled) {
-          res.status(403).json({ error: 'Akses publik sedang dinonaktifkan admin.' });
-          return;
-        }
-      }
       const data = await getHeadToHeadDb(jalurAId, jalurBId);
       res.json(data);
     } catch (err) {
@@ -1727,7 +1684,7 @@ async function startServer(): Promise<void> {
         'Atur Kata Sandi Pengguna',
         target.uid,
         target.displayName,
-        `Admin menetapkan ulang kata sandi lokal untuk ${target.displayName}.`
+        `Admin menetapkan ulang kata sandi akun untuk ${target.displayName}.`
       );
       res.json({ ok: true, version });
     } catch (err) {
@@ -1801,6 +1758,7 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/admin/jalur/bulk', requireAdmin, async (req: AuthRequest, res) => {
+    const actor = req.dbUser!;
     const rawItems: unknown[] = Array.isArray(req.body?.items) ? (req.body.items as unknown[]) : [];
     if (rawItems.length === 0 || rawItems.length > 200) {
       res.status(400).json({ error: 'Jumlah data jalur yang diimpor harus antara 1 hingga 200.' });
@@ -1843,7 +1801,7 @@ async function startServer(): Promise<void> {
         totalPoints: 0,
         totalWins: 0,
         totalEvents: 0,
-        createdBy: req.dbUser!.uid,
+        createdBy: actor.uid,
         createdAt: now,
         updatedAt: now,
       });
@@ -1852,8 +1810,8 @@ async function startServer(): Promise<void> {
     try {
       await db.insert(jalur).values(validated);
       await appendAuditLogDb(
-        req.dbUser!.uid,
-        req.dbUser!.displayName,
+        actor.uid,
+        actor.displayName,
         'Import Massal Jalur (AI)',
         'bulk_import',
         `${validated.length} Jalur`,
@@ -1867,6 +1825,7 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/admin/jalur', requireAdmin, async (req: AuthRequest, res) => {
+    const actor = req.dbUser!;
     const namaJalur = cleanStr(req.body?.namaJalur, LIMITS.JALUR_NAME_MAX);
     const desaAsal = cleanStr(req.body?.desaAsal, LIMITS.DESA_MAX);
     const kecamatanAsal = cleanStr(req.body?.kecamatanAsal, LIMITS.KECAMATAN_MAX);
@@ -1906,13 +1865,13 @@ async function startServer(): Promise<void> {
         totalPoints: 0,
         totalWins: 0,
         totalEvents: 0,
-        createdBy: req.dbUser!.uid,
+        createdBy: actor.uid,
         createdAt: now,
         updatedAt: now,
       });
       await appendAuditLogDb(
-        req.dbUser!.uid,
-        req.dbUser!.displayName,
+        actor.uid,
+        actor.displayName,
         'Tambah Jalur',
         id,
         namaJalur,
@@ -1926,6 +1885,7 @@ async function startServer(): Promise<void> {
   });
 
   app.patch('/api/admin/jalur/:jalurId', requireAdmin, async (req: AuthRequest, res) => {
+    const actor = req.dbUser!;
     const { jalurId } = req.params;
     if (!isValidIdParam(jalurId)) {
       res.status(400).json({ error: 'ID jalur tidak valid.' });
@@ -1981,8 +1941,8 @@ async function startServer(): Promise<void> {
         .where(eq(jalur.id, jalurId));
 
       await appendAuditLogDb(
-        req.dbUser!.uid,
-        req.dbUser!.displayName,
+        actor.uid,
+        actor.displayName,
         'Perbarui Profil Jalur',
         jalurId,
         namaJalur,
@@ -1995,8 +1955,9 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Requirement #3: Admin updates daftarTukang roster
+  // Requirement #3: Update daftarTukang roster
   app.patch('/api/admin/jalur/:jalurId/tukang', requireAdmin, async (req: AuthRequest, res) => {
+    const actor = req.dbUser!;
     const { jalurId } = req.params;
     if (!isValidIdParam(jalurId)) {
       res.status(400).json({ error: 'ID jalur tidak valid.' });
@@ -2014,8 +1975,8 @@ async function startServer(): Promise<void> {
         .set({ daftarTukang, updatedAt: Date.now() })
         .where(eq(jalur.id, jalurId));
       await appendAuditLogDb(
-        req.dbUser!.uid,
-        req.dbUser!.displayName,
+        actor.uid,
+        actor.displayName,
         'Perbarui Daftar Nama Tukang',
         jalurId,
         existing[0].namaJalur,
@@ -2029,6 +1990,7 @@ async function startServer(): Promise<void> {
   });
 
   app.delete('/api/admin/jalur/:jalurId', requireAdmin, async (req: AuthRequest, res) => {
+    const actor = req.dbUser!;
     const { jalurId } = req.params;
     if (!isValidIdParam(jalurId)) {
       res.status(400).json({ error: 'ID jalur tidak valid.' });
@@ -2042,8 +2004,8 @@ async function startServer(): Promise<void> {
       }
       await db.delete(jalur).where(eq(jalur.id, jalurId));
       await appendAuditLogDb(
-        req.dbUser!.uid,
-        req.dbUser!.displayName,
+        actor.uid,
+        actor.displayName,
         'Hapus Jalur',
         jalurId,
         existing[0].namaJalur,
@@ -2057,6 +2019,7 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/admin/jalur/:jalurId/photos', requireAdmin, async (req: AuthRequest, res) => {
+    const actor = req.dbUser!;
     const { jalurId } = req.params;
     if (!isValidIdParam(jalurId)) {
       res.status(400).json({ error: 'ID jalur tidak valid.' });
@@ -2082,14 +2045,14 @@ async function startServer(): Promise<void> {
         jalurId,
         imageUrl,
         caption,
-        uploadedBy: req.dbUser!.uid,
-        uploadedByName: req.dbUser!.displayName,
+        uploadedBy: actor.uid,
+        uploadedByName: actor.displayName,
         approvalStatus: 'approved',
         createdAt: Date.now(),
       });
       await appendAuditLogDb(
-        req.dbUser!.uid,
-        req.dbUser!.displayName,
+        actor.uid,
+        actor.displayName,
         'Tambah Foto Galeri Jalur',
         jalurId,
         jRows[0].namaJalur,
@@ -2158,6 +2121,7 @@ async function startServer(): Promise<void> {
   // --- Events, Rounds, Matches, Champions & Import Admin Routes ---
 
   app.post('/api/admin/events', requireAdmin, async (req: AuthRequest, res) => {
+    const actor = req.dbUser!;
     const namaIven = cleanStr(req.body?.namaIven, LIMITS.EVENT_NAME_MAX);
     const lokasi = cleanStr(req.body?.lokasi, LIMITS.LOKASI_MAX);
     const tanggalMulai = cleanStr(req.body?.tanggalMulai, LIMITS.DATE_MAX);
@@ -2237,7 +2201,7 @@ async function startServer(): Promise<void> {
         championJalurName: '',
         predictionsClosed,
         predictionsCloseAt,
-        createdBy: req.dbUser!.uid,
+        createdBy: actor.uid,
         createdAt: now,
         updatedAt: now,
       });
@@ -2284,8 +2248,8 @@ async function startServer(): Promise<void> {
       }
 
       await appendAuditLogDb(
-        req.dbUser!.uid,
-        req.dbUser!.displayName,
+        actor.uid,
+        actor.displayName,
         'Buat Iven Pacu',
         eventId,
         namaIven,
@@ -2490,6 +2454,7 @@ async function startServer(): Promise<void> {
 
   // Requirement #4: Menu Kelola Juara (multi-rank champions synced to Jalur profiles)
   app.put('/api/admin/events/:eventId/champions', requireAdmin, async (req: AuthRequest, res) => {
+    const actor = req.dbUser!;
     const { eventId } = req.params;
     if (!isValidIdParam(eventId)) {
       res.status(400).json({ error: 'ID iven tidak valid.' });
@@ -2529,8 +2494,8 @@ async function startServer(): Promise<void> {
         .where(eq(events.id, eventId));
 
       await appendAuditLogDb(
-        req.dbUser!.uid,
-        req.dbUser!.displayName,
+        actor.uid,
+        actor.displayName,
         'Kelola Peringkat Juara Iven',
         eventId,
         evRows[0].namaIven,
@@ -2544,6 +2509,7 @@ async function startServer(): Promise<void> {
   });
 
   app.delete('/api/admin/events/:eventId', requireAdmin, async (req: AuthRequest, res) => {
+    const actor = req.dbUser!;
     const { eventId } = req.params;
     if (!isValidIdParam(eventId)) {
       res.status(400).json({ error: 'ID iven tidak valid.' });
@@ -2558,8 +2524,8 @@ async function startServer(): Promise<void> {
       await db.delete(events).where(eq(events.id, eventId));
       await recalculateAllJalurPointsDb();
       await appendAuditLogDb(
-        req.dbUser!.uid,
-        req.dbUser!.displayName,
+        actor.uid,
+        actor.displayName,
         'Hapus Iven Pacu',
         eventId,
         evRows[0].namaIven,
@@ -2877,8 +2843,9 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Requirement #21: Admin Import Hasil Undian into a round
+  // Import Hasil Undian into a round (live editable)
   app.post('/api/admin/events/:eventId/import-draw', requireAdmin, async (req: AuthRequest, res) => {
+    const actor = req.dbUser!;
     const { eventId } = req.params;
     const roundId = cleanStr(req.body?.roundId, 128);
     const rows = Array.isArray(req.body?.rows) ? (req.body.rows as Record<string, unknown>[]) : [];
@@ -2988,8 +2955,8 @@ async function startServer(): Promise<void> {
       await recalculateAllJalurPointsDb();
       await syncEventAutoPodiumDb(eventId);
       await appendAuditLogDb(
-        req.dbUser!.uid,
-        req.dbUser!.displayName,
+        actor.uid,
+        actor.displayName,
         'Import Hasil Undian Hilir',
         round.id,
         ev.namaIven,
@@ -3562,6 +3529,7 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/admin/events/:eventId/champion', requireAdmin, async (req: AuthRequest, res) => {
+    const actor = req.dbUser!;
     const { eventId } = req.params;
     if (!isValidIdParam(eventId)) {
       res.status(400).json({ error: 'ID iven tidak valid.' });
@@ -3651,8 +3619,8 @@ async function startServer(): Promise<void> {
         .where(eq(events.id, eventId));
 
       await appendAuditLogDb(
-        req.dbUser!.uid,
-        req.dbUser!.displayName,
+        actor.uid,
+        actor.displayName,
         'Tetapkan Juara Iven',
         eventId,
         ev.namaIven,

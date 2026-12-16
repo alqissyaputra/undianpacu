@@ -1,68 +1,8 @@
 let localVersion = 1;
 let sessionToken: string | null = null;
-let runtimeBackendUnavailable = false;
 let onMutateHook: ((version?: number) => void) | null = null;
 let onUnauthorizedHook: (() => void) | null = null;
 let onAdminMutateHook: (() => void) | null = null;
-let onBackendUnavailableHook: (() => void) | null = null;
-let onBackendRecoveredHook: (() => void) | null = null;
-
-const STATIC_HOST_SUFFIXES = [
-  '.github.io',
-  '.pages.dev',
-  '.web.app',
-  '.firebaseapp.com',
-  '.netlify.app',
-  '.vercel.app',
-];
-
-export class BackendUnavailableError extends Error {
-  readonly isBackendUnavailable = true;
-
-  constructor(message = 'Layanan server API tidak tersedia pada mode statis.') {
-    super(message);
-    this.name = 'BackendUnavailableError';
-  }
-}
-
-export function isBackendUnavailableError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  if (err instanceof BackendUnavailableError) return true;
-  return (err as { isBackendUnavailable?: unknown }).isBackendUnavailable === true;
-}
-
-export function markBackendUnavailable(): void {
-  if (!runtimeBackendUnavailable) {
-    runtimeBackendUnavailable = true;
-    onBackendUnavailableHook?.();
-  }
-}
-
-export function markBackendRecovered(): void {
-  if (runtimeBackendUnavailable) {
-    runtimeBackendUnavailable = false;
-    onBackendRecoveredHook?.();
-  }
-}
-
-export function registerBackendUnavailableHook(hook: (() => void) | null): void {
-  onBackendUnavailableHook = hook;
-}
-
-export function registerBackendRecoveredHook(hook: (() => void) | null): void {
-  onBackendRecoveredHook = hook;
-}
-
-export function isKnownStaticHostname(): boolean {
-  if (typeof window === 'undefined') return false;
-  const hostname = window.location.hostname.toLowerCase();
-  return STATIC_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix));
-}
-
-export function isStaticDeployment(): boolean {
-  if (runtimeBackendUnavailable) return true;
-  return isKnownStaticHostname();
-}
 
 export function setAuthToken(token: string | null): void {
   sessionToken = token && token.trim() ? token.trim() : null;
@@ -123,9 +63,6 @@ export async function sqlApiRequestRaw<T>(
   if (withAuth) {
     const token = await resolveBearerToken();
     if (!token) {
-      if (sessionToken && sessionToken.startsWith('local_pwd.')) {
-        throw new BackendUnavailableError('Mode lokal aktif: data dimuat dari penyimpanan lokal.');
-      }
       onUnauthorizedHook?.();
       throw new Error('Sesi akun belum aktif atau telah berakhir. Silakan masuk kembali.');
     }
@@ -151,7 +88,7 @@ export async function sqlApiRequestRaw<T>(
       await new Promise((r) => setTimeout(r, 450));
       res = await doFetch();
     } catch {
-      throw new BackendUnavailableError('Tidak dapat terhubung ke server API.');
+      throw new Error('Tidak dapat terhubung ke server online. Periksa koneksi internet Anda.');
     }
   }
 
@@ -163,32 +100,15 @@ export async function sqlApiRequestRaw<T>(
         | null)
     : null;
 
-  const isNonJson404 = res.status === 404 && !isJson;
-  const staticHostMissingApi =
-    res.status === 405 ||
-    res.status === 501 ||
-    isNonJson404 ||
-    (res.ok && !isJson);
-
-  if (staticHostMissingApi) {
-    markBackendUnavailable();
-    throw new BackendUnavailableError(
-      `Endpoint server API tidak tersedia pada host ini (${res.status}).`
-    );
+  if (!isJson && (res.status === 404 || res.status === 405 || res.status === 501 || res.ok)) {
+    throw new Error(`Endpoint server online tidak merespons dengan format JSON (${res.status}).`);
   }
 
   if (res.status >= 502 && !isJson) {
-    throw new BackendUnavailableError(
-      `Server API sedang memulai ulang (${res.status}).`
-    );
+    throw new Error(`Server online sedang memulai ulang (${res.status}). Silakan coba sebentar lagi.`);
   }
 
-  // Valid JSON response from backend: ensure transient static fallback flag recovers
-  if (isJson) {
-    markBackendRecovered();
-  }
-
-  if (res.status === 401 && withAuth && onUnauthorizedHook) {
+  if (res.status === 401 && withAuth === true && onUnauthorizedHook) {
     sessionToken = null;
     onUnauthorizedHook();
   }
