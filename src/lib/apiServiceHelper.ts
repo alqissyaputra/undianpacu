@@ -93,20 +93,44 @@ export async function sqlApiRequestRaw<T>(
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
 
-  let res: Response;
-  try {
-    res = await doFetch();
-    if (res.status === 502 || res.status === 503) {
-      await new Promise((r) => setTimeout(r, 450));
-      res = await doFetch();
-    }
-  } catch {
+  const retryDelays = [650, 1400, 2400];
+  let res: Response | null = null;
+  let lastNetworkErr: unknown = null;
+
+  for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
     try {
-      await new Promise((r) => setTimeout(r, 450));
       res = await doFetch();
-    } catch {
-      throw new Error('Tidak dapat terhubung ke server online. Periksa koneksi internet Anda.');
+      lastNetworkErr = null;
+      if (
+        (res.status === 502 || res.status === 503 || res.status === 504) &&
+        attempt < retryDelays.length
+      ) {
+        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+        continue;
+      }
+      break;
+    } catch (err) {
+      lastNetworkErr = err;
+      if (attempt < retryDelays.length) {
+        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+        continue;
+      }
     }
+  }
+
+  if (!res) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error(
+        'Koneksi internet perangkat Anda sedang terputus. Periksa Wi-Fi atau data seluler Anda lalu coba lagi.'
+      );
+    }
+    const detail =
+      lastNetworkErr instanceof Error && lastNetworkErr.message
+        ? ` (${lastNetworkErr.message})`
+        : '';
+    throw new Error(
+      `Tidak dapat terhubung ke server online. Pastikan koneksi internet stabil dan tunggu beberapa detik jika server baru saja dimulai ulang${detail}.`
+    );
   }
 
   const contentType = (res.headers.get('content-type') || '').toLowerCase();

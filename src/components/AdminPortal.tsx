@@ -1362,9 +1362,8 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
 
   const sheetTargetId = sheetSyncStatus?.spreadsheetId || DEFAULT_DATABASE_SPREADSHEET_ID;
   const sheetTargetUrl = sheetSyncStatus?.spreadsheetUrl || DEFAULT_DATABASE_SPREADSHEET_URL;
-  const sheetHasConnection = Boolean(
-    sheetSyncStatus?.hasGoogleSheetsToken || sheetsAccessToken || sheetSyncStatus?.scriptUrl
-  );
+  const hasOAuthSheetsToken = Boolean(sheetSyncStatus?.hasGoogleSheetsToken || sheetsAccessToken);
+  const sheetHasConnection = Boolean(hasOAuthSheetsToken || sheetSyncStatus?.scriptUrl);
   const sheetAutoSyncActive = Boolean(sheetSyncStatus?.enabled && sheetHasConnection);
 
   const handleQuickConnectSheet = async () => {
@@ -1469,7 +1468,7 @@ export function AdminPortal({ activeTab, setActiveTab }: AdminPortalProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {(!sheetHasConnection || sheetSyncStatus?.lastSyncStatus === 'error') &&
+          {(!hasOAuthSheetsToken || sheetSyncStatus?.lastSyncStatus === 'error') &&
             sheetsOAuthEnabled && (
               <button
                 type="button"
