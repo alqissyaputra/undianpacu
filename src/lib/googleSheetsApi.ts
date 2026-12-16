@@ -3,9 +3,13 @@ import {
   DATABASE_SHEET_TABS,
   GUIDE_SHEET_TAB,
   OVERFLOW_SHEET_TAB,
+  parsePayloadFromSheetTables,
   type SheetDatabasePayload,
   type SheetTableData,
 } from './sheetsPayloadMapper';
+
+export const DEFAULT_DATABASE_SPREADSHEET_ID = '1o02Vjnx8K1-5VEMj8BFCWIft-iNpVWexNg2nwQjEbkY';
+export const DEFAULT_DATABASE_SPREADSHEET_URL = `https://docs.google.com/spreadsheets/d/${DEFAULT_DATABASE_SPREADSHEET_ID}/edit`;
 
 export interface CreatedSpreadsheetResult {
   spreadsheetId: string;
@@ -34,39 +38,23 @@ export function extractSpreadsheetIdFromInput(rawInput: string): string {
 
 function buildGuideRows(): Array<Array<string | number | boolean>> {
   return [
-    ['Langkah', 'Judul', 'Petunjuk Pengaturan Google Apps Script Undian Pacu'],
+    ['Status', 'Judul', 'Informasi Sinkronisasi Database Undian Pacu'],
     [
-      1,
-      'Sheet Sudah Terbuat & Terisi Otomatis',
-      'Seluruh 13 tabel database Undian Pacu + _overflow_blobs sudah dibuat di spreadsheet ini.',
-    ],
-    [
-      2,
-      'Buka Editor Apps Script',
-      'Di menu atas Google Sheets ini, klik Ekstensi (Extensions) -> Apps Script.',
-    ],
-    [
-      3,
-      'Tempel Kode Code.gs',
-      'Hapus kode bawaan di Apps Script, tempel kode Code.gs dari panel Admin Undian Pacu, lalu tekan Simpan (Ctrl+S).',
-    ],
-    [
-      4,
-      'Terapkan sebagai Aplikasi Web (Web App)',
-      'Klik Terapkan (Deploy) -> Deployment baru -> Jenis: Aplikasi web -> Jalankan sebagai: Saya (Me) -> Yang memiliki akses: Siapa saja (Anyone) -> Terapkan.',
-    ],
-    [
-      5,
-      'Ambil Alamat Script',
-      'Salin URL Web App (https://script.google.com/macros/s/.../exec) lalu tempel ke panel Admin Undian Pacu dan klik Simpan & Uji Koneksi.',
+      'Aktif',
+      'Database Google Sheet Otomatis',
+      'Seluruh 13 tabel database Undian Pacu + _overflow_blobs terhubung langsung dan tersinkronisasi otomatis setiap ada perubahan data.',
     ],
   ];
 }
 
-const ALL_MANAGED_TABS: string[] = [
-  GUIDE_SHEET_TAB,
+const DATA_ONLY_TABS: string[] = [
   ...DATABASE_SHEET_TABS,
   OVERFLOW_SHEET_TAB,
+];
+
+const ALL_MANAGED_TABS: string[] = [
+  GUIDE_SHEET_TAB,
+  ...DATA_ONLY_TABS,
 ];
 
 function toColumnLetter(colCount: number): string {
@@ -84,7 +72,10 @@ function escapeSheetTitleForA1(title: string): string {
   return `'${title.replace(/'/g, "''")}'`;
 }
 
-function buildValueRangesForTables(tables: SheetTableData[]): Array<{
+function buildValueRangesForTables(
+  tables: SheetTableData[],
+  includeGuide = true
+): Array<{
   range: string;
   majorDimension: 'ROWS';
   values: Array<Array<string | number | boolean>>;
@@ -95,12 +86,14 @@ function buildValueRangesForTables(tables: SheetTableData[]): Array<{
     values: Array<Array<string | number | boolean>>;
   }> = [];
 
-  const guideRows = buildGuideRows();
-  ranges.push({
-    range: `${escapeSheetTitleForA1(GUIDE_SHEET_TAB)}!A1:C${guideRows.length}`,
-    majorDimension: 'ROWS',
-    values: guideRows,
-  });
+  if (includeGuide) {
+    const guideRows = buildGuideRows();
+    ranges.push({
+      range: `${escapeSheetTitleForA1(GUIDE_SHEET_TAB)}!A1:C${guideRows.length}`,
+      majorDimension: 'ROWS',
+      values: guideRows,
+    });
+  }
 
   for (const tbl of tables) {
     const safeHeaders = tbl.headers.length > 0 ? tbl.headers : ['id'];
@@ -279,7 +272,7 @@ export async function overwriteExistingDatabaseSpreadsheet(
       .filter(Boolean)
   );
 
-  const missingTabs = ALL_MANAGED_TABS.filter((tab) => !existingTitles.has(tab));
+  const missingTabs = DATA_ONLY_TABS.filter((tab) => !existingTitles.has(tab));
   if (missingTabs.length > 0) {
     await callGoogleSheetsApi(
       accessToken,
@@ -300,7 +293,7 @@ export async function overwriteExistingDatabaseSpreadsheet(
     );
   }
 
-  const tabsToClear = ALL_MANAGED_TABS.filter(
+  const tabsToClear = DATA_ONLY_TABS.filter(
     (tab) => existingTitles.has(tab) || missingTabs.includes(tab)
   );
   if (tabsToClear.length > 0) {
@@ -317,7 +310,7 @@ export async function overwriteExistingDatabaseSpreadsheet(
   }
 
   const { tables, counts } = buildSheetTablesFromPayload(payload);
-  const ranges = buildValueRangesForTables(tables);
+  const ranges = buildValueRangesForTables(tables, false);
   await writeValueRangesInChunks(accessToken, cleanId, ranges);
 
   const totalRowsWritten = tables.reduce((sum, tbl) => sum + tbl.rows.length, 0);
@@ -328,4 +321,60 @@ export async function overwriteExistingDatabaseSpreadsheet(
     totalRowsWritten,
     counts,
   };
+}
+
+export async function readDatabaseFromSpreadsheet(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<SheetDatabasePayload> {
+  const cleanId = extractSpreadsheetIdFromInput(spreadsheetId);
+  if (!cleanId) {
+    throw new Error('ID Google Spreadsheet tidak valid.');
+  }
+
+  const meta = await callGoogleSheetsApi<{
+    spreadsheetId: string;
+    sheets?: Array<{ properties?: { title?: string } }>;
+  }>(
+    accessToken,
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      cleanId
+    )}?fields=spreadsheetId,sheets.properties.title`,
+    { method: 'GET' }
+  );
+
+  const existingTitles = new Set<string>(
+    (meta.sheets || [])
+      .map((s) => s.properties?.title || '')
+      .filter(Boolean)
+  );
+
+  const tabsToRead = DATA_ONLY_TABS.filter((t) => existingTitles.has(t));
+  const sheetMap: Record<string, unknown[][]> = {};
+  if (tabsToRead.length === 0) {
+    return parsePayloadFromSheetTables(sheetMap);
+  }
+
+  const rangeParams = tabsToRead
+    .map((t) => `ranges=${encodeURIComponent(escapeSheetTitleForA1(t))}`)
+    .join('&');
+
+  const batchRes = await callGoogleSheetsApi<{
+    valueRanges?: Array<{ range?: string; values?: unknown[][] }>;
+  }>(
+    accessToken,
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      cleanId
+    )}/values:batchGet?${rangeParams}&valueRenderOption=UNFORMATTED_VALUE`,
+    { method: 'GET' }
+  );
+
+  const valueRanges = batchRes.valueRanges || [];
+  for (let i = 0; i < tabsToRead.length; i += 1) {
+    const tabName = tabsToRead[i];
+    const vr = valueRanges[i];
+    sheetMap[tabName] = Array.isArray(vr?.values) ? vr.values : [];
+  }
+
+  return parsePayloadFromSheetTables(sheetMap);
 }

@@ -1741,6 +1741,8 @@ export interface AppsScriptPublicStatus {
   envWebhookActive: boolean;
   envSecretActive: boolean;
   hasSecret: boolean;
+  hasGoogleSheetsToken: boolean;
+  googleSheetsTokenExpiresAt: number | null;
   spreadsheetId: string;
   spreadsheetUrl: string;
   autoHydrateOnEmpty: boolean;
@@ -1752,13 +1754,15 @@ export interface AppsScriptPublicStatus {
 }
 
 const DEFAULT_LOCAL_APPS_SCRIPT_STATUS: AppsScriptPublicStatus = {
-  enabled: false,
+  enabled: true,
   scriptUrl: '',
   envWebhookActive: false,
   envSecretActive: false,
   hasSecret: false,
-  spreadsheetId: '',
-  spreadsheetUrl: '',
+  hasGoogleSheetsToken: false,
+  googleSheetsTokenExpiresAt: null,
+  spreadsheetId: '1o02Vjnx8K1-5VEMj8BFCWIft-iNpVWexNg2nwQjEbkY',
+  spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/1o02Vjnx8K1-5VEMj8BFCWIft-iNpVWexNg2nwQjEbkY/edit',
   autoHydrateOnEmpty: true,
   lastSyncedAt: null,
   lastSyncStatus: 'idle',

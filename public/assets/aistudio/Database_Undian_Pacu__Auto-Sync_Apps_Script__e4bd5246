@@ -1,0 +1,6 @@
+Langkah,Judul,Petunjuk Pengaturan Google Apps Script Undian Pacu
+1,Sheet Sudah Terbuat & Terisi Otomatis,Seluruh 13 tabel database Undian Pacu + _overflow_blobs sudah dibuat di spreadsheet ini.
+2,Buka Editor Apps Script,"Di menu atas Google Sheets ini, klik Ekstensi (Extensions) -> Apps Script."
+3,Tempel Kode Code.gs,"Hapus kode bawaan di Apps Script, tempel kode Code.gs dari panel Admin Undian Pacu, lalu tekan Simpan (Ctrl+S)."
+4,Terapkan sebagai Aplikasi Web (Web App),Klik Terapkan (Deploy) -> Deployment baru -> Jenis: Aplikasi web -> Jalankan sebagai: Saya (Me) -> Yang memiliki akses: Siapa saja (Anyone) -> Terapkan.
+5,Ambil Alamat Script,Salin URL Web App (https://script.google.com/macros/s/.../exec) lalu tempel ke panel Admin Undian Pacu dan klik Simpan & Uji Koneksi.

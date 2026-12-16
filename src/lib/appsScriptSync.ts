@@ -7,6 +7,13 @@ import {
   restoreDatabaseBackupDb,
 } from '../db/repository.ts';
 import {
+  DEFAULT_DATABASE_SPREADSHEET_ID,
+  DEFAULT_DATABASE_SPREADSHEET_URL,
+  GoogleSheetsAuthExpiredError,
+  overwriteExistingDatabaseSpreadsheet,
+  readDatabaseFromSpreadsheet,
+} from './googleSheetsApi.ts';
+import {
   buildSheetTablesFromPayload,
   parsePayloadFromSheetTables,
   type SheetDatabasePayload,
@@ -40,6 +47,8 @@ export interface AppsScriptPublicStatus {
   envWebhookActive: boolean;
   envSecretActive: boolean;
   hasSecret: boolean;
+  hasGoogleSheetsToken: boolean;
+  googleSheetsTokenExpiresAt: number | null;
   spreadsheetId: string;
   spreadsheetUrl: string;
   autoHydrateOnEmpty: boolean;
@@ -51,11 +60,11 @@ export interface AppsScriptPublicStatus {
 }
 
 const DEFAULT_STORED_CONFIG: AppsScriptStoredConfig = {
-  enabled: false,
+  enabled: true,
   scriptUrl: '',
   secretToken: '',
-  spreadsheetId: '',
-  spreadsheetUrl: '',
+  spreadsheetId: DEFAULT_DATABASE_SPREADSHEET_ID,
+  spreadsheetUrl: DEFAULT_DATABASE_SPREADSHEET_URL,
   autoHydrateOnEmpty: true,
   lastSyncedAt: null,
   lastSyncStatus: 'idle',
@@ -207,12 +216,20 @@ async function readStoredConfigRaw(): Promise<AppsScriptStoredConfig> {
       .where(eq(appSettings.settingKey, SETTING_KEY_APPS_SCRIPT))
       .limit(1);
     const raw = (rows[0]?.payload || {}) as Partial<AppsScriptStoredConfig>;
+    const spreadsheetId =
+      typeof raw.spreadsheetId === 'string' && raw.spreadsheetId.trim()
+        ? raw.spreadsheetId.trim()
+        : DEFAULT_DATABASE_SPREADSHEET_ID;
+    const spreadsheetUrl =
+      typeof raw.spreadsheetUrl === 'string' && raw.spreadsheetUrl.trim()
+        ? raw.spreadsheetUrl.trim()
+        : `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
     return {
-      enabled: Boolean(raw.enabled),
+      enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
       scriptUrl: typeof raw.scriptUrl === 'string' ? raw.scriptUrl.trim() : '',
       secretToken: typeof raw.secretToken === 'string' ? raw.secretToken : '',
-      spreadsheetId: typeof raw.spreadsheetId === 'string' ? raw.spreadsheetId.trim() : '',
-      spreadsheetUrl: typeof raw.spreadsheetUrl === 'string' ? raw.spreadsheetUrl.trim() : '',
+      spreadsheetId,
+      spreadsheetUrl,
       autoHydrateOnEmpty:
         typeof raw.autoHydrateOnEmpty === 'boolean' ? raw.autoHydrateOnEmpty : true,
       lastSyncedAt:
@@ -269,7 +286,10 @@ function resolveEffectiveCredentials(stored: AppsScriptStoredConfig) {
 }
 
 export async function getAppsScriptPublicStatusDb(): Promise<AppsScriptPublicStatus> {
-  const stored = await readStoredConfigRaw();
+  const [stored, tokenEntry] = await Promise.all([
+    readStoredConfigRaw(),
+    getLatestValidAdminSheetsOAuthTokenDb(),
+  ]);
   const eff = resolveEffectiveCredentials(stored);
   return {
     enabled: eff.effectiveEnabled,
@@ -277,6 +297,8 @@ export async function getAppsScriptPublicStatusDb(): Promise<AppsScriptPublicSta
     envWebhookActive: eff.envWebhookActive,
     envSecretActive: eff.envSecretActive,
     hasSecret: Boolean(eff.effectiveSecret),
+    hasGoogleSheetsToken: Boolean(tokenEntry?.accessToken),
+    googleSheetsTokenExpiresAt: tokenEntry?.expiresAt ?? null,
     spreadsheetId: stored.spreadsheetId,
     spreadsheetUrl: stored.spreadsheetUrl,
     autoHydrateOnEmpty: stored.autoHydrateOnEmpty,
@@ -321,7 +343,7 @@ export async function saveAppsScriptConfigDb(input: {
     enabled:
       typeof input.enabled === 'boolean'
         ? input.enabled
-        : nextScriptUrl
+        : nextSpreadsheetId || nextScriptUrl
         ? prev.enabled
         : false,
     scriptUrl: nextScriptUrl,
@@ -401,17 +423,65 @@ export async function syncAllDataToAppsScriptNow(): Promise<{
   status: AppsScriptPublicStatus;
   counts: Record<string, number>;
 }> {
-  const stored = await readStoredConfigRaw();
+  const [stored, tokenEntry] = await Promise.all([
+    readStoredConfigRaw(),
+    getLatestValidAdminSheetsOAuthTokenDb(),
+  ]);
   const eff = resolveEffectiveCredentials(stored);
-  if (!eff.effectiveUrl) {
-    throw new ApiError(400, 'URL Web App Google Apps Script belum diisi.');
+  const hasDirectSheets = Boolean(stored.spreadsheetId && tokenEntry?.accessToken);
+
+  if (!hasDirectSheets && !eff.effectiveUrl) {
+    throw new ApiError(
+      400,
+      'Klik "Hubungkan Google & Aktifkan Auto-Sync" di panel Admin agar sistem dapat menyinkronkan otomatis ke Google Sheet Anda.'
+    );
   }
 
   syncInFlight = true;
   try {
     const exported = (await getFullDatabaseExportDb()) as unknown as SheetDatabasePayload;
-    const { tables, counts } = buildSheetTablesFromPayload(exported);
 
+    // Priority 1: Direct Google Sheets API v4 (no Apps Script required)
+    if (hasDirectSheets && tokenEntry) {
+      try {
+        const directRes = await overwriteExistingDatabaseSpreadsheet(
+          tokenEntry.accessToken,
+          stored.spreadsheetId,
+          exported
+        );
+        const syncedAt = Date.now();
+        const updatedStored: AppsScriptStoredConfig = {
+          ...stored,
+          spreadsheetId: directRes.spreadsheetId,
+          spreadsheetUrl: directRes.spreadsheetUrl,
+          lastSyncedAt: syncedAt,
+          lastSyncStatus: 'ok',
+          lastSyncMessage: `Auto-sync langsung ke Google Sheet berhasil (${directRes.counts.jalur} jalur, ${directRes.counts.events} iven, ${directRes.counts.matches} hilir, ${directRes.counts.users} pengguna).`,
+          lastSyncedCounts: directRes.counts,
+          updatedAt: syncedAt,
+        };
+        await writeStoredConfigRaw(updatedStored);
+        return {
+          status: await getAppsScriptPublicStatusDb(),
+          counts: directRes.counts,
+        };
+      } catch (err) {
+        if (err instanceof GoogleSheetsAuthExpiredError) {
+          await clearAdminSheetsOAuthTokenDb();
+          if (!eff.effectiveUrl) {
+            throw new ApiError(
+              401,
+              'Sesi koneksi Google Sheets Admin sudah berakhir. Klik Hubungkan Google sekali lagi di panel Admin untuk melanjutkan auto-sync.'
+            );
+          }
+        } else if (!eff.effectiveUrl) {
+          throw err;
+        }
+      }
+    }
+
+    // Priority 2: Optional Apps Script Webhook fallback
+    const { tables, counts } = buildSheetTablesFromPayload(exported);
     const res = await postToAppsScript(eff.effectiveUrl, {
       action: 'syncAll',
       secret: eff.effectiveSecret,
@@ -476,14 +546,19 @@ async function runBackgroundSyncCycle(): Promise<void> {
   }
 
   try {
-    const stored = await readStoredConfigRaw();
+    const [stored, tokenEntry] = await Promise.all([
+      readStoredConfigRaw(),
+      getLatestValidAdminSheetsOAuthTokenDb(),
+    ]);
     const eff = resolveEffectiveCredentials(stored);
-    if (!eff.effectiveEnabled || !eff.effectiveUrl) {
+    const canSyncDirect = Boolean(eff.effectiveEnabled && stored.spreadsheetId && tokenEntry?.accessToken);
+    const canSyncWebhook = Boolean(eff.effectiveEnabled && eff.effectiveUrl);
+    if (!canSyncDirect && !canSyncWebhook) {
       return;
     }
     await syncAllDataToAppsScriptNow();
   } catch (err) {
-    console.warn('Background Apps Script sync failed:', err instanceof Error ? err.message : err);
+    console.warn('Background Google Sheets sync skipped/failed:', err instanceof Error ? err.message : err);
   } finally {
     if (pendingResync) {
       pendingResync = false;
@@ -493,10 +568,35 @@ async function runBackgroundSyncCycle(): Promise<void> {
 }
 
 export async function pullAllDataFromAppsScriptDb(): Promise<SheetDatabasePayload> {
-  const stored = await readStoredConfigRaw();
+  const [stored, tokenEntry] = await Promise.all([
+    readStoredConfigRaw(),
+    getLatestValidAdminSheetsOAuthTokenDb(),
+  ]);
   const eff = resolveEffectiveCredentials(stored);
+
+  if (stored.spreadsheetId && tokenEntry?.accessToken) {
+    try {
+      return await readDatabaseFromSpreadsheet(tokenEntry.accessToken, stored.spreadsheetId);
+    } catch (err) {
+      if (err instanceof GoogleSheetsAuthExpiredError) {
+        await clearAdminSheetsOAuthTokenDb();
+        if (!eff.effectiveUrl) {
+          throw new ApiError(
+            401,
+            'Sesi koneksi Google Sheets Admin sudah berakhir. Klik Hubungkan Google sekali lagi untuk menarik data.'
+          );
+        }
+      } else if (!eff.effectiveUrl) {
+        throw err;
+      }
+    }
+  }
+
   if (!eff.effectiveUrl) {
-    throw new ApiError(400, 'URL Web App Google Apps Script belum diisi.');
+    throw new ApiError(
+      400,
+      'Klik "Hubungkan Google & Aktifkan Auto-Sync" terlebih dahulu untuk membaca data dari Google Sheet.'
+    );
   }
 
   const response = await postToAppsScript(eff.effectiveUrl, {
@@ -536,9 +636,13 @@ export async function pullAndRestoreFromAppsScriptDb(actor: {
 
 export async function tryAutoHydrateFromAppsScriptIfEmptyDb(): Promise<boolean> {
   try {
-    const stored = await readStoredConfigRaw();
+    const [stored, tokenEntry] = await Promise.all([
+      readStoredConfigRaw(),
+      getLatestValidAdminSheetsOAuthTokenDb(),
+    ]);
     const eff = resolveEffectiveCredentials(stored);
-    if (!eff.effectiveUrl || !stored.autoHydrateOnEmpty) {
+    const hasDirectSheets = Boolean(stored.spreadsheetId && tokenEntry?.accessToken);
+    if ((!hasDirectSheets && !eff.effectiveUrl) || !stored.autoHydrateOnEmpty) {
       return false;
     }
     const pulled = await pullAllDataFromAppsScriptDb();
@@ -603,6 +707,36 @@ export async function saveAdminSheetsOAuthTokenDb(
       },
     });
   return { expiresAt };
+}
+
+export async function getLatestValidAdminSheetsOAuthTokenDb(): Promise<{
+  accessToken: string;
+  expiresAt: number;
+} | null> {
+  try {
+    const rows = await db
+      .select()
+      .from(appSettings)
+      .where(eq(appSettings.settingKey, SETTING_KEY_ADMIN_SHEETS_TOKEN))
+      .limit(1);
+    const raw = (rows[0]?.payload || null) as Partial<StoredAdminSheetsTokenRecord> | null;
+    if (
+      !raw ||
+      typeof raw.encryptedToken !== 'string' ||
+      typeof raw.expiresAt !== 'number' ||
+      raw.expiresAt <= Date.now()
+    ) {
+      return null;
+    }
+    const decrypted = decryptServerSecretPayload(raw.encryptedToken);
+    if (!decrypted) return null;
+    return {
+      accessToken: decrypted,
+      expiresAt: raw.expiresAt,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function getAdminSheetsOAuthTokenDb(

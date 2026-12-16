@@ -4009,6 +4009,10 @@ async function startServer(): Promise<void> {
     try {
       const accessToken = typeof req.body?.accessToken === 'string' ? req.body.accessToken : '';
       const saved = await saveAdminSheetsOAuthTokenDb(req.dbUser!.uid, accessToken);
+      const status = await getAppsScriptPublicStatusDb();
+      if (status.enabled && status.spreadsheetId && status.lastSyncedAt) {
+        scheduleAppsScriptBackgroundSync(300);
+      }
       res.json({ ok: true, expiresAt: saved.expiresAt });
     } catch (err) {
       sendRouteError(res, err, 'Gagal menyimpan sesi koneksi Google Sheets Administrator.');

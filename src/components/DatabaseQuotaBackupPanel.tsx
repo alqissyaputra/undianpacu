@@ -237,7 +237,7 @@ export function DatabaseQuotaBackupPanel({ onRestoredData }: DatabaseQuotaBackup
             Database PostgreSQL, Google Sheet &amp; Pusat Backup
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Database utama berjalan penuh di PostgreSQL dan tersinkron otomatis ke Google Sheets via Apps Script tanpa ketergantungan pihak ketiga.
+            Database utama berjalan penuh di PostgreSQL dan tersinkron otomatis langsung ke Google Sheets Anda setelah aktivasi 1 kali oleh Admin.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
